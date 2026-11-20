@@ -1562,6 +1562,67 @@ script "$gi" gate-items.sh --install
 check "--install copies the emitter into the project, where a projector without the plugin can run it" '[ "$code" = 0 ] && cmp -s "$S/gate-items.sh" "$gi/scripts/serial-build/gate-items.sh"'
 script "$gi" gate-items.sh --version
 expect "--version prints the contract version" 0 "1"
+(cd "$gi" && "$SHELL_UNDER_TEST" scripts/serial-build/gate-items.sh --install .) > "$WORK/out" 2>&1; code=$? out=$(cat "$WORK/out")
+expect "the project's own copy run with --install over itself succeeds" 0 "contract 1"
+script "$gi" gate-items.sh --help
+expect "an unknown option prints the usage, not a cd error" 2 "usage: sh gate-items.sh"
+
+echo "-- gate-items.sh: what an adversarial review found, each kept closed"
+gi2="$WORK/gate-items-2"
+mkdir -p "$gi2/docs"
+cat > "$gi2/docs/roadmap.md" <<'EOF'
+# Roadmap
+
+## Stage: Author
+
+Goal: every gate here shipped before done entries named a stage.
+
+## Stage: 最初の一歩
+
+### wrapped
+
+Builds: a matcher.
+
+Depends on:
+
+- import (the parser, unlike export, which is not needed).
+
+Acceptance: the owner imports last month's statement and the matcher lists every pair.
+He can then say: "It found my two missing transactions."
+
+### bold
+
+**Acceptance:** it is bold.
+
+## Stage: Étape deux
+
+### e1
+
+Acceptance: one.
+
+## Stage: Ètape deux
+
+### e2
+
+Acceptance: two.
+EOF
+printf '# Done\n\n## import\n\nDate: 2026-10-01\n\nAccepted: "ok"\n\n## export\n\nDate: 2026-10-01\n\nAccepted: "ok"\n' > "$gi2/docs/done.md"
+script "$gi2/docs" gate-items.sh
+out2=$out
+gi_line2() { printf '%s\n' "$out2" | grep "\"key\":\"$1\""; }
+check "run from inside the project (docs/) it finds the ledger above, not an empty list" 'gi_line2 gate:wrapped >/dev/null'
+check "a wrapped line that looks like a label stays in the Acceptance paragraph" 'gi_line2 gate:wrapped | grep -q "lists every pair. He can then say: \\\\\"It found my two missing transactions.\\\\\"\""'
+check "a Depends on list under a blank line is read, and a gate named only in brackets is not a dependency" 'gi_line2 gate:wrapped | grep -q "\"depends_on\":\[\"gate:import\"\]"' "$(gi_line2 gate:wrapped)"
+check "a bold Acceptance label is read like a plain one" 'gi_line2 gate:bold | grep -q "\"acceptance\":\"it is bold.\""'
+check "a stage whose gates all shipped and left the roadmap is shipped, though no done entry names it" 'gi_line2 stage:author | grep -q "\"state\":\"shipped\""'
+check "a stage named in another script keeps its own key, and two accented names stay two stages" 'gi_line2 stage:最初の一歩 >/dev/null && gi_line2 gate:wrapped | grep -q "\"parent\":\"stage:最初の一歩\"" && [ "$(printf "%s\n" "$out2" | grep -c "\"kind\":\"stage\"")" = 4 ]'
+tr -d '\r' < "$gi2/docs/roadmap.md" | sed 's/$/\r/' > "$WORK/crlf" && cp "$WORK/crlf" "$gi2/docs/roadmap.md"
+script "$gi2" gate-items.sh
+check "a roadmap saved with Windows line endings gives the same items" '[ "$out" = "$out2" ]'
+printf '# Roadmap\n\n## Stage: one\n\n### trois\n\nBuilds: x.\n\n**Later:**\n- quatre: d.\n' > "$WORK/rm-later"
+# ship-gate.sh's own function, run alone: it cuts a shipped gate out of the roadmap.
+(eval "$(sed -n '/^remove_section() {/,/^}/p' "$S/ship-gate.sh")"; remove_section "$WORK/rm-later" "###" trois)
+check "shipping a gate that sits just above a bold Later list keeps the list" 'grep -q "^- quatre: d." "$WORK/rm-later" && ! grep -q "^### trois" "$WORK/rm-later"' "$(cat "$WORK/rm-later")"
 
 echo "-- the version (an unchanged version is not picked up by /plugin update)"
 pv=$(jget "$P/.claude-plugin/plugin.json" version)

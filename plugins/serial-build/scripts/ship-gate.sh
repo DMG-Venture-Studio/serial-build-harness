@@ -67,7 +67,7 @@ remove_section() {
     $0 == h { skip = 1; fence = 0; next }
     skip && /^(```|~~~)/ { fence = !fence; next }
     skip && !fence && /^#+ / { split($0, parts, " "); if (length(parts[1]) <= length(level)) skip = 0 }
-    skip && !fence && /^Later:/ { skip = 0 }
+    skip && !fence { t = tolower($0); gsub(/^[ \t*]+/, "", t); if (t ~ /^later[ \t]*(\([^)]*\))?[ \t]*:/) skip = 0 }
     !skip' "$1" > "$1.sb-tmp" && mv "$1.sb-tmp" "$1"
 }
 

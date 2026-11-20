@@ -19,7 +19,7 @@
 #   state        "planned" (a one-line gate under Later), "ready" (written out),
 #                "active" (the gate docs/plan.md is for), "shipped" (in docs/done.md and not back
 #                in the roadmap); a stage takes the most advanced state among its open gates, or
-#                "shipped" when it has none left
+#                "shipped" when it has none left (its gates shipped and left the roadmap)
 #   parent       a stage key, or null: no stage, or a gate shipped before done entries named one
 #                (null on a shipped gate means unknown, not "remove the parent")
 #   depends_on   gate keys named on the gate's "Depends on:" lines that are gates of this project
@@ -37,13 +37,20 @@ VERSION=1
 case "${1:-}" in
   --version) echo "$VERSION"; exit 0 ;;
   --install)
-    dir=${2:-.}
+    dir=${2:-.} to=${2:-.}/scripts/serial-build/gate-items.sh
     mkdir -p "$dir/scripts/serial-build"
-    cp "$0" "$dir/scripts/serial-build/gate-items.sh"
-    echo "gate-items: copied to $dir/scripts/serial-build/gate-items.sh (contract $VERSION); commit it so the projector can run it."
+    cmp -s "$0" "$to" || cp "$0" "$to"
+    echo "gate-items: $to is contract $VERSION; commit it so the projector can run it."
     exit 0 ;;
+  -*) echo "usage: sh gate-items.sh [project-dir] | --install [project-dir] | --version" >&2; exit 2 ;;
 esac
-cd "${1:-.}"
+if [ -n "${1:-}" ]; then
+  cd "$1"
+else
+  # Run from inside the project (from docs/, say), the project is the nearest folder above that
+  # has a ledger; printing nothing there would read as "no ledger" and the projector would idle.
+  while [ ! -f docs/roadmap.md ] && [ ! -f docs/done.md ] && [ "$(pwd -P)" != / ]; do cd ..; done
+fi
 export LC_ALL=C
 
 roadmap=docs/roadmap.md done=docs/done.md plan=docs/plan.md
@@ -70,7 +77,16 @@ function esc(s,   out) {
 function q(s) { return "\"" esc(s) "\"" }
 function qn(s) { return s == "" ? "null" : q(s) }
 function trim(s) { sub(/^[ \t\n]+/, "", s); sub(/[ \t\n]+$/, "", s); return s }
-function slugify(s) { s = tolower(s); gsub(/[^a-z0-9]+/, "-", s); gsub(/^-+|-+$/, "", s); return s }
+# Bytes above 0x7f are kept, so a stage named in another script keeps its own key.
+function slugify(s) { s = tolower(s); gsub(/[^a-z0-9\200-\377]+/, "-", s); gsub(/^-+|-+$/, "", s); return s }
+# The name of a gate section a line opens ("Depends on:", "**Acceptance:**"), or "" for any other
+# line: only the sections intake writes count, so a wrapped line such as
+# He can then say: "..." stays part of the paragraph it continues. Sets rest to the text after it.
+function label(line,   t, n) {
+  t = line; gsub(/^[ \t*]+/, "", t)
+  if (!match(tolower(t), /^(builds|demo|depends on|decided|decide by proof|open|qa|input surface|tried to break|acceptance)[*]*:[*]*/)) return ""
+  rest = trim(substr(t, RLENGTH + 1)); n = tolower(substr(t, 1, RLENGTH)); gsub(/[*:]/, "", n); return n
+}
 function is_later(line,   t) { t = tolower(line); gsub(/^[ \t*]+/, "", t); return t ~ /^later[ \t]*(\([^)]*\))?[ \t]*:/ }
 function add(b, line) { return b == "" ? line : b "\n" line }
 function addstage(name,   s) {
@@ -85,6 +101,9 @@ function newgate(slug, stage, state) {
 }
 function exists(f,   l, r) { r = (getline l < f); close(f); return r >= 0 }
 BEGIN { for (i = 1; i < 32; i++) ord[sprintf("%c", i)] = i }
+
+# A file saved with Windows line endings reads the same as one without.
+{ sub(/\r$/, "") }
 
 # docs/done.md: one entry per "## <slug>" heading; a later entry for the same slug wins.
 FILENAME == donef {
@@ -129,17 +148,24 @@ later {
 sbodyon && st != "" { sbody[st] = add(sbody[st], $0); next }
 g != "" {
   gbody[g] = add(gbody[g], $0)
-  if ($0 ~ /^[ \t]*$/) { cap = ""; next }
-  if ($0 ~ /^Depends on:/) { cap = "dep"; gdep[g] = substr($0, 12); next }
-  if ($0 ~ /^Acceptance:/) { cap = "acc"; gacc[g] = trim(substr($0, 12)); next }
-  if ($0 ~ /^[A-Z][A-Za-z ]*: /) { cap = ""; next }
+  # A blank line ends the Acceptance paragraph once it has text; Depends on may be a list
+  # under a blank line, so only the next section ends it.
+  if ($0 ~ /^[ \t]*$/) { if (cap == "acc" && gacc[g] != "") cap = ""; next }
+  if ((l = label($0)) != "") {
+    cap = l == "depends on" ? "dep" : l == "acceptance" ? "acc" : ""
+    if (cap == "dep") gdep[g] = rest
+    if (cap == "acc") gacc[g] = rest
+    next
+  }
   if (cap == "dep") gdep[g] = gdep[g] " " $0
   if (cap == "acc") gacc[g] = trim(gacc[g] " " trim($0))
   next
 }
 
-function deps(slug,   n, t, i, out, seen) {
-  n = split(gdep[slug], t, /[^a-z0-9-]+/); out = ""
+function deps(slug,   d, n, t, i, out, seen) {
+  # What is in brackets is the reason, not another gate: "import (unlike export)".
+  d = gdep[slug]; gsub(/\([^)]*\)/, " ", d)
+  n = split(d, t, /[^a-z0-9-]+/); out = ""
   for (i = 1; i <= n; i++)
     if (t[i] != "" && t[i] != slug && (t[i] in known) && !(t[i] in seen)) {
       seen[t[i]] = 1; out = out (out == "" ? "" : ",") q("gate:" t[i])
@@ -151,7 +177,7 @@ function emit(key, kind, title, state, parent, dep, acc, stage, links, body,   p
   printf("{\"v\":1,\"key\":%s,\"kind\":%s,\"title\":%s,\"state\":%s,\"parent\":%s,\"depends_on\":%s,\"fields\":{\"acceptance\":%s,\"stage\":%s},\"links\":[%s],\"body\":%s}\n", \
     q(key), q(kind), q(title), q(state), pq, dep, qn(acc), qn(stage), links, q(trim(body)))
 }
-function link(label, path) { return "{\"label\":" q(label) ",\"path\":" q(path) "}" }
+function link(lbl, path) { return "{\"label\":" q(lbl) ",\"path\":" q(path) "}" }
 function rank(s) { return s == "active" ? 3 : s == "ready" ? 2 : s == "planned" ? 1 : 0 }
 END {
   # A gate shipped and not back in the roadmap is shipped; its stage comes from its done entry.
@@ -162,7 +188,6 @@ END {
   }
   for (i = 1; i <= ng; i++) {
     s = gorder[i]; if (gstage[s] == "") continue
-    sany[gstage[s]] = 1
     if (rank(gstate[s]) > rank(sstate[gstage[s]])) sstate[gstage[s]] = gstate[s]
   }
   sl = ""
@@ -170,7 +195,7 @@ END {
   if (arch != "") sl = sl (sl == "" ? "" : ",") link("Architecture", arch)
   for (i = 1; i <= ns; i++) {
     s = sorder[i]
-    emit("stage:" s, "stage", sname[s], rank(sstate[s]) ? sstate[s] : (s in sany) ? "shipped" : "planned", "", "[]", "", s, sl, sbody[s])
+    emit("stage:" s, "stage", sname[s], rank(sstate[s]) ? sstate[s] : "shipped", "", "[]", "", s, sl, sbody[s])
   }
   for (i = 1; i <= ng; i++) {
     s = gorder[i]; state = gstate[s]; links = ""
