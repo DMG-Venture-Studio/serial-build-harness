@@ -1,6 +1,6 @@
 ---
 name: advance
-description: Start the driver, which runs every step of the gate loop that needs no product owner (writing out the next gate, drafting its plan, building, the red lane, the demo brief's refresh), each in a fresh headless session, and stops when the owner is needed. Use when the owner asks to advance the work, run the loop, or build unattended.
+description: Start the driver, which runs every step of the gate loop that needs no product owner (writing out the next gate, drafting its plan, building, the red lane, the demo brief's refresh, the agent's run of the demo), each in a fresh headless session, and stops when the owner is needed. Use when the owner asks to advance the work, run the loop, or build unattended.
 argument-hint: Optional --max-steps N, --dry-run to see the first step only, or --reviewed once the owner has read a change the driver stopped on
 disable-model-invocation: true
 ---
@@ -55,8 +55,11 @@ It stops when:
   `/serial-build:intake`, which records the decision and closes the question. The stop's "How:"
   line names the way for every kind of stop; follow it, not this list, where they differ.
 - A plan to approve: `/serial-build:gate`, in this session or a fresh one.
-- A demo to run: the brief is under `## Demo brief` in `docs/plan.md`. When they say the
-  acceptance sentence, run `/serial-build:handoff` in this session.
+- A demo to accept: the brief is under `## Demo brief` in `docs/plan.md`, and the agent's run of
+  it under `## Agent demo`. They run the steps left for them, or, when the plan says
+  `Demo by: agent`, read that report. When they say the acceptance sentence, run
+  `/serial-build:handoff` in this session. A failed agent run: they say whether the brief or
+  the product is wrong.
 
 Next, when the driver stopped for the owner: the one thing it needs from them, as a question
 they can answer in a sentence.

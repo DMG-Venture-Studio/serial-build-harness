@@ -1,6 +1,6 @@
 ---
 name: demo-brief
-description: Write the instructions the product owner follows to run a gate's demo, including the step where they try to break it, with every fact computed from the project rather than remembered. Use when a gate is built and red-checked and the owner is about to run its demo.
+description: Write a gate's demo brief, with every fact computed from the project rather than remembered, then have a newcomer agent (demo-runner) run its mechanical steps, and the whole demo when the plan says "Demo by: agent", so the owner runs only what needs their judgement. Use when a gate is built and red-checked and the owner is about to accept it.
 argument-hint: Optional gate slug, default the gate in docs/plan.md
 ---
 
@@ -10,6 +10,22 @@ The product owner (`owner.name` in `.claude/serial-build.json`) judges every gat
 does. A brief that tells them the wrong thing to expect is worse than no brief, so every fact in
 it (a URL, a command, an input, an expected output, a count) comes from running something or
 reading the project's data now, not from memory of the session.
+
+The owner's time goes on judgement, not on typing commands whose output a newcomer could check.
+So the brief splits its steps in two. A step is **mechanical** when what passes is stated
+exactly and checking it needs no taste: a command and the output it should print, a file and
+what it should hold, an exit status, a refusal naming what is wrong. A step **needs the owner**
+when a person has to judge it: anything on a screen or in a UI, the design or the wording as a
+reader meets it, whether a flow feels clunky, and any conversation with an agent or model, whose
+answers vary. The demo-runner agent, which never built the gate and reads nothing but the brief,
+runs the mechanical steps; the owner runs the rest.
+
+The plan's top block says who runs the whole demo. `Demo by: agent` means the owner agreed, when
+they approved the plan, that the gate needs no judgement of theirs (an early or programmatic gate:
+no UI, no agent to talk to, nothing judged by feel), so the demo-runner runs every step, break
+step included, and the owner accepts on its report. `Demo by: owner`, or no line, means the owner
+runs the steps that need them. Never change that line yourself; it is the owner's call, and an
+unattended run that changes it stops for them.
 
 ## When it runs
 
@@ -25,8 +41,25 @@ Twice per gate, and the second run is cheap:
   refreshed one. If there is no drafted brief, do the steps below in full. End the refresh with
   `sh "${CLAUDE_PLUGIN_ROOT}/scripts/next-step.sh" mark-brief`, which records in the brief the
   commit it was refreshed on (it refuses while the red record is not clear or the gate's work is
-  not committed), then commit the plan. That line is how the ledger shows the gate is ready for
-  the owner; the brief counts as fresh until a file outside `docs/` changes.
+  not committed), then commit the plan, then run the agent demo below. The brief counts as fresh
+  until a file outside `docs/` changes. When the brief is already marked fresh on this code and
+  only the agent demo is missing, go straight to the agent demo.
+
+## The agent demo
+
+After the refresh is marked and committed, launch the `demo-runner` agent with the path of
+`docs/plan.md`, and tell it which steps to run: "Checked for you", plus "Try to break it" when the
+plan says `Demo by: agent`. It gets nothing else: no summary of the build, no hint of what
+should pass. Then:
+
+1. Write its report, verbatim, under `## Agent demo` in `docs/plan.md` (after the brief, before
+   `## Red`), replacing any earlier report.
+2. Run `sh "${CLAUDE_PLUGIN_ROOT}/scripts/next-step.sh" mark-agent-demo passed` when its report
+   ends `Result: passed`, else `mark-agent-demo failed`, and commit the plan.
+3. A failed step is either a brief that was wrong (a stale fact, a step written unclearly) or a
+   product that is wrong. Fix a wrong brief and run the agent demo again, once. A product that is
+   wrong is a red finding: write it through `/serial-build:red`, never fix it here. With no owner
+   in the session, mark it failed and stop; the ledger takes it to the owner.
 
 In `docs/plan.md` the brief goes after the plan's top block and before `## Red`. No line of it
 starts with `Proof`, `Manual:`, `Tried to break`, or `Acceptance:`; those lines belong to the top
@@ -40,12 +73,19 @@ block, which the scripts read.
    how to start the product, the exact inputs, what the product prints or shows for them. When a
    fact cannot be computed, say so in the brief rather than guessing.
 3. Write the brief in this shape, and nothing else:
-   - **What to do**: numbered steps, from a fresh start to the end of the demo.
+   - **Checked for you**: the mechanical steps, numbered, from a fresh start, each with the exact
+     command or action and the exact thing that passes. The demo-runner runs these; the owner
+     reads its report.
+   - **What to do**: only the steps that need the owner, numbered, at most five, each saying what
+     to judge. Write "none" when the plan says `Demo by: agent`. Never a step that re-checks what
+     a step above, or a proof command, already checks: the owner is not a test runner, and a
+     brief full of such steps is how a demo turns into pedantry.
    - **What to look for**: one bullet per thing the gate is about, what a pass looks like and what
      a failure looks like.
    - **Try to break it**: the gate's Break it: step, as numbered actions, and what a correct
      refusal looks like (the broken input refused, naming what is wrong; the valid one beside it
-     accepted).
+     accepted). Its mechanical part also goes in "Checked for you"; what is left here is what
+     only a person would think to try, or judge.
    - **What to report back**: the two to four observations the acceptance sentence needs, as
      questions the owner can answer in a sentence each.
    - **Choices the build made**: every behaviour the owner will meet that neither the plan nor a
@@ -67,12 +107,13 @@ verdict into a stronger claim than the owner made.
 
 ## Next
 
-After the refresh, the owner runs the demo. When they say the acceptance sentence in this
+After the agent demo passes, the owner runs the steps left for them, or, when the plan says
+`Demo by: agent`, reads the agent's report. When they say the acceptance sentence in this
 session, run `/serial-build:handoff` yourself, at once; never hand them the command to type. The
 owner's acceptance words are in this session, and handoff ships only on words the owner said in
 the session that runs it. This is the one step that does not start fresh, and the session is
 small, since it began at the refresh. If they do not say it, or their break step broke it, follow
 "After the owner answers" above and do not run the handoff.
 
-With no owner in the session (the driver ran this skill headless), end after the refresh and its
-mark: the driver reads the ledger, stops, and tells the owner the demo is ready.
+With no owner in the session (the driver ran this skill headless), end after the agent demo and
+its mark: the driver reads the ledger, stops, and tells the owner the demo is ready.

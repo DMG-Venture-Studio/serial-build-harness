@@ -8,7 +8,7 @@
 #       gate:  the gate the step is for, or "-"
 #       step:  scope | intake | draft | gate | ask | blocked | build | commit |
 #              red | red-commit | red-stop | red-lock | untracked | demo-brief |
-#              demo | tooling-fix | wait | none
+#              agent-demo | agent-demo-failed | demo | tooling-fix | wait | none
 #       owner: yes when only the product owner can take the step, else no
 #       why:   the state that makes this the step, in one line
 #       run:   the command or instruction that takes it
@@ -32,6 +32,17 @@
 #     fresh until a file outside docs/ changes or appears. /serial-build:demo-brief
 #     runs this at the end of its refresh.
 #
+#   next-step.sh mark-agent-demo passed|failed
+#     Records under "## Agent demo" in docs/plan.md that the demo-runner agent ran
+#     the brief's mechanical steps on the current commit, and how that ended. It
+#     refuses unless the brief is marked fresh on this code. Like the brief's
+#     mark, it counts until a file outside docs/ changes or appears.
+#
+# A plan's top block may say "Demo by: agent" (the owner approved, with the plan,
+# that a newcomer agent runs the whole demo, break step included, and they accept
+# on its report) or "Demo by: owner" (the default: the agent runs only the
+# mechanical steps, and the owner runs the ones that need their judgement).
+#
 # Only the plan's top block, before its first "## " section, holds its tasks and
 # its parked questions: a checklist or a sentence in the demo brief is neither.
 # Run from the project root.
@@ -39,7 +50,7 @@ set -u
 SB_PLUGIN=$(cd "$(dirname "$0")/.." && pwd)
 . "$SB_PLUGIN/scripts/lib.sh"
 mode=step
-case "${1:-}" in park|answer|mark-brief) mode=$1; shift ;; esac
+case "${1:-}" in park|answer|mark-brief|mark-agent-demo) mode=$1; shift ;; esac
 if [ "$mode" = step ]; then root=${1:-$(sb_project_root)}; else root=$(sb_project_root); fi
 cd "$root" || exit 1
 SB_ROOT=$(pwd)
@@ -86,6 +97,38 @@ code_changes() { sb_changed_files | grep -v -e '^docs/' -e '^\.DS_Store$' -e '/\
 # The red lane's record in a plan on stdin, as one checksum.
 red_record() { LC_ALL=C awk -f "$SB_SCRIPTS/red-record.awk" | grep -v "^TRIED" | sb_hash; }
 
+# fresh PREFIX [SUFFIX]: the commit named on the last "PREFIX <commit>SUFFIX." line of the plan,
+# when no file outside docs/ changed since; empty otherwise. SUFFIX is a basic regex.
+fresh() {
+  _r=$(sed -n "s/^$1 \([0-9a-f]\{7,40\}\)${2:-}\.\$/\1/p" "$plan" | tail -n 1)
+  if in_git; then
+    [ -n "$_r" ] && git cat-file -e "$_r^{commit}" 2>/dev/null && git diff --quiet "$_r" -- . ':(exclude)docs' 2>/dev/null && [ -z "$(code_changes)" ] || _r=
+  else
+    grep -q "^$1 no-commit${2:-}\.\$" "$plan" && _r=no-commit
+  fi
+  printf '%s' "$_r"
+}
+# mark HEADING LINE-PREFIX LINE: puts LINE under HEADING, replacing any earlier line that starts
+# with LINE-PREFIX, with one blank line each side however often it is renewed.
+mark() {
+  awk -v head="$1" -v pre="$2" -v mark="$3" '
+    index($0, pre) == 1 { next }
+    held && !NF { next }
+    held { print ""; held = 0 }
+    { print }
+    $0 == head { print ""; print mark; held = 1 }' "$plan" > "$plan.sb-tmp" && mv "$plan.sb-tmp" "$plan"
+}
+
+if [ "$mode" = mark-agent-demo ]; then
+  case "${1:-}" in passed|failed) ;; *) refuse 'usage: next-step.sh mark-agent-demo passed|failed' ;; esac
+  [ -f "$plan" ] && grep -qx '## Agent demo' "$plan" || refuse "docs/plan.md has no \"## Agent demo\" section holding the demo-runner's report"
+  [ -n "$(fresh 'Refreshed: red clear at')" ] || refuse "the demo brief is not marked fresh on this code; refresh it and run mark-brief first, so the agent ran the brief the owner reads"
+  if in_git; then at=$(git rev-parse HEAD); else at=no-commit; fi
+  mark "## Agent demo" "Agent demo ran at " "Agent demo ran at $at: $1."
+  echo "next-step: the agent demo is marked as $1 at $at."
+  exit 0
+fi
+
 if [ "$mode" = mark-brief ]; then
   [ -f "$plan" ] && grep -q '^## Demo brief' "$plan" || refuse "docs/plan.md has no \"## Demo brief\" section to mark"
   red_clear || refuse "the red lane's record is not clear, so the brief the owner reads is not the refreshed one yet (red-status.sh says why)"
@@ -95,14 +138,8 @@ if [ "$mode" = mark-brief ]; then
   else
     at=no-commit
   fi
-  # The mark sits under the heading with one blank line each side, however often it is renewed.
-  awk -v mark="Refreshed: red clear at $at." '
-    /^Refreshed: red clear at / { next }
-    held && !NF { next }
-    held { print ""; held = 0 }
-    { print }
-    /^## Demo brief/ { print ""; print mark; held = 1 }' "$plan" > "$plan.sb-tmp" && mv "$plan.sb-tmp" "$plan"
-  echo "next-step: the demo brief is marked as refreshed at $at; the owner can run the demo."
+  mark "## Demo brief" "Refreshed: red clear at " "Refreshed: red clear at $at."
+  echo "next-step: the demo brief is marked as refreshed at $at; next the demo-runner agent runs its mechanical steps."
   exit 0
 fi
 
@@ -205,19 +242,29 @@ if [ -f "$plan" ]; then
       "commit, ignore (in .gitignore), or delete each one; the demo brief is refreshed only on committed work" \
       "These new files are not committed: $(printf '%s' "$new" | tr '\n' ' '). Should each be committed, ignored, or deleted?"
   fi
-  ref=$(sed -n 's/^Refreshed: red clear at \([0-9a-f]\{7,40\}\)\.$/\1/p' "$plan" | tail -n 1)
-  if in_git; then
-    [ -n "$ref" ] && git cat-file -e "$ref^{commit}" 2>/dev/null && git diff --quiet "$ref" -- . ':(exclude)docs' 2>/dev/null && [ -z "$(code_changes)" ] || ref=
-  else
-    grep -q '^Refreshed: red clear at no-commit\.$' "$plan" && ref=no-commit
-  fi
-  if [ -z "$ref" ]; then
+  if [ -z "$(fresh 'Refreshed: red clear at')" ]; then
     say demo-brief no "the red lane is clear and the demo brief has not been refreshed on this code" "/serial-build:demo-brief"
   fi
+  if [ -z "$(fresh 'Agent demo ran at' ': [a-z]*')" ]; then
+    say agent-demo no "the demo brief is fresh, and the demo-runner agent has not run its mechanical steps on this code" "/serial-build:demo-brief"
+  fi
   acc=$(top | sed -n 's/^Acceptance:[[:space:]]*//p' | head -n 1)
-  say demo yes "the gate is built, attacked and briefed; only the owner accepts it" \
-    "the owner runs the Demo brief in docs/plan.md, break step included; on their acceptance sentence, /serial-build:handoff in that same session ships it" \
-    "Run the demo in the Demo brief of docs/plan.md, try to break it, and say whether this is true: ${acc:-the acceptance sentence in the plan}"
+  acc=${acc:-the acceptance sentence in the plan}
+  if grep '^Agent demo ran at ' "$plan" | tail -n 1 | grep -q ': failed\.$'; then
+    say agent-demo-failed yes "the demo-runner agent ran the demo brief on this code and a step failed" \
+      "read the report under \"## Agent demo\" in docs/plan.md: a brief that is wrong is fixed and /serial-build:demo-brief run again; a product that is wrong is a red finding, through /serial-build:red" \
+      "A newcomer agent ran the demo and a step failed; its report is under \"## Agent demo\" in docs/plan.md. Is the brief wrong, or the product?"
+  fi
+  # "Demo by: agent", read loosely ("**Demo by:** agent"): the owner accepts on the agent's report.
+  demo_by=$(top | awk '{ t = tolower($0); gsub(/^[ \t*]+/, "", t) } t ~ /^demo by[*]*:/ { sub(/^demo by[*]*:[* \t]*/, "", t); split(t, w, /[^a-z]/); print w[1]; exit }')
+  if [ "$demo_by" = agent ]; then
+    say demo yes "the gate is built, attacked and briefed, and a newcomer agent ran its whole demo; only the owner accepts it" \
+      "the owner reads the report under \"## Agent demo\" in docs/plan.md; on their acceptance sentence, /serial-build:handoff in that same session ships it" \
+      "A newcomer agent ran the whole demo, break step included, and every step passed; its report is under \"## Agent demo\" in docs/plan.md. Read it, and say whether this is true: $acc"
+  fi
+  say demo yes "the gate is built, attacked and briefed, and its mechanical steps passed; only the owner accepts it" \
+    "the owner runs the steps left for them in the Demo brief of docs/plan.md, break step included; on their acceptance sentence, /serial-build:handoff in that same session ships it" \
+    "Run the steps left for you in the Demo brief of docs/plan.md (the mechanical ones passed under \"## Agent demo\"), try to break it, and say whether this is true: $acc"
 fi
 
 [ -f "$roadmap" ] || say scope yes "there is no docs/roadmap.md" "/serial-build:scope" "The project has a config but no roadmap; scope it?"

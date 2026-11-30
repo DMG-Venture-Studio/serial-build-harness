@@ -151,9 +151,13 @@ owner selected. Then run, from the project root:
 ```
 sh "${CLAUDE_PLUGIN_ROOT}/scripts/check-config.sh"
 sh "${CLAUDE_PLUGIN_ROOT}/scripts/check-canon.sh"
+sh "${CLAUDE_PLUGIN_ROOT}/scripts/gate-items.sh" --install
 ```
 
-A FAIL is fixed in the files and rerun before reporting. Delete the scratch folder; the answers
+The last one copies the item emitter into `scripts/serial-build/gate-items.sh`. It reads the
+ledger and prints its stages and gates for an issue-tracker projector, such as the one the
+greenfield scaffold sets up in GitHub Actions, where this plugin is not installed. It changes
+nothing on its own; with no projector it is an unused file. A FAIL is fixed in the files and rerun before reporting. Delete the scratch folder; the answers
 are kept in the scoping record as `scoping-answers-<date>.json`. Commit if the
 owner's commit policy says to, with a message such as "Scope: <project>, the first gate
 <slug>, and the serial-build ledger".

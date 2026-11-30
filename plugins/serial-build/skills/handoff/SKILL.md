@@ -51,7 +51,10 @@ re-pinned only through `/serial-build:red`). Say which, in one line, consequence
 ## 3. Ship or record state
 
 - **Ship the gate only when the owner ran its demo on the running product this session,
-  including its break step, and said its acceptance sentence.** A session may start this skill
+  including its break step, and said its acceptance sentence.** The demo-runner agent's passing
+  run of the mechanical steps counts as part of that demo; when the plan says `Demo by: agent`,
+  the owner reading that report, recorded on this code (`next-step.sh` shows the step `demo`), is
+  their demo. Either way it is the owner's sentence that ships it. A session may start this skill
   itself the moment the owner says the sentence (`/serial-build:demo-brief` does, so the owner
   never types the command), and never on anything else: not a report, a test, a green check, or
   its own reading of what they meant. Then run:

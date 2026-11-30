@@ -63,6 +63,13 @@ for why in "$state"/stop-*.why; do
   esac
 done
 
+# The project's copy of the item emitter is what its issue-tracker projector runs; one left at an
+# older plugin version mirrors the ledger by the older contract.
+gi="$SB_ROOT/scripts/serial-build/gate-items.sh"
+if [ -f "$gi" ] && ! cmp -s "$gi" "$SB_PLUGIN/scripts/gate-items.sh"; then
+  printf 'serial-build: scripts/serial-build/gate-items.sh differs from this plugin version'"'"'s, so the issue mirror reads the ledger the old way. Refresh it with: sh "%s/scripts/gate-items.sh" --install "%s", then commit it.\n' "$SB_PLUGIN" "$SB_ROOT"
+fi
+
 inbox=$(sb_inbox) || inbox=
 if [ -n "$inbox" ]; then
   items=$(sb_inbox_items "$inbox")

@@ -229,6 +229,14 @@ printf 'exit 0\n' > "$proj/tests/check.sh"
 
 hook "$proj" session-start.sh '{"session_id":"s2","source":"startup"}'
 expect "session start names the next gate" 0 "next roadmap gate is match-one-month"
+case "$out" in *gate-items*) no "with no copy of the item emitter, session start says nothing of it" "$out" ;; *) ok "with no copy of the item emitter, session start says nothing of it" ;; esac
+mkdir -p "$proj/scripts/serial-build" && printf '#!/bin/sh\n# an older contract\n' > "$proj/scripts/serial-build/gate-items.sh"
+hook "$proj" session-start.sh '{"session_id":"s2","source":"startup"}'
+expect "a project copy of the item emitter that differs from the plugin's is named, with the refresh command" 0 "gate-items.sh\" --install"
+cp "$S/gate-items.sh" "$proj/scripts/serial-build/gate-items.sh"
+hook "$proj" session-start.sh '{"session_id":"s2","source":"startup"}'
+case "$out" in *gate-items*) no "a current copy of the item emitter draws no warning" "$out" ;; *) ok "a current copy of the item emitter draws no warning" ;; esac
+rm -rf "$proj/scripts/serial-build"
 echo 'dropped' > "$proj/claude_outputs/brief.md"
 hook "$proj" session-start.sh '{"session_id":"s2","source":"startup"}'
 expect "session start lists the inbox" 0 "brief.md"
@@ -574,6 +582,16 @@ cp "$WORK/done.keep" "$proj/docs/done.md"
 echo "-- ship-gate --retire-proof: a proof leaves done only for a recorded reason (issue 7)"
 # The handoff commits what a ship wrote; here that is the shipped plan's decision source.
 (cd "$proj" && git add -- docs/decisions/sources/plan-match-one-month-*.md && git commit -qm "Handoff: match-one-month shipped" -- docs/decisions/sources)
+
+echo "-- gate-items.sh on the shipped project: a tracker keeps a shipped gate under its stage"
+check "the done entry names the stage the gate shipped from, inside its checksum" 'grep -q "^Stage: " "$proj/docs/done.md"'
+script "$proj" gate-items.sh
+expect "gate-items lists the shipped gate" 0 '"key":"gate:match-one-month"'
+gi_line() { printf '%s\n' "$out" | grep "\"key\":\"$1\""; }
+check "the shipped gate is closed, keeps its stage as parent, and links the plan as shipped" 'gi_line gate:match-one-month | grep -q "\"state\":\"shipped\",\"parent\":\"stage:" && gi_line gate:match-one-month | grep -q "\"label\":\"Plan as shipped\",\"path\":\"docs/decisions/sources/plan-match-one-month-" && gi_line gate:match-one-month | grep -q "\"acceptance\":\"It found my two missing transactions.\""'
+check "a one-line Later gate is planned, under its stage" 'gi_line gate:two-accounts | grep -q "\"state\":\"planned\",\"parent\":\"stage:"'
+bad_json=$(printf '%s\n' "$out" | while IFS= read -r l; do printf '%s' "$l" | LC_ALL=C awk -f "$S/json.awk" >/dev/null 2>&1 || printf '%s\n' "$l"; done)
+check "every line is one valid JSON document" '[ -z "$bad_json" ]' "$bad_json"
 retire() { ship --retire-proof match-one-month "$1" --decision red-weekly --owner-said "Run it weekly instead."; }
 retire "sh tests/red_empty.sh"
 expect "retiring a proof needs a decision record" 1 "no decision record"
@@ -1114,11 +1132,30 @@ git -C "$ns" checkout -q -- src/app.py
 script "$ns" next-step.sh mark-brief
 expect "the refreshed brief is marked with the commit it was refreshed on" 0 "marked as refreshed"
 commit "$ns" "Demo brief, refreshed"
-step; expect "built, attacked and briefed: only the owner accepts it" 2 "step: demo"
-check "the owner is asked to run the demo, with the acceptance sentence" 'printf "%s" "$out" | grep -q "^ask: Run the demo.*Ada runs it and can say it greets her by name"'
+step; expect "a fresh brief: the demo-runner agent runs its mechanical steps next, with no owner" 0 "step: agent-demo"
+script "$ns" next-step.sh mark-agent-demo passed
+expect "the agent demo is not marked without a section holding its report" 1 "no \"## Agent demo\" section"
+awk '/^## Red$/ { print "## Agent demo"; print ""; print "Result: passed"; print "" } { print }' "$ns/docs/plan.md" > "$WORK/p" && cp "$WORK/p" "$ns/docs/plan.md"
+script "$ns" next-step.sh mark-agent-demo maybe
+expect "the agent demo is marked only passed or failed" 1 "usage"
+script "$ns" next-step.sh mark-agent-demo failed
+expect "a failed agent demo is marked with the commit it ran on" 0 "marked as failed"
+commit "$ns" "Agent demo, failed"
+step; expect "a failed agent demo stops for the owner: is the brief wrong, or the product?" 2 "step: agent-demo-failed"
+script "$ns" next-step.sh mark-agent-demo passed; commit "$ns" "Agent demo, passed"
+check "marking the agent demo again replaces the mark, never stacks a second" '[ "$(grep -c "^Agent demo ran at " "$ns/docs/plan.md")" -eq 1 ]'
+step; expect "built, attacked, briefed, and its mechanical steps passed: only the owner accepts it" 2 "step: demo"
+check "the owner is asked to run only the steps left for them, with the acceptance sentence" 'printf "%s" "$out" | grep -q "^ask: Run the steps left for you.*Ada runs it and can say it greets her by name"'
+sed 's/^Acceptance: /Demo by: agent (no UI, nothing judged by feel)\n\nAcceptance: /' "$ns/docs/plan.md" | awk '{ gsub(/\\n/, "\n"); print }' > "$WORK/p" && cp "$WORK/p" "$ns/docs/plan.md"
+step; expect "a plan that says Demo by: agent asks the owner to read the report, not run the steps" 2 "step: demo"
+check "the owner is asked to read the agent's report, with the acceptance sentence" 'printf "%s" "$out" | grep -q "^ask: A newcomer agent ran the whole demo.*Read it, and say whether this is true: .*greets her by name"' "$out"
+sed 's/^Demo by: agent/**Demo by:** owner/' "$ns/docs/plan.md" > "$WORK/p" && cp "$WORK/p" "$ns/docs/plan.md"
+step; check "Demo by: owner, written in bold, keeps the owner running their steps" 'printf "%s" "$out" | grep -q "^ask: Run the steps left for you"' "$out"
 script "$ns" red-status.sh; expect "marking the brief leaves the red record clear" 0 "Clear to hand off"
 echo 'x = 2' > "$ns/src/app.py"; commit "$ns" "a late fix"
 step; expect "code changed after the refresh: the brief is stale and is refreshed again" 0 "step: demo-brief"
+script "$ns" next-step.sh mark-agent-demo passed
+expect "the agent demo is not marked on code the brief was not refreshed on" 1 "not marked fresh on this code"
 script "$ns" next-step.sh mark-brief
 check "marking again replaces the mark, never stacks a second" '[ "$(grep -c "^Refreshed: red clear at " "$ns/docs/plan.md")" -eq 1 ]'
 
@@ -1151,6 +1188,7 @@ expect "a question is not parked in an empty plan" 1 "no docs/plan.md"
 { ns_plan | tick; printf '\n## Demo brief\n\nAsk first for a test account if you have none.\n\nWhat to report back:\n- [ ] Did it greet you by name?\n'; printf '%s' "$ns_red"; } > "$ns2/docs/plan.md"; commit "$ns2" "built, attacked, briefed"
 step2; expect "a checklist and an Ask-first sentence inside the demo brief are neither tasks nor parked questions" 0 "step: demo-brief"
 script "$ns2" next-step.sh mark-brief; commit "$ns2" "brief marked"
+printf '\n## Agent demo\n\nResult: passed\n' >> "$ns2/docs/plan.md"; script "$ns2" next-step.sh mark-agent-demo passed; commit "$ns2" "agent demo"
 step2; expect "(that gate reaches the demo)" 2 "step: demo"
 echo 'y = 1' > "$ns2/src/new.py"
 step2; expect "a new file after the mark is put to the owner by name, not sent to a brief refresh that cannot mark" 2 "step: untracked"
@@ -1239,8 +1277,8 @@ case "$prompt" in
   /serial-build:red)
     printf '%s' "$FAKE_RED" >> docs/plan.md && git add -A && git commit -qm red ;;
   /serial-build:demo-brief)
-    awk '/^## Red$/ { print "## Demo brief"; print ""; print "What to do: run it with your name."; print "" } { print }' docs/plan.md > p.tmp && mv p.tmp docs/plan.md
-    sh "$FAKE_S/next-step.sh" mark-brief && git add -A && git commit -qm brief ;;
+    awk '/^## Red$/ { print "## Demo brief"; print ""; print "What to do: run it with your name."; print ""; print "## Agent demo"; print ""; print "Result: passed"; print "" } { print }' docs/plan.md > p.tmp && mv p.tmp docs/plan.md
+    sh "$FAKE_S/next-step.sh" mark-brief && git add -A && git commit -qm brief && sh "$FAKE_S/next-step.sh" mark-agent-demo passed && git add -A && git commit -qm "agent demo" ;;
   "/serial-build:gate --draft "*)
     g=${prompt##* }; printf '# %s\n\nAcceptance: Ada can say it greets her.\n' "$g" > docs/plan.md; sh "$FAKE_S/plan-draft.sh" save "$g" ;;
 esac
@@ -1270,7 +1308,7 @@ adv; expect "the driver stops for the owner once the gate is built, attacked and
 unset SB_NOTIFY
 check "it ran the red lane and the brief in order, each as its own headless session with the owner's arguments" '[ "$(grep -c . "$FAKE_LOG")" -eq 2 ] && sed -n 1p "$FAKE_LOG" | grep -q -- "^--permission-mode acceptEdits -p /serial-build:red$" && sed -n 2p "$FAKE_LOG" | grep -q -- "-p /serial-build:demo-brief$"' "$(cat "$FAKE_LOG")"
 check "the builder is told to park owner questions, never to guess, and to run neither the red lane nor the handoff" 'grep -q "next-step.sh" "$WORK/build.args" && grep -q " park " "$WORK/build.args" && grep -q "Do not run /serial-build:red or /serial-build:handoff" "$WORK/build.args" && grep -q "^--permission-mode acceptEdits -p Continue the active gate" "$WORK/build.args"' "$(cat "$WORK/build.args")"
-check "the owner is told through SB_NOTIFY, with the gate, the step and the question" 'grep -q "^first-gate|demo|Run the demo" "$NOTE"' "$(cat "$NOTE" 2>/dev/null)"
+check "the owner is told through SB_NOTIFY, with the gate, the step and the question" 'grep -q "^first-gate|demo|Run the steps left for you" "$NOTE"' "$(cat "$NOTE" 2>/dev/null)"
 : > "$FAKE_LOG"
 dv3="$WORK/dv3"
 ns_project "$dv3"; ns_plan > "$dv3/docs/plan.md"; commit "$dv3" "Plan: first-gate"
@@ -1470,9 +1508,145 @@ check "the owner types no command between a clean red run and the brief, or betw
 check "the demo brief lists the choices the build made, for the owner to read before accepting" 'grep -q "Choices the build made" "$P/skills/demo-brief/SKILL.md"'
 check "only the owner starts the driver, and the gate skill names it" 'grep -q "^disable-model-invocation: true" "$P/skills/advance/SKILL.md" && grep -q "/serial-build:advance" "$P/skills/gate/SKILL.md" && grep -q "/serial-build:advance" "$P/skills/handoff/SKILL.md"'
 check "a headless red run never commits failing tests to the default branch: it uses the gate's own branch" 'grep -q "never commit failing tests to the" "$P/skills/red/SKILL.md" && grep -q "gate/<gate-slug>" "$P/skills/red/SKILL.md"'
+check "the demo-runner is a newcomer that cannot edit: no Write or Edit, never the source, never a verdict" 'grep -q "^tools: \[\"Read\", \"Grep\", \"Glob\", \"Bash\"\]$" "$P/agents/demo-runner.md" && grep -q "Not the source code, the" "$P/agents/demo-runner.md" && grep -q "You never say whether the" "$P/agents/demo-runner.md"'
+check "the brief splits mechanical steps from the owner's, caps the owner's, and runs the demo-runner before the owner" 'grep -q "Checked for you" "$P/skills/demo-brief/SKILL.md" && grep -q "at most five" "$P/skills/demo-brief/SKILL.md" && grep -q "mark-agent-demo passed" "$P/skills/demo-brief/SKILL.md" && grep -q "launch the .demo-runner. agent" "$P/skills/demo-brief/SKILL.md"'
+check "the plan proposes Demo by, the owner decides it, and only for gates with nothing to judge by feel" 'grep -q "^Demo by: <agent | owner>" "$P/skills/gate/SKILL.md" && grep -q "the owner decides by approving the plan" "$P/skills/gate/SKILL.md" && grep -q "Never change that line yourself" "$P/skills/demo-brief/SKILL.md"'
+check "an agent-run demo still ships only on the owner's sentence" 'grep -q "it is the owner.s sentence that ships it" "$P/skills/handoff/SKILL.md" && grep -q "only {{owner_name}}.s sentence does" "$P/skills/scope/templates/dot-claude/rules/serial-build.md.tmpl"'
 check "handoff still ships only on the owner's words" 'grep -q "never on anything else" "$P/skills/handoff/SKILL.md"'
 missing_next=$(for k in gate intake red demo-brief handoff tooling-fix; do grep -q "next" "$P/skills/$k/SKILL.md" || printf "%s " "$k"; done)
 check "every step names the next command (issue 6)" '[ -z "$missing_next" ] && grep -q "next: \`/clear\`" "$P/skills/gate/SKILL.md"' "$missing_next"
+
+echo "-- gate-items.sh: the ledger as items for an issue tracker (contract 1)"
+gi="$WORK/gate-items"
+mkdir -p "$gi/docs/decisions/sources" "$gi/docs/tech"
+script "$gi" gate-items.sh
+silent "with no roadmap and no done record it prints nothing and exits 0, so a projector does nothing"
+cat > "$gi/docs/roadmap.md" <<'EOF'
+# Roadmap
+
+## Stage: First steps
+
+Goal: the command greets a person.
+
+### greet-by-name
+
+Builds: a "quoted" word	and a tab.
+
+Depends on: none.
+
+```
+### not-a-gate
+Depends on: fake
+```
+
+Acceptance: the owner runs it and can say
+"it greets me".
+
+### greet-loud
+
+Depends on: greet-by-name (needs it),
+old-shipped and nonexistent.
+
+Acceptance: loud works.
+
+Later:
+- greet-many: greet several names.
+
+## Tooling fixes
+
+- fix-thing: not a gate.
+
+## Stage: Second
+
+**Later (in order):**
+- second-a: a thing.
+EOF
+printf '# greet-by-name\n\n- [ ] task\n' > "$gi/docs/plan.md"
+printf '# Done\n\n## old-shipped\n\nDate: 2026-11-01\n\nStage: First steps\n\nPlan: the plan as shipped is filed as the decision source `plan-old-shipped-2026-11-01`.\n\nAccepted: "it works"\n\n<!-- ship-gate 1-2 -->\n\n## ancient\n\nDate: 2026-10-01\n\nAccepted: "old"\n\n<!-- ship-gate 3-4 -->\n' > "$gi/docs/done.md"
+: > "$gi/docs/decisions/sources/plan-old-shipped-2026-11-01.md"
+: > "$gi/docs/tech/architecture.md"
+script "$gi" gate-items.sh
+expect "gate-items reads the ledger" 0 '"key":"stage:first-steps"'
+first_out=$out
+keys=$(printf '%s\n' "$out" | sed 's/^{"v":1,"key":"\([^"]*\)".*/\1/' | tr '\n' ' ')
+check "items come in roadmap order, stages first, gates found only in done last; no tooling fix and nothing in a code fence" '[ "$keys" = "stage:first-steps stage:second gate:greet-by-name gate:greet-loud gate:greet-many gate:second-a gate:old-shipped gate:ancient " ]' "$keys"
+check "the gate the plan is for is active, links the plan, and its stage is active" 'gi_line gate:greet-by-name | grep -q "\"state\":\"active\",\"parent\":\"stage:first-steps\"" && gi_line gate:greet-by-name | grep -q "\"path\":\"docs/plan.md\"" && gi_line stage:first-steps | grep -q "\"state\":\"active\""'
+check "depends_on names only gates of this project, from wrapped lines too, and not itself" 'gi_line gate:greet-loud | grep -q "\"depends_on\":\[\"gate:greet-by-name\",\"gate:old-shipped\"\]" && gi_line gate:greet-by-name | grep -q "\"depends_on\":\[\]"'
+check "a wrapped Acceptance paragraph is read whole and quotes and tabs are escaped" 'gi_line gate:greet-by-name | grep -q "\"acceptance\":\"the owner runs it and can say \\\\\"it greets me\\\\\".\"" && gi_line gate:greet-by-name | grep -q "a \\\\\"quoted\\\\\" word\\\\tand a tab"'
+check "a stage with only one-line gates is planned and links the architecture doc" 'gi_line stage:second | grep -q "\"state\":\"planned\"" && gi_line stage:second | grep -q "\"label\":\"Architecture\",\"path\":\"docs/tech/architecture.md\""'
+check "a gate shipped before done entries named a stage has a null parent (unknown, not removed)" 'gi_line gate:ancient | grep -q "\"state\":\"shipped\",\"parent\":null"'
+bad_json=$(printf '%s\n' "$out" | while IFS= read -r l; do printf '%s' "$l" | LC_ALL=C awk -f "$S/json.awk" >/dev/null 2>&1 || printf '%s\n' "$l"; done)
+check "every line is one valid JSON document" '[ -z "$bad_json" ]' "$bad_json"
+script "$gi" gate-items.sh
+check "a second run over the same ledger prints the same bytes, so a projector writes nothing" '[ "$out" = "$first_out" ]'
+printf '\n### old-shipped\n\nDepends on: none.\n\nAcceptance: again.\n' >> "$gi/docs/roadmap.md"
+script "$gi" gate-items.sh
+check "a shipped gate moved back to the roadmap is open again, once" '[ "$(printf "%s\n" "$out" | grep -c "\"key\":\"gate:old-shipped\"")" = 1 ] && gi_line gate:old-shipped | grep -q "\"state\":\"ready\""'
+script "$gi" gate-items.sh --install
+check "--install copies the emitter into the project, where a projector without the plugin can run it" '[ "$code" = 0 ] && cmp -s "$S/gate-items.sh" "$gi/scripts/serial-build/gate-items.sh"'
+script "$gi" gate-items.sh --version
+expect "--version prints the contract version" 0 "1"
+(cd "$gi" && "$SHELL_UNDER_TEST" scripts/serial-build/gate-items.sh --install .) > "$WORK/out" 2>&1; code=$? out=$(cat "$WORK/out")
+expect "the project's own copy run with --install over itself succeeds" 0 "contract 1"
+script "$gi" gate-items.sh --help
+expect "an unknown option prints the usage, not a cd error" 2 "usage: sh gate-items.sh"
+
+echo "-- gate-items.sh: what an adversarial review found, each kept closed"
+gi2="$WORK/gate-items-2"
+mkdir -p "$gi2/docs"
+cat > "$gi2/docs/roadmap.md" <<'EOF'
+# Roadmap
+
+## Stage: Author
+
+Goal: every gate here shipped before done entries named a stage.
+
+## Stage: 最初の一歩
+
+### wrapped
+
+Builds: a matcher.
+
+Depends on:
+
+- import (the parser, unlike export, which is not needed).
+
+Acceptance: the owner imports last month's statement and the matcher lists every pair.
+He can then say: "It found my two missing transactions."
+
+### bold
+
+**Acceptance:** it is bold.
+
+## Stage: Étape deux
+
+### e1
+
+Acceptance: one.
+
+## Stage: Ètape deux
+
+### e2
+
+Acceptance: two.
+EOF
+printf '# Done\n\n## import\n\nDate: 2026-10-01\n\nAccepted: "ok"\n\n## export\n\nDate: 2026-10-01\n\nAccepted: "ok"\n' > "$gi2/docs/done.md"
+script "$gi2/docs" gate-items.sh
+out2=$out
+gi_line2() { printf '%s\n' "$out2" | grep "\"key\":\"$1\""; }
+check "run from inside the project (docs/) it finds the ledger above, not an empty list" 'gi_line2 gate:wrapped >/dev/null'
+check "a wrapped line that looks like a label stays in the Acceptance paragraph" 'gi_line2 gate:wrapped | grep -q "lists every pair. He can then say: \\\\\"It found my two missing transactions.\\\\\"\""'
+check "a Depends on list under a blank line is read, and a gate named only in brackets is not a dependency" 'gi_line2 gate:wrapped | grep -q "\"depends_on\":\[\"gate:import\"\]"' "$(gi_line2 gate:wrapped)"
+check "a bold Acceptance label is read like a plain one" 'gi_line2 gate:bold | grep -q "\"acceptance\":\"it is bold.\""'
+check "a stage whose gates all shipped and left the roadmap is shipped, though no done entry names it" 'gi_line2 stage:author | grep -q "\"state\":\"shipped\""'
+check "a stage named in another script keeps its own key, and two accented names stay two stages" 'gi_line2 stage:最初の一歩 >/dev/null && gi_line2 gate:wrapped | grep -q "\"parent\":\"stage:最初の一歩\"" && [ "$(printf "%s\n" "$out2" | grep -c "\"kind\":\"stage\"")" = 4 ]'
+tr -d '\r' < "$gi2/docs/roadmap.md" | sed 's/$/\r/' > "$WORK/crlf" && cp "$WORK/crlf" "$gi2/docs/roadmap.md"
+script "$gi2" gate-items.sh
+check "a roadmap saved with Windows line endings gives the same items" '[ "$out" = "$out2" ]'
+printf '# Roadmap\n\n## Stage: one\n\n### trois\n\nBuilds: x.\n\n**Later:**\n- quatre: d.\n' > "$WORK/rm-later"
+# ship-gate.sh's own function, run alone: it cuts a shipped gate out of the roadmap.
+(eval "$(sed -n '/^remove_section() {/,/^}/p' "$S/ship-gate.sh")"; remove_section "$WORK/rm-later" "###" trois)
+check "shipping a gate that sits just above a bold Later list keeps the list" 'grep -q "^- quatre: d." "$WORK/rm-later" && ! grep -q "^### trois" "$WORK/rm-later"' "$(cat "$WORK/rm-later")"
 
 echo "-- the version (an unchanged version is not picked up by /plugin update)"
 pv=$(jget "$P/.claude-plugin/plugin.json" version)

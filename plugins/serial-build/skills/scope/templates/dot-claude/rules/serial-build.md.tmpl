@@ -14,9 +14,11 @@ for working with {{owner_name}}; the project itself is described in CLAUDE.md.
   English can't carry it without a paragraph each time and more than one file uses it; otherwise
   write it out. New entries need {{owner_name}}'s approval by name; removing one beats adding one
   (`.claude/rules/docs.md`).
-- Done means {{owner_name}} ran the gate's demo on the running product, tried to break it, and
-  said its acceptance sentence. A report, a test, or a green check never accepts a gate; it only
-  decides whether {{owner_name}} is asked to run the demo.
+- Done means {{owner_name}} said the gate's acceptance sentence after its demo ran on the
+  running product, break step included. A newcomer agent (demo-runner) runs the demo's mechanical
+  steps; {{owner_name}} runs the ones that need judgement, or, for a gate whose approved plan says
+  `Demo by: agent`, reads the agent's report. A report, a test, or a green check never accepts a
+  gate; only {{owner_name}}'s sentence does.
 - Models propose; code decides. A gate reaches `docs/done.md` only through the plugin's ship-gate
   script, which refuses while the red lane's record is not clear or a proof fails; a hook refuses
   hand edits to that file.

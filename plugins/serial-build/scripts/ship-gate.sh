@@ -67,7 +67,7 @@ remove_section() {
     $0 == h { skip = 1; fence = 0; next }
     skip && /^(```|~~~)/ { fence = !fence; next }
     skip && !fence && /^#+ / { split($0, parts, " "); if (length(parts[1]) <= length(level)) skip = 0 }
-    skip && !fence && /^Later:/ { skip = 0 }
+    skip && !fence { t = tolower($0); gsub(/^[ \t*]+/, "", t); if (t ~ /^later[ \t]*(\([^)]*\))?[ \t]*:/) skip = 0 }
     !skip' "$1" > "$1.sb-tmp" && mv "$1.sb-tmp" "$1"
 }
 
@@ -285,8 +285,12 @@ demoted=$(rows DEMOTE | cut -f 3 | sed 's/^Demoted //' | join)
 plansrc="plan-$slug-$today" k=1
 while [ -e "docs/decisions/sources/$plansrc.md" ]; do k=$((k + 1)); plansrc="plan-$slug-$today-$k"; done
 
+# The stage the gate sat under, so a tracker mirroring the ledger keeps a shipped gate's parent.
+stage=$(awk -v h="### $slug" '/^## / { s = "" } /^## Stage: / { s = substr($0, 11) } $0 == h { print s; exit }' "$roadmap")
+
 {
   printf '## %s\n\nDate: %s\n\n' "$slug" "$today"
+  [ -n "$stage" ] && printf 'Stage: %s\n\n' "$stage"
   if [ -n "$all" ]; then
     printf 'Proof:\n\n'
     printf '%s\n' "$all" | sed 's/^/    /'
