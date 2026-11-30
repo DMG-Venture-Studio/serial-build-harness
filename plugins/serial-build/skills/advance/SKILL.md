@@ -1,11 +1,21 @@
 ---
 name: advance
 description: Start the driver, which runs every step of the gate loop that needs no product owner (writing out the next gate, drafting its plan, building, the red lane, the demo brief's refresh, the agent's run of the demo), each in a fresh headless session, and stops when the owner is needed. Use when the owner asks to advance the work, run the loop, or build unattended.
-argument-hint: Optional --max-steps N, --dry-run to see the first step only, or --reviewed once the owner has read a change the driver stopped on
+argument-hint: Optional "until <gate>" to build until that gate has shipped, --budget USD, --max-steps N, --dry-run to see the first step only, or --reviewed once the owner has read a change the driver stopped on
 disable-model-invocation: true
 ---
 
 Arguments: "$ARGUMENTS" (empty means run until the owner is needed).
+
+**Build until a gate.** When the owner says "until <gate>" or "build until <gate>", pass
+`--until <gate> --said "<their words, verbatim>"`. That records their standing order: the driver
+then takes the sticks until that gate has shipped. On the way it approves plan drafts that raise
+no question for them, and accepts gates whose approved plan says `Demo by: agent` once the
+agent's run of the whole demo passed. It still stops for every question only they can answer,
+every red-lane choice (a technical fork), a failed agent demo, and every demo that needs their
+judgement. It needs a budget: `--budget <dollars>`, or `standing.spend_usd` in the config; it
+stops before a step once the order's measured spend reaches it. `--order` shows the order and its
+spend; `--stop-order` withdraws it, which also happens by itself once the gate ships.
 
 The owner starts the driver; a session never starts it on its own judgement. It exists because
 most of the waiting in the loop was the owner typing `/clear` and the next command, not deciding

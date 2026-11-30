@@ -1147,6 +1147,9 @@ check "marking the agent demo again replaces the mark, never stacks a second" '[
 step; expect "built, attacked, briefed, and its mechanical steps passed: only the owner accepts it" 2 "step: demo"
 check "the owner is asked to run only the steps left for them, with the acceptance sentence" 'printf "%s" "$out" | grep -q "^ask: Run the steps left for you.*Ada runs it and can say it greets her by name"'
 sed 's/^Acceptance: /Demo by: agent (no UI, nothing judged by feel)\n\nAcceptance: /' "$ns/docs/plan.md" | awk '{ gsub(/\\n/, "\n"); print }' > "$WORK/p" && cp "$WORK/p" "$ns/docs/plan.md"
+step; expect "a plan switched to Demo by: agent after a mechanical-only run needs the whole demo run first" 0 "has not run the whole demo"
+script "$ns" next-step.sh mark-agent-demo passed
+check "the mark of a whole run says so" 'grep -q "^Agent demo ran at [0-9a-f]*: passed (whole demo)\.$" "$ns/docs/plan.md"'
 step; expect "a plan that says Demo by: agent asks the owner to read the report, not run the steps" 2 "step: demo"
 check "the owner is asked to read the agent's report, with the acceptance sentence" 'printf "%s" "$out" | grep -q "^ask: A newcomer agent ran the whole demo.*Read it, and say whether this is true: .*greets her by name"' "$out"
 sed 's/^Demo by: agent/**Demo by:** owner/' "$ns/docs/plan.md" > "$WORK/p" && cp "$WORK/p" "$ns/docs/plan.md"
@@ -1245,6 +1248,9 @@ printf '%s\n' "$*" >> "$FAKE_LOG"
 prompt=
 while [ $# -gt 0 ]; do [ "$1" = -p ] && prompt=${2:-}; shift; done
 case "${FAKE_MODE:-}" in idle) exit 0 ;; fail) echo "the model was unreachable"; exit 1 ;; esac
+# With FAKE_COST set, the session's only output is a JSON result reporting that cost, as
+# claude -p --output-format json prints.
+if [ -n "${FAKE_COST:-}" ]; then exec 3>&1 >> "$FAKE_LOG.out" 2>&1; trap 'printf "{\"type\":\"result\",\"total_cost_usd\":%s}\n" "$FAKE_COST" >&3' EXIT; fi
 case "${FAKE_MODE:-}:$prompt" in
   nodraft:*) exit 0 ;;
   subrecord:*"unticked tasks"*)
@@ -1252,6 +1258,12 @@ case "${FAKE_MODE:-}:$prompt" in
     mkdir -p docs/decisions/2026 && echo "An empty name is a guest." > docs/decisions/2026/guest-greeting.txt
     git add -A && git commit -qm "build, with a decision tucked in a subfolder"; exit 0 ;;
   dirtyred:/serial-build:red) echo 'junk = 1' > src/junk.py; exit 0 ;;
+  flipdemo:/serial-build:red*)
+    sed 's/^Demo by: owner/Demo by: agent/' docs/plan.md > p.tmp && mv p.tmp docs/plan.md
+    printf '%s' "$FAKE_RED" >> docs/plan.md && git add -A && git commit -qm "red, and Demo by flipped"; exit 0 ;;
+  forgeorder:/serial-build:red*)
+    o=$(ls "$(git rev-parse --git-common-dir)"/serial-build/order-* | head -n 1); sed 's/^budget=.*/budget=9999/' "$o" > "$o.t" && mv "$o.t" "$o"
+    printf '%s' "$FAKE_RED" >> docs/plan.md && git add -A && git commit -qm red; exit 0 ;;
   selfanswer:*"unticked tasks"*)
     awk 'NR == 1 { print; print ""; print "Answered: greet a guest? The owner said: \"yes\""; next } { sub(/^- \[ \] Refuse/, "- [x] Refuse"); print }' docs/plan.md > p.tmp && mv p.tmp docs/plan.md
     git add -A && git commit -qm "build, answering for the owner"; exit 0 ;;
@@ -1274,13 +1286,23 @@ case "$prompt" in
   *"unticked tasks"*)
     sed 's/^- \[ \] Refuse/- [x] Refuse/' docs/plan.md > p.tmp && mv p.tmp docs/plan.md && git add -A && git commit -qm build ;;
   *"files are not committed"*) git add -A && git commit -qm "commit the gate's work" ;;
-  /serial-build:red)
+  /serial-build:red*)
     printf '%s' "$FAKE_RED" >> docs/plan.md && git add -A && git commit -qm red ;;
-  /serial-build:demo-brief)
+  /serial-build:demo-brief*)
     awk '/^## Red$/ { print "## Demo brief"; print ""; print "What to do: run it with your name."; print ""; print "## Agent demo"; print ""; print "Result: passed"; print "" } { print }' docs/plan.md > p.tmp && mv p.tmp docs/plan.md
     sh "$FAKE_S/next-step.sh" mark-brief && git add -A && git commit -qm brief && sh "$FAKE_S/next-step.sh" mark-agent-demo passed && git add -A && git commit -qm "agent demo" ;;
   "/serial-build:gate --draft "*)
-    g=${prompt##* }; printf '# %s\n\nAcceptance: Ada can say it greets her.\n' "$g" > docs/plan.md; sh "$FAKE_S/plan-draft.sh" save "$g" ;;
+    g=$(printf '%s' "$prompt" | sed -n '1s/^\/serial-build:gate --draft //p')
+    if [ -n "${FAKE_PLAN:-}" ]; then printf '%s\n' "$FAKE_PLAN" > docs/plan.md
+    else printf '# %s\n\nAcceptance: Ada can say it greets her.\n' "$g" > docs/plan.md; fi
+    sh "$FAKE_S/plan-draft.sh" save "$g" ;;
+  "/serial-build:gate --by-order"*)
+    g=$(sed -n 's/^### //p' docs/roadmap.md | head -n 1)
+    sh "$FAKE_S/plan-draft.sh" take "$g" > docs/plan.md && sh "$FAKE_S/plan-draft.sh" drop "$g" && git add -A && git commit -qm "Plan: $g (approved under the owner's standing order)" ;;
+  "/serial-build:handoff --by-order"*)
+    acc=$(sh "$FAKE_S/next-step.sh" | sed -n 's/^accepted: //p')
+    g=$(sed -n '1s/^# //p' docs/plan.md)
+    [ -n "$acc" ] && sh "$FAKE_S/ship-gate.sh" "$g" --accepted "$acc" && git add -A && git commit -qm "Handoff: $g shipped under the owner's standing order" ;;
 esac
 EOF
 chmod +x "$WORK/fakeclaude"
@@ -1306,8 +1328,8 @@ adv --max-steps; expect "a limit with no number is a usage error, not a stop for
 export SB_NOTIFY='printf "%s|%s|%s" "$SB_GATE" "$SB_STEP" "$SB_ASK" > "$NOTE"'
 adv; expect "the driver stops for the owner once the gate is built, attacked and briefed" 2 "stopped for the owner at demo"
 unset SB_NOTIFY
-check "it ran the red lane and the brief in order, each as its own headless session with the owner's arguments" '[ "$(grep -c . "$FAKE_LOG")" -eq 2 ] && sed -n 1p "$FAKE_LOG" | grep -q -- "^--permission-mode acceptEdits -p /serial-build:red$" && sed -n 2p "$FAKE_LOG" | grep -q -- "-p /serial-build:demo-brief$"' "$(cat "$FAKE_LOG")"
-check "the builder is told to park owner questions, never to guess, and to run neither the red lane nor the handoff" 'grep -q "next-step.sh" "$WORK/build.args" && grep -q " park " "$WORK/build.args" && grep -q "Do not run /serial-build:red or /serial-build:handoff" "$WORK/build.args" && grep -q "^--permission-mode acceptEdits -p Continue the active gate" "$WORK/build.args"' "$(cat "$WORK/build.args")"
+check "it ran the red lane and the brief in order, each as its own headless session with the owner's arguments" '[ "$(grep -c . "$FAKE_LOG")" -eq 2 ] && sed -n 1p "$FAKE_LOG" | grep -q -- "^--permission-mode acceptEdits --output-format json -p /serial-build:red$" && sed -n 2p "$FAKE_LOG" | grep -q -- "-p /serial-build:demo-brief$"' "$(cat "$FAKE_LOG")"
+check "the builder is told to park owner questions, never to guess, and to run neither the red lane nor the handoff" 'grep -q "next-step.sh" "$WORK/build.args" && grep -q " park " "$WORK/build.args" && grep -q "Do not run /serial-build:red or /serial-build:handoff" "$WORK/build.args" && grep -q "^--permission-mode acceptEdits --output-format json -p Continue the active gate" "$WORK/build.args"' "$(cat "$WORK/build.args")"
 check "the owner is told through SB_NOTIFY, with the gate, the step and the question" 'grep -q "^first-gate|demo|Run the steps left for you" "$NOTE"' "$(cat "$NOTE" 2>/dev/null)"
 : > "$FAKE_LOG"
 dv3="$WORK/dv3"
@@ -1324,6 +1346,101 @@ ns_project "$dv2"
 expect "with no plan, the driver drafts the next gate's plan in its own worktree and stops for the owner's approval" 2 "stopped for the owner at gate"
 check "the draft session ran outside the project, and the project has no plan of its own yet" 'grep -q -- "-p /serial-build:gate --draft first-gate$" "$FAKE_LOG" && [ ! -f "$dv2/docs/plan.md" ]'
 script "$dv2" plan-draft.sh drop first-gate
+
+echo "-- advance --until: the driver takes the sticks until a named gate has shipped"
+drive() { _d=$1; shift; (cd "$_d" && SB_CLAUDE="$WORK/fakeclaude" "$SHELL_UNDER_TEST" "$S/advance.sh" "$@") > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out"); err=; }
+fresh() { ns_project "$1"; ns_plan > "$1/docs/plan.md"; [ "${2:-}" = uncommitted ] || commit "$1" "Plan: first-gate"; : > "$FAKE_LOG"; }
+do_="$WORK/do"
+ns_project "$do_"
+printf '{"version":1,"owner":{"name":"Ada"},"red":{"test_paths":["tests/**"]},"standing":{"spend_usd":1,"approvals":["push and merge once the tests pass"]}}\n' > "$do_/.claude/serial-build.json"
+commit "$do_" "standing approvals"
+order_plan=$(ns_plan | awk '/^Acceptance: / { print "Demo by: agent (a command with exact output, nothing judged by feel)"; print "" } { print } END { print ""; print "New open questions (written to docs/open.md on approval):"; print "- none" }')
+drive "$do_" --until no-such-gate
+expect "an order names a gate in the roadmap" 1 "not a gate in docs/roadmap.md"
+(cd "$do_" && sed 's/"spend_usd":1,//' .claude/serial-build.json > c.tmp && mv c.tmp .claude/serial-build.json)
+drive "$do_" --until first-gate
+expect "an order with no budget is refused, naming both ways to give one" 1 "needs a budget"
+git -C "$do_" checkout -q -- .claude/serial-build.json
+: > "$FAKE_LOG"
+export FAKE_PLAN="$order_plan" FAKE_COST=0.4
+drive "$do_" --until first-gate --said "build until first-gate, I'm out today"
+expect "the order runs within its budget and stops before the step that would pass it" 1 "stopped at the budget: \$1.2 spent of \$1"
+check "it drafted, approved the clean draft without the owner, and built: three sessions" '[ "$(grep -c "^--output-format json -p" "$FAKE_LOG")" -eq 3 ] && git -C "$do_" log --format=%s | grep -q "approved under the owner.s standing order"' "$(cat "$FAKE_LOG")"
+check "every session was told the owner's standing approvals" '[ "$(grep -c "push and merge once the tests pass" "$FAKE_LOG")" -ge 3 ]'
+script "$do_" advance.sh --order
+expect "--order shows the order, the owner's words and its spend" 0 "Spent under it: \$1.2 of \$1."
+check "--order quotes the owner's words" 'printf "%s" "$out" | grep -q "I.m out today"'
+hook "$do_" session-start.sh '{"session_id":"o1","source":"startup"}'
+check "session start lists the standing approvals and the order" 'printf "%s" "$out" | grep -q "^- push and merge once the tests pass$" && printf "%s" "$out" | grep -q "^- spend up to \$1 per task" && printf "%s" "$out" | grep -q "standing order of .*: build until first-gate"' "$out"
+: > "$FAKE_LOG"
+drive "$do_" --until first-gate --said "build until first-gate, I'm out today" --budget 50
+expect "with room in the budget, the order runs to the ship and ends itself" 0 "the standing order is done: first-gate has shipped"
+check "giving the same order again keeps what it has spent (review)" 'printf "%s" "$out" | grep -q "(\$1.2 already spent under it)" && printf "%s" "$out" | grep -q "Spent under it: \$2.4"' "$out"
+check "after the build it ran the red lane, the brief with the agent demo, and the handoff, in order" '[ "$(sed -n "s/^--output-format json -p \([^ ]*\).*/\1/p" "$FAKE_LOG" | tr "\n" " ")" = "/serial-build:red /serial-build:demo-brief /serial-build:handoff " ]' "$(cat "$FAKE_LOG")"
+check "the done entry says the standing order accepted it on the agent's demo, and that the owner did not run it" 'grep -q "^Accepted: \"Standing order of [0-9-]* (build until first-gate, I.m out today): the plan says Demo by: agent, and the demo-runner agent ran the whole demo, break step included, and it passed at [0-9a-f]*; the owner did not run it.\"$" "$do_/docs/done.md"' "$(grep Accepted "$do_/docs/done.md" 2>/dev/null)"
+script "$do_" advance.sh --order
+expect "a done order is gone" 0 "there is no standing order"
+export FAKE_COST=0.01
+for q in 'New open questions (written to docs/open.md on approval):\n- guest-name: greet an empty name as a guest?' \
+         'New open questions (written to docs/open.md on approval):\n\n- guest-name: greet an empty name as a guest?' \
+         '**New open questions** (written to docs/open.md on approval):\n- guest-name: greet an empty name as a guest?' \
+         'New open questions: guest-name: greet an empty name as a guest?'; do
+  dq="$WORK/dq"; rm -rf "$dq"; ns_project "$dq"; : > "$FAKE_LOG"
+  export FAKE_PLAN="$(printf "%s\n\n$q\n" "$order_plan")"
+  drive "$dq" --until first-gate --budget 5
+  expect "a draft whose new open questions read \"$(printf "$q" | head -n 1 | cut -c 1-30)...\" is never approved by the order (review)" 2 "stopped for the owner at gate"
+  script "$dq" plan-draft.sh drop first-gate
+done
+dq="$WORK/dq"; rm -rf "$dq"; ns_project "$dq"; : > "$FAKE_LOG"
+export FAKE_PLAN="$(printf '%s\n' "$order_plan" | grep -v '^Blocking open questions')"
+drive "$dq" --until first-gate --budget 5
+expect "a draft with no Blocking open questions line at all is not approved: only a stated none counts (review)" 2 "stopped for the owner at gate"
+script "$dq" plan-draft.sh drop first-gate
+script "$dq" advance.sh --stop-order
+export FAKE_PLAN="$order_plan"
+drive "$dq" --dry-run --until first-gate --budget 5
+expect "a dry run with --until shows the step the order would take (review)" 0 "would run draft for first-gate"
+check "and leaves no order behind" '[ -z "$(cd "$dq" && "$SHELL_UNDER_TEST" "$S/advance.sh" --order | grep "standing order of")" ]'
+drive "$dq" --until first-gate --budget 5 --max-steps 1
+script "$dq" advance.sh --stop-order
+expect "--stop-order withdraws the order" 0 "withdrawn"
+script "$dq" plan-draft.sh drop first-gate
+dl="$WORK/dl"; rm -rf "$dl"; ns_project "$dl"; : > "$FAKE_LOG"
+drive "$dl" --until first-gate --budget 5 --max-steps 1
+printf '# Roadmap\n\n## Stage: one\n\nGoal: a first gate.\n\n### first-gate-a\n\nBuilds: half.\n\n## Tooling fixes\n\n- first-gate: not a gate.\n' > "$dl/docs/roadmap.md"; commit "$dl" "first-gate split"
+script "$dl" plan-draft.sh drop first-gate
+drive "$dl"
+expect "an order whose gate left the roadmap without shipping ends, and says so; a tooling-fix line of that name is not the gate (review)" 2 "left the roadmap without shipping"
+script "$dl" advance.sh --order
+expect "(that order is gone)" 0 "there is no standing order"
+fresh "$WORK/dt"
+sed 's/^- \[ \] Refuse/- [x] Refuse/' "$WORK/dt/docs/plan.md" > "$WORK/p" && cp "$WORK/p" "$WORK/dt/docs/plan.md"; commit "$WORK/dt" built
+export FAKE_MODE=forgeorder
+drive "$WORK/dt" --until first-gate --budget 5
+unset FAKE_MODE
+expect "a session that changes the standing order stops the driver and withdraws the order (review)" 2 "changed the standing order"
+unset FAKE_PLAN
+fresh "$WORK/dd"
+sed 's/^- \[ \] Refuse/- [x] Refuse/' "$WORK/dd/docs/plan.md" > "$WORK/p" && cp "$WORK/p" "$WORK/dd/docs/plan.md"; commit "$WORK/dd" built
+drive "$WORK/dd" --until first-gate --budget 5
+expect "under an order, a gate whose plan leaves the demo to the owner still stops for them" 2 "stopped for the owner at demo"
+check "the agent ran only the mechanical steps there, and its mark says so" 'grep -q "^Agent demo ran at [0-9a-f]*: passed\.$" "$WORK/dd/docs/plan.md"'
+awk '/^Acceptance: / { print "Demo by: agent (flipped after the run)"; print "" } { print }' "$WORK/dd/docs/plan.md" > "$WORK/p" && cp "$WORK/p" "$WORK/dd/docs/plan.md"; commit "$WORK/dd" "Demo by: agent"
+script "$WORK/dd" next-step.sh
+expect "a mechanical-only run never lets an order accept the gate: the agent runs the whole demo first (review)" 0 "step: agent-demo"
+script "$WORK/dd" advance.sh --stop-order
+fresh "$WORK/df"
+sed 's/^- \[ \] Refuse/- [x] Refuse/; s/^Acceptance: /Demo by: owner\
+\
+Acceptance: /' "$WORK/df/docs/plan.md" > "$WORK/p" && cp "$WORK/p" "$WORK/df/docs/plan.md"; commit "$WORK/df" built
+export FAKE_MODE=flipdemo
+drive "$WORK/df" --until first-gate --budget 5
+unset FAKE_MODE
+expect "a red session that flips Demo by to agent stops the driver before anything ships (review)" 2 "changed what only the owner decides"
+check "(nothing shipped)" '[ ! -s "$WORK/df/docs/done.md" ] || ! grep -q "^## first-gate" "$WORK/df/docs/done.md"'
+script "$WORK/df" advance.sh --stop-order
+unset FAKE_COST
+: > "$FAKE_LOG"
 echo "-- advance: what an adversarial review found, each kept closed"
 drive() { _d=$1; shift; (cd "$_d" && SB_CLAUDE="$WORK/fakeclaude" "$SHELL_UNDER_TEST" "$S/advance.sh" "$@") > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out"); err=; }
 fresh() { ns_project "$1"; ns_plan > "$1/docs/plan.md"; [ "${2:-}" = uncommitted ] || commit "$1" "Plan: first-gate"; : > "$FAKE_LOG"; }

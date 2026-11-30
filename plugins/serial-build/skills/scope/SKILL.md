@@ -70,6 +70,13 @@ it becomes the scoping record's source.
 6. **Working agreements**: whether to commit finished, proven work without asking; the inbox
    folder name (`claude_outputs` unless they want another); which hooks to turn on (guard generated
    files, lint on edit, tests at stop, the inbox), all on by default.
+7. **Standing approvals**: the routine things they would otherwise be asked again and again,
+   decided once now. Draft them as a multiSelect, each one sentence: push and merge once the
+   tests pass; create infrastructure and throwaway repositories; act in the browser on their
+   behalf; delete stale worktrees and stale test databases; start local Docker. Then the spend a
+   session may make per task without asking (offer $0, $10 (Recommended), and $25), which is also
+   the budget a standing order to "build until a gate" runs within. Recurring spend (anything that
+   bills on a schedule) is never a standing approval.
 
 ## 3. Read the vision back
 
@@ -117,7 +124,8 @@ Create a scratch folder with `mktemp -d` and write two files there, not in the p
   break line lists what the red lane must attempt.
 - `serial-build.json`: the hook config, per `${CLAUDE_PLUGIN_ROOT}/skills/scope/references/config.md`.
   Include `owner.name`, `inbox`, the generated files, the on-edit and on-stop checks for the hooks
-  the owner turned on, and `red.test_paths`. Add `threat_model` only when the repository already
+  the owner turned on, `red.test_paths`, and `standing` (their standing approvals as sentences,
+  and `spend_usd`). Add `threat_model` only when the repository already
   has a section saying which actors and setups its checks defend against; never point it at a
   section that does not exist yet, since red-brief.sh refuses until it can read one.
 
