@@ -627,6 +627,41 @@ expect "no tag at all is a usage error" 2 "usage"
 (cd "$rel" && git checkout -q "$shipc" 2>/dev/null && sed 's/^Accepted: .*/Accepted: "Perfect."/' docs/done.md > d.tmp && mv d.tmp docs/done.md && git commit -qam "an edit by hand")
 script "$rel" release-check.sh v1.2.3
 expect "a done entry edited by hand refuses the release, naming it" 1 "match-one-month's done entry changed after ship-gate.sh wrote it"
+echo "-- the release lifecycle: where each gate is, by release, staging or production"
+lc="$WORK/lc"; rm -rf "$lc"; cp -R "$proj" "$lc"
+(cd "$lc" && git add -A && git commit -qm "everything shipped" && git branch -f production HEAD && git tag v0.1.0 HEAD)
+script "$lc" gate-items.sh --production production
+check "without --releases no release item is printed, so a mirror that does not know the kind never meets one" '! printf "%s" "$out" | grep -q "\"kind\":\"release\""'
+script "$lc" gate-items.sh --production production --releases
+lc_line() { printf '%s\n' "$out" | grep "\"key\":\"$1\""; }
+check "a shipped gate production holds says production, and the release that carries it" 'lc_line gate:match-one-month | grep -q "\"release\":\"v0.1.0\",\"where\":\"production\""' "$(lc_line gate:match-one-month | cut -c 1-300)"
+check "each release is an item listing its gates and where it is" 'lc_line release:v0.1.0 | grep -q "\"kind\":\"release\"" && lc_line release:v0.1.0 | grep -q "\"where\":\"production\",\"gates\":\[\"gate:match-one-month\"\]"' "$(lc_line release:v0.1.0)"
+(cd "$lc" && git branch -f production HEAD~1)
+script "$lc" gate-items.sh --releases --production production
+check "with production behind the release, the gate and the release are on staging" 'lc_line gate:match-one-month | grep -q "\"where\":\"staging\"" && lc_line release:v0.1.0 | grep -q "\"where\":\"staging\""'
+script "$lc" gate-items.sh
+check "with no production ref, where is null, not guessed" 'lc_line gate:match-one-month | grep -q "\"release\":\"v0.1.0\",\"where\":null"'
+script "$lc" gate-items.sh --production no-such-ref
+expect "an unknown production ref is refused, not read as staging" 1 "no ref named no-such-ref"
+printf '# two-accounts\n\nAcceptance: x.\n\n- [ ] a task\n' > "$lc/docs/plan.md"
+script "$lc" gate-items.sh
+check "the active gate's step: being built" 'lc_line gate:two-accounts | grep -q "\"state\":\"active\"" && lc_line gate:two-accounts | grep -q "\"step\":\"building\""' "$(lc_line gate:two-accounts | cut -c 1-300)"
+printf '\n## Red\n\nRed run: 2026-10-02, 0 findings.\n' >> "$lc/docs/plan.md"
+script "$lc" gate-items.sh
+check "the active gate's step: the red lane" 'lc_line gate:two-accounts | grep -q "\"step\":\"red\""'
+printf '\n## Demo brief\n\nRefreshed: red clear at 0000000.\n' >> "$lc/docs/plan.md"
+script "$lc" gate-items.sh
+check "the active gate's step: its demo" 'lc_line gate:two-accounts | grep -q "\"step\":\"demo\""'
+(cd "$lc" && python3 -I -c 'import json; p=".claude/serial-build.json"; d=json.load(open(p)); d["release"]={"production":"production"}; open(p,"w").write(json.dumps(d))')
+script "$lc" status.sh
+check "status puts the shipped gate on staging with why, the active gate in flight with its step, and the release" 'printf "%s" "$out" | grep -q "^  - match-one-month: .*: in v0.1.0, tagged and not yet promoted to production$" && printf "%s" "$out" | grep -q "^  - two-accounts.*: in its demo$" && printf "%s" "$out" | grep -q "^  - v0.1.0: tagged, not yet in production$"' "$out"
+(cd "$lc" && git branch -f production v0.1.0)
+script "$lc" status.sh
+check "once production holds it, status lists it in production with its release" 'printf "%s" "$out" | sed -n "/^In production:/,/^$/p" | grep -q "match-one-month.*(v0.1.0)$"' "$out"
+(cd "$lc" && python3 -I -c 'import json; p=".claude/serial-build.json"; d=json.load(open(p)); d["release"]={"promote":"true"}; open(p,"w").write(json.dumps(d))')
+script "$lc" check-config.sh
+expect "a promote command with no production ref is an error, since nothing could say where a release is" 1 "without \"release.production\""
+
 script "$proj" release-check.sh --install
 check "--install copies the release check into the project, where a release workflow without the plugin can run it" '[ "$code" = 0 ] && cmp -s "$S/release-check.sh" "$proj/scripts/serial-build/release-check.sh"'
 rm -rf "$proj/scripts/serial-build"
@@ -1719,7 +1754,7 @@ check "the demo-runner is a newcomer that cannot edit: no Write or Edit, never t
 check "the brief splits mechanical steps from the owner's, caps the owner's, and runs the demo-runner before the owner" 'grep -q "Checked for you" "$P/skills/demo-brief/SKILL.md" && grep -q "at most five" "$P/skills/demo-brief/SKILL.md" && grep -q "mark-agent-demo passed" "$P/skills/demo-brief/SKILL.md" && grep -q "launch the .demo-runner. agent" "$P/skills/demo-brief/SKILL.md"'
 check "the plan proposes Demo by, the owner decides it, and only for gates with nothing to judge by feel" 'grep -q "^Demo by: <agent | owner>" "$P/skills/gate/SKILL.md" && grep -q "the owner decides by approving the plan" "$P/skills/gate/SKILL.md" && grep -q "Never change that line yourself" "$P/skills/demo-brief/SKILL.md"'
 check "an agent-run demo still ships only on the owner's sentence" 'grep -q "it is the owner.s sentence that ships it" "$P/skills/handoff/SKILL.md" && grep -q "only {{owner_name}}.s sentence does" "$P/skills/scope/templates/dot-claude/rules/serial-build.md.tmpl"'
-check "the release skill proposes and tags only on the owner's yes, never on an order or a check" 'grep -q "^Never tag on anything but their yes" "$P/skills/release/SKILL.md" && grep -q "release-check.sh" "$P/skills/release/SKILL.md"'
+check "the release skill proposes and tags only on the owner's yes, never on an order or a check" 'grep -q "^Never tag or promote on anything but their yes" "$P/skills/release/SKILL.md" && grep -q "release.promote" "$P/skills/release/SKILL.md" && grep -q "status.sh" "$P/skills/status/SKILL.md" && grep -q "release-check.sh" "$P/skills/release/SKILL.md"'
 check "handoff still ships only on the owner's words" 'grep -q "never on anything else" "$P/skills/handoff/SKILL.md"'
 missing_next=$(for k in gate intake red demo-brief handoff tooling-fix; do grep -q "next" "$P/skills/$k/SKILL.md" || printf "%s " "$k"; done)
 check "every step names the next command (issue 6)" '[ -z "$missing_next" ] && grep -q "next: \`/clear\`" "$P/skills/gate/SKILL.md"' "$missing_next"

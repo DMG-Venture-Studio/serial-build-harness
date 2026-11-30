@@ -19,7 +19,7 @@ if ! cfg=$(sb_flatten < "$file" 2>&1); then
   exit 1
 fi
 
-known="version enabled owner inbox generated checks red threat_model standing"
+known="version enabled owner inbox generated checks red threat_model standing release"
 for key in $(printf '%s\n' "$cfg" | cut -f 1 | cut -d . -f 1 | sort -u); do
   case " $known " in *" $key "*) ;; *) warn "unknown key \"$key\" is ignored" ;; esac
 done
@@ -53,6 +53,17 @@ while [ "$i" -lt "$na" ]; do
   i=$((i + 1))
 done
 [ "$na" -gt 0 ] && say "standing approvals: $na, acted on without asking and listed at session start"
+
+# How a release reaches production: the ref production deploys from, the command that moves it,
+# and the one that shows production healthy. Read by /serial-build:release and status.sh.
+rp=$(sb_get "$cfg" release.production) || rp=
+if [ -n "$rp" ]; then
+  say "release: production deploys from $rp$( (sb_get "$cfg" release.promote >/dev/null && printf ', moved by the promote command') || printf ', with no promote command (production follows it as it moves)')"
+elif sb_get "$cfg" release.promote >/dev/null || sb_get "$cfg" release.verify >/dev/null; then
+  err "\"release.promote\" or \"release.verify\" is set without \"release.production\", the git ref production deploys from (such as origin/production or origin/main)"
+else
+  say "release: not set; status.sh cannot tell staging from production, and /serial-build:release only tags"
+fi
 
 # The threat model: which actors and setups the checks defend against. No hook
 # reads it, but red-brief.sh refuses while it names nothing it can read, and the
