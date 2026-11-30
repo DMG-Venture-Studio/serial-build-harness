@@ -389,11 +389,12 @@ fails, the stop hook points it out once per change to the code, not at every tur
 ## Coupling and footprint
 
 - **In unrelated projects:** the hooks exit after checking one file does not exist. The skill and
-  agent descriptions add about 900 tokens to every session's context (measured with
-  `claude plugin details` at 0.5.0; since 0.6.0 the handoff skill's description is listed too,
-  because a session may now start it, and the figure has not been measured again), which is
-  the cost of being installed user-wide. Install with
-  `--scope project` to avoid it elsewhere.
+  agent descriptions add about 1,800 tokens to every session's context (measured with
+  `claude plugin details` at 0.11.0; it was about 900 at 0.5.0, before the driver, release,
+  status and demo-runner were added), which is the cost of being installed user-wide. Install
+  with `--scope project` to avoid it elsewhere. In a project that uses the plugin, session start
+  adds its own lines on top: about 430 to 590 tokens in two real projects at 0.11.0 (where the
+  work stands, the standing approvals, anything still billing).
 - **Into your project:** only what `/serial-build:scope` shows you and you approve, plus the
   hooks' behaviour, which the config states. Nothing reads another system's data. The plugin
   makes no network calls, and no model calls of its own with one exception the owner starts:
