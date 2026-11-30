@@ -109,12 +109,20 @@ that need no owner can be run by a driver, started with `/serial-build:advance`:
 /serial-build:advance   ->  builds, red lane, brief, agent runs the demo   ->  stops: accept the demo
 ```
 
-**Build until a gate.** `/serial-build:advance until <gate>` (`advance.sh --until <gate>`) is the
+**Build until a gate.** Before it runs, `/serial-build:advance until <gate>` writes an order
+brief for every gate up to that one: the finished output expected (product, technical,
+architecture), who runs each demo and why, each decision fork it can already see with its
+recommendation (put to the owner then, so the run need not stop for it), and anything it expects
+to cost. The owner confirms the brief, and that confirmation is their per-gate yes for every
+`Demo by: agent` it lists. `/serial-build:advance advise` writes the same brief across the
+roadmap with a recommendation of how far to drive autonomously, and gives no order. The confirmed
+order (`advance.sh --until <gate> --brief <path>`) is the
 owner's standing order: the driver takes the sticks until that gate has shipped, through every
 gate before it. On the way it also takes two steps that otherwise wait for the owner. It approves
 a reviewed plan draft that raises no question for them (no blocking or new open question, no
-"Ask first"). And it accepts a gate whose approved plan says `Demo by: agent` once the agent's
-run of the whole demo passed; that gate's done entry says the order accepted it and that the
+"Ask first"). And it accepts a gate whose approved plan says `Demo by: agent`, when the confirmed brief
+says so for that gate, once the agent's run of the whole demo passed (a draft proposing an
+agent's demo the brief did not list stops for the owner); that gate's done entry says the order accepted it and that the
 owner did not run the demo. Everything else still stops it: a question a builder parked, a
 red-lane choice (a technical fork), a failed agent demo, a demo that needs the owner's
 judgement, a build that changed what only the owner decides. An order needs a budget

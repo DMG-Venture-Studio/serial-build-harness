@@ -126,6 +126,10 @@ if [ "$mode" = spend ]; then
   fi
   printf '%s\t%s\t%s\t%s\t%s\n' "$(date +%s)" "$(date +%Y-%m-%d)" "$amt" "$kind" "$what" >> "$sf"
   echo "next-step: recorded \$$amt$([ "$kind" = per-day ] && echo " a day") for $what; it counts against the budget$([ "$kind" = per-day ] && echo " every day until you record --stopped")."
+  # The owner hears at once of anything that keeps billing more than a dollar a day.
+  if [ "$kind" = per-day ] && awk -v a="$amt" 'BEGIN { exit !(a + 0 > 1) }'; then
+    echo "next-step: tell the owner now, not only at the end: $what bills \$$amt a day from today until it is torn down."
+  fi
   exit 0
 fi
 
@@ -326,8 +330,9 @@ if [ -f "$plan" ]; then
       "read the report under \"## Agent demo\" in docs/plan.md: a brief that is wrong is fixed and /serial-build:demo-brief run again; a product that is wrong is a red finding, through /serial-build:red" \
       "A newcomer agent ran the demo and a step failed; its report is under \"## Agent demo\" in docs/plan.md. Is the brief wrong, or the product?"
   fi
-  if [ "$demo_by" = agent ] && sb_order_live && at=$(fresh 'Agent demo ran at' ": passed (whole demo)") && [ -n "$at" ]; then
-    accepted="Standing order of $SB_ORDER_DATE ($(printf '%s' "$SB_ORDER_WORDS" | tr -d '"')): the plan says Demo by: agent, and the demo-runner agent ran the whole demo, break step included, and it passed at $at; the owner did not run it."
+  if [ "$demo_by" = agent ] && sb_order_live && case " $SB_ORDER_AGENT_DEMOS " in *" $gate "*) true ;; *) false ;; esac \
+     && at=$(fresh 'Agent demo ran at' ": passed (whole demo)") && [ -n "$at" ]; then
+    accepted="Standing order of $SB_ORDER_DATE ($(printf '%s' "$SB_ORDER_WORDS" | tr -d '"')): the order brief the owner confirmed and the plan both say Demo by: agent, and the demo-runner agent ran the whole demo, break step included, and it passed at $at; the owner did not run it."
     say accept no "the agent ran the whole demo and it passed, and the owner's standing order to build until $SB_ORDER_GATE covers accepting it" \
       "/serial-build:handoff --by-order"
   fi
@@ -374,7 +379,14 @@ if [ -n "$first" ]; then
               on { on = 0 }
               asked($0) { q = 1 }
               END { exit (q || !b || !n) }'; then
-           say approve no "a reviewed draft of the plan for $first raises no question for the owner, and their standing order to build until $SB_ORDER_GATE covers approving it" "/serial-build:gate --by-order"
+           # A draft that leaves the demo to an agent is approved only when the order brief the
+           # owner confirmed said so for this gate: that confirmation is their per-gate yes.
+           draft_demo=$(sh "$SB_PLUGIN/scripts/plan-draft.sh" take "$first" 2>/dev/null | awk '/^## / { exit } { t = tolower($0); gsub(/^[ \t*]+/, "", t) } t ~ /^demo by[*]*:/ { sub(/^demo by[*]*:[* \t]*/, "", t); split(t, w, /[^a-z]/); print w[1]; exit }')
+           case "$draft_demo: $SB_ORDER_AGENT_DEMOS " in
+             agent:*" $first "*|owner:*|:*) say approve no "a reviewed draft of the plan for $first raises no question for the owner, and their standing order to build until $SB_ORDER_GATE covers approving it" "/serial-build:gate --by-order" ;;
+             agent:*) say gate yes "the draft for $first proposes that an agent runs its whole demo, which the order brief the owner confirmed did not say for this gate" "/serial-build:gate" \
+                        "The plan for $first proposes Demo by: agent, so its demo would be accepted on an agent's run without you; the brief you confirmed did not list it. Approve that, or should it be yours?" ;;
+           esac
          fi
          say gate yes "a reviewed draft of the plan for $first is saved; only the owner approves a plan" "/serial-build:gate" \
            "Approve the plan for $first: /serial-build:gate shows the reviewed draft." ;;

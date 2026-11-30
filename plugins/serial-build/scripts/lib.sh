@@ -138,7 +138,7 @@ sb_standing() {
     printf -- '- %s\n' "$(sb_get "$SB_CFG" "standing.approvals.$_sb_i")"; _sb_i=$((_sb_i + 1))
   done
   if _sb_s=$(sb_get "$SB_CFG" standing.spend_usd) && [ -n "$_sb_s" ]; then
-    printf -- '- spend up to $%s per task, covering everything billed: model calls, services and infrastructure, recurring ones included. Before creating anything billed, estimate its cost and record it with: sh "%s/scripts/next-step.sh" spend <dollars> "<what>" [--per-day] (it refuses a spend the budget cannot cover; then park the question instead); record --stopped "<what>" when you tear it down; the owner is told afterwards\n' "$_sb_s" "$SB_PLUGIN"
+    printf -- '- spend up to $%s per task, covering everything billed: model calls, services and infrastructure, recurring ones included. Before creating anything billed, estimate its cost and record it with: sh "%s/scripts/next-step.sh" spend <dollars> "<what>" [--per-day] (it refuses a spend the budget cannot cover; then park the question instead); record --stopped "<what>" when you tear it down. The allowance is a total, and a recurring item counts for every day it runs; one billing more than $1 a day is reported to the owner as soon as it starts, the rest afterwards\n' "$_sb_s" "$SB_PLUGIN"
   fi
 }
 
@@ -181,12 +181,14 @@ sb_order_file() {
 # sb_order_live: true while a standing order exists and its gate is still a gate of the roadmap,
 # written out or as a Later line, outside the tooling fixes. A gate that shipped, or left the
 # roadmap any other way (split in two, renamed, dropped), ends the order. Sets SB_ORDER_GATE,
-# SB_ORDER_DATE and SB_ORDER_WORDS.
+# SB_ORDER_DATE, SB_ORDER_WORDS and SB_ORDER_AGENT_DEMOS (the gates the owner's confirmed order
+# brief lists as "Demo by: agent", space-separated).
 sb_order_live() {
   _sb_f=$(sb_order_file); [ -f "$_sb_f" ] || return 1
   SB_ORDER_GATE=$(sed -n 's/^gate=//p' "$_sb_f" | head -n 1)
   SB_ORDER_DATE=$(sed -n 's/^date=//p' "$_sb_f" | head -n 1)
   SB_ORDER_WORDS=$(sed -n 's/^words=//p' "$_sb_f" | head -n 1)
+  SB_ORDER_AGENT_DEMOS=$(sed -n 's/^agent_demos=//p' "$_sb_f" | head -n 1)
   [ -n "$SB_ORDER_GATE" ] || return 1
   sb_roadmap_gate "$SB_ORDER_GATE"
 }
