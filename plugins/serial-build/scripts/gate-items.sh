@@ -28,7 +28,7 @@
 #   parent       a stage key, or null: no stage, or a gate shipped before done entries named one
 #                (null on a shipped gate means unknown, not "remove the parent")
 #   depends_on   gate keys named on the gate's "Depends on:" lines that are gates of this project
-#   fields       {"acceptance": the Acceptance paragraph (for a shipped gate, the owner's words)
+#   fields       {"acceptance": the Acceptance paragraph (for a shipped gate, the words that accepted it)
 #                or null, "stage": the stage slug or null, "accepted_by": who accepted a shipped
 #                gate (its done entry's "Accepted by" line) or null, "accepted_on": its done
 #                entry's Date or null}
