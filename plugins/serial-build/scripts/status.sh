@@ -1,0 +1,60 @@
+#!/bin/sh
+# status.sh: where everything in the project stands, in the four places a product update or a
+# roadmap update asks about: in production (by release), staged (accepted, on staging, not in
+# production, and why), in flight (the gate being built, its step and what it waits on), and the
+# backlog; then the open questions and what is billing. One read of the ledger and git, through
+# gate-items.sh, so the answer is the same one the GitHub and Plane mirrors show.
+#
+#   status.sh [project root]
+#
+# Where a shipped gate is comes from "release.production" in .claude/serial-build.json: the git
+# ref production deploys from (origin/production when a promote command moves a production
+# branch; origin/main when production follows main). Without it, shipped gates are listed with
+# where unknown, and the line says how to set it.
+set -u
+SB_PLUGIN=$(cd "$(dirname "$0")/.." && pwd)
+. "$SB_PLUGIN/scripts/lib.sh"
+if [ -n "${1:-}" ]; then cd "$1" || exit 1; fi
+sb_load_config || { echo "status: not a serial-build project (no .claude/serial-build.json here)" >&2; exit 1; }
+cd "$SB_ROOT" || exit 1
+prod=$(sb_get "$SB_CFG" release.production 2>/dev/null) || prod=
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/sb-status.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+if ! sh "$SB_PLUGIN/scripts/gate-items.sh" ${prod:+--production "$prod"} --releases "$SB_ROOT" > "$tmp/items" 2> "$tmp/err"; then
+  printf 'status: %s\n' "$(cat "$tmp/err")" >&2; exit 1
+fi
+# One tab-separated row per item: kind, key, title, state, step, release, where.
+while IFS= read -r line; do
+  flat=$(printf '%s' "$line" | sb_flatten)
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(sb_get "$flat" kind)" "$(sb_get "$flat" key)" "$(sb_get "$flat" title)" \
+    "$(sb_get "$flat" state)" "$(sb_get "$flat" fields.step)" "$(sb_get "$flat" fields.release)" "$(sb_get "$flat" fields.where)"
+done < "$tmp/items" | sed 's/\tnull/\t/g' > "$tmp/rows"
+
+section() { printf '\n%s\n' "$1"; if [ -s "$2" ]; then cat "$2"; else printf '  none\n'; fi; }
+awk -F '\t' '$1 == "gate" && $4 == "shipped" && $7 == "production" { printf "  - %s%s\n", $3, ($6 == "" ? " (no release tag: live from main)" : " (" $6 ")") }' "$tmp/rows" > "$tmp/prod"
+awk -F '\t' '$1 == "gate" && $4 == "shipped" && $7 == "staging" { printf "  - %s: %s\n", $3, ($6 == "" ? "accepted, in no release yet; /serial-build:release proposes one" : "in " $6 ", tagged and not yet promoted to production") }' "$tmp/rows" > "$tmp/staged"
+awk -F '\t' '$1 == "gate" && $4 == "shipped" && $7 == "" { printf "  - %s%s\n", $3, ($6 == "" ? "" : " (" $6 ")") }' "$tmp/rows" > "$tmp/unknown"
+awk -F '\t' '$1 == "gate" && $4 == "active" { printf "  - %s: %s\n", $3, ($5 == "" ? "in flight" : $5 == "building" ? "being built" : $5 == "red" ? "being attacked by the red lane" : "in its demo") }' "$tmp/rows" > "$tmp/flight"
+awk -F '\t' '$1 == "gate" && ($4 == "ready" || $4 == "planned") { printf "  - %s%s\n", $3, ($4 == "ready" ? " (written out, next to plan)" : "") }' "$tmp/rows" > "$tmp/backlog"
+awk -F '\t' '$1 == "release" { printf "  - %s: %s\n", $3, ($7 == "production" ? "in production" : $7 == "staging" ? "tagged, not yet in production" : "where unknown") }' "$tmp/rows" > "$tmp/releases"
+nq=$(awk -F '\t' '$1 == "question"' "$tmp/rows" | grep -c .)
+
+name=$(sb_get "$SB_CFG" owner.name 2>/dev/null) || name=
+printf 'Status of %s, %s.\n' "$(basename "$SB_ROOT")" "$(date +%Y-%m-%d)"
+section "In production:" "$tmp/prod"
+section "Staged (accepted on staging, not in production), and why:" "$tmp/staged"
+if [ -s "$tmp/unknown" ]; then
+  section "Shipped, where unknown (set \"release.production\" in .claude/serial-build.json to the ref production deploys from):" "$tmp/unknown"
+fi
+# What exactly the in-flight gate waits on is next-step.sh's answer; it is not asked here, since
+# it re-checks the red lane's tests, which can take minutes.
+section "In flight:" "$tmp/flight"
+section "Backlog, in roadmap order:" "$tmp/backlog"
+section "Releases:" "$tmp/releases"
+printf '\nOpen questions: %s%s.\n' "$nq" "$([ "$nq" -gt 0 ] && printf ', each awaiting %s' "${name:-the owner}")"
+billing=$(sb_spend_running)
+printf 'Recorded spend beyond Claude sessions: $%s.%s\n' "$(sb_spend_total | sed 's/\.\{0,1\}0*$//; s/^$/0/')" "$([ -n "$billing" ] && printf ' Still billing: %s.' "$(printf '%s' "$billing" | tr '\n' ';' | sed 's/;/; /g')")"
+if sb_order_live; then
+  printf 'Standing order: build until %s (given %s).\n' "$SB_ORDER_GATE" "$SB_ORDER_DATE"
+fi
+exit 0

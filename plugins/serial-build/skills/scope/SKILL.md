@@ -75,8 +75,15 @@ it becomes the scoping record's source.
    tests pass; create infrastructure and throwaway repositories; act in the browser on their
    behalf; delete stale worktrees and stale test databases; start local Docker. Then the spend a
    session may make per task without asking (offer $0, $10 (Recommended), and $25), which is also
-   the budget a standing order to "build until a gate" runs within. Recurring spend (anything that
-   bills on a schedule) is never a standing approval.
+   the budget a standing order to "build until a gate" runs within; it is a total, recurring
+   billing counting every day it runs, and anything over $1 a day is reported at once.
+8. **Releases**: how production deploys, so status and releases can tell staging from
+   production. Draft options from the stack: "main deploys to staging; a production branch moved
+   by a promote command deploys production (Recommended once there are users)", "production
+   follows main", "not deployed yet". Record it as `release.production` (the git ref production
+   deploys from), `release.promote` (the command that moves it, `{commit}` and `{tag}` filled in)
+   and `release.verify` (the command that shows production healthy), leaving out what does not
+   exist yet.
 
 ## 3. Read the vision back
 

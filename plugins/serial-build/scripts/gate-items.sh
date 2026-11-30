@@ -7,7 +7,7 @@
 # It is self-contained (POSIX sh and awk, no other plugin file) because it is copied into each
 # project: the plugin is not installed where the projector runs (GitHub Actions).
 #
-#   sh gate-items.sh [project-dir]             print the items
+#   sh gate-items.sh [--production <ref>] [--releases] [project-dir]   print the items
 #   sh gate-items.sh --install [project-dir]   copy this file to scripts/serial-build/gate-items.sh
 #   sh gate-items.sh --version                 print the contract version
 #
@@ -34,8 +34,17 @@
 #                entry's Date or null}
 #   links        [{"label", "path"}], paths relative to the project root: the plan while active,
 #                the plan as shipped, and for a stage the design and architecture docs
-#   body         markdown: the gate's roadmap section, its Later line, its done entry, or
-#                the question's entry
+#                Also, null where they do not apply: "step" (the active gate's: building, red,
+#                or demo), "release" (a shipped gate's first v* tag), "where" ("staging" or
+#                "production": a shipped gate or a release is in production when its commit is
+#                an ancestor of the --production ref, else on staging; null with no ref), and
+#                "gates" (a release's gate keys)
+#   body         markdown: the gate's roadmap section, its Later line, its done entry, the
+#                question's entry, or a release's list of gates
+# With --releases, a "release" item (key "release:<tag>", state "shipped") is made for each v* tag
+# that added shipped gates, after the questions, in version order; its body is one line per gate,
+# "- <slug>: <summary>" or "- <slug>". Without it, no release item is printed, so a projector that
+# does not know the kind never meets one.
 # Output order is stable (roadmap order, then gates found only in docs/done.md), so a projector
 # that compares before writing makes no writes on a second run over an unchanged ledger.
 # No docs/roadmap.md and no docs/done.md: prints nothing and exits 0. A ledger file that exists
@@ -43,6 +52,14 @@
 set -eu
 
 VERSION=1
+prodref= releases=
+while :; do
+  case "${1:-}" in
+    --production) [ -n "${2:-}" ] || { echo "usage: sh gate-items.sh [--production <ref>] [--releases] [project-dir]" >&2; exit 2; }; prodref=$2; shift 2 ;;
+    --releases) releases=1; shift ;;
+    *) break ;;
+  esac
+done
 case "${1:-}" in
   --version) echo "$VERSION"; exit 0 ;;
   --install)
@@ -51,7 +68,7 @@ case "${1:-}" in
     cmp -s "$0" "$to" || cp "$0" "$to"
     echo "gate-items: $to is contract $VERSION; commit it so the projector can run it."
     exit 0 ;;
-  -*) echo "usage: sh gate-items.sh [project-dir] | --install [project-dir] | --version" >&2; exit 2 ;;
+  -*) echo "usage: sh gate-items.sh [--production <ref>] [--releases] [project-dir] | --install [project-dir] | --version" >&2; exit 2 ;;
 esac
 if [ -n "${1:-}" ]; then
   cd "$1"
@@ -72,11 +89,47 @@ done
 [ -f "$open" ] || open=/dev/null
 active=
 [ -f "$plan" ] && active=$(awk '/^# / { print substr($0, 3); exit }' "$plan")
+# The active gate's step, read from its plan: its demo brief marked fresh, its red lane run (or
+# every task ticked, so the red lane is next), or still being built.
+gstep=
+if [ -n "$active" ]; then
+  if grep -q -e '^Refreshed' -e '^Agent demo ran at ' "$plan"; then gstep=demo
+  elif grep -qx '## Red' "$plan" || ! awk '/^## / { exit } /^- \[ \]/ && !/serial-build:red/ { f = 1 } END { exit !f }' "$plan"; then gstep=red
+  else gstep=building; fi
+fi
+# Where each shipped gate is, and each release, from git: the commit that first added a gate's
+# done entry, the first v* tag holding it, and whether production's ref holds it.
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/sb-items.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+: > "$tmp/ship"; : > "$tmp/rel"
+if git rev-parse -q --verify HEAD >/dev/null 2>&1; then
+  if [ -n "$prodref" ] && ! git rev-parse -q --verify "$prodref^{commit}" >/dev/null 2>&1; then
+    echo "gate-items: no ref named $prodref" >&2; exit 1
+  fi
+  where_of() { [ -n "$prodref" ] || return 0; if git merge-base --is-ancestor "$1" "$prodref" 2>/dev/null; then echo production; else echo staging; fi; }
+  if [ "$done" != /dev/null ]; then
+    sed -n 's/^## //p' "$done" | while IFS= read -r slug; do
+      c=$(git log --format=%H --reverse -G"^## $slug\$" -- "$done" 2>/dev/null | head -n 1)
+      [ -n "$c" ] || continue
+      r=$(git tag --contains "$c" --list 'v*' --sort=v:refname 2>/dev/null | head -n 1)
+      printf '%s\t%s\t%s\n' "$slug" "$r" "$(where_of "$c")"
+    done > "$tmp/ship"
+  fi
+  prev=
+  [ -n "$releases" ] && for t in $(git tag --list 'v*' --sort=v:refname); do
+    git show "$t:./docs/done.md" 2>/dev/null | sed -n 's/^## //p' > "$tmp/now" || :
+    if [ -n "$prev" ]; then git show "$prev:./docs/done.md" 2>/dev/null | sed -n 's/^## //p' > "$tmp/was" || :; else : > "$tmp/was"; fi
+    gates=$(grep -vxF -f "$tmp/was" "$tmp/now" 2>/dev/null | tr '\n' ' ' | sed 's/ $//') || gates=
+    [ -s "$tmp/was" ] || gates=$(tr '\n' ' ' < "$tmp/now" | sed 's/ $//')
+    [ -n "$gates" ] && printf '%s\t%s\t%s\n' "$t" "$(where_of "$t^{commit}")" "$gates" >> "$tmp/rel"
+    prev=$t
+  done
+fi
 design= arch=
 [ -f docs/design.md ] && design=docs/design.md
 [ -f docs/tech/architecture.md ] && arch=docs/tech/architecture.md
 
-awk -v active="$active" -v design="$design" -v arch="$arch" -v donef="$done" -v openf="$open" '
+awk -v active="$active" -v gstep="$gstep" -v shipf="$tmp/ship" -v relf="$tmp/rel" -v design="$design" -v arch="$arch" -v donef="$done" -v openf="$open" '
 function esc(s,   out) {
   gsub(/\\/, "\\\\", s); gsub(/"/, "\\\"", s)
   gsub(/\n/, "\\n", s); gsub(/\t/, "\\t", s); gsub(/\r/, "\\r", s)
@@ -110,7 +163,11 @@ function newgate(slug, stage, state) {
   known[slug] = 1
 }
 function exists(f,   l, r) { r = (getline l < f); close(f); return r >= 0 }
-BEGIN { for (i = 1; i < 32; i++) ord[sprintf("%c", i)] = i }
+BEGIN {
+  for (i = 1; i < 32; i++) ord[sprintf("%c", i)] = i
+  while ((getline l < shipf) > 0) { split(l, sa, "\t"); srel[sa[1]] = sa[2]; swhere[sa[1]] = sa[3] }
+  while ((getline l < relf) > 0) { split(l, sa, "\t"); nr++; rtag[nr] = sa[1]; rwhere[nr] = sa[2]; rgates[nr] = sa[3] }
+}
 
 # A file saved with Windows line endings reads the same as one without.
 { sub(/\r$/, "") }
@@ -195,10 +252,13 @@ function deps(slug,   d, n, t, i, out, seen) {
     }
   return "[" out "]"
 }
+# emit prints one item; e_step, e_rel, e_where and e_gates (a JSON array) are set by the caller
+# for the items they apply to, and cleared here after each item.
 function emit(key, kind, title, state, parent, dep, acc, stage, links, body, by, on,   pq) {
   pq = (parent == "") ? "null" : q("stage:" parent)
-  printf("{\"v\":1,\"key\":%s,\"kind\":%s,\"title\":%s,\"state\":%s,\"parent\":%s,\"depends_on\":%s,\"fields\":{\"acceptance\":%s,\"stage\":%s,\"accepted_by\":%s,\"accepted_on\":%s},\"links\":[%s],\"body\":%s}\n", \
-    q(key), q(kind), q(title), q(state), pq, dep, qn(acc), qn(stage), qn(by), qn(on), links, q(trim(body)))
+  printf("{\"v\":1,\"key\":%s,\"kind\":%s,\"title\":%s,\"state\":%s,\"parent\":%s,\"depends_on\":%s,\"fields\":{\"acceptance\":%s,\"stage\":%s,\"accepted_by\":%s,\"accepted_on\":%s,\"step\":%s,\"release\":%s,\"where\":%s,\"gates\":%s},\"links\":[%s],\"body\":%s}\n", \
+    q(key), q(kind), q(title), q(state), pq, dep, qn(acc), qn(stage), qn(by), qn(on), qn(e_step), qn(e_rel), qn(e_where), (e_gates == "" ? "null" : e_gates), links, q(trim(body)))
+  e_step = ""; e_rel = ""; e_where = ""; e_gates = ""
 }
 # headline(TEXT): its first sentence, on one line, cut at a word near 100 characters.
 function headline(t) {
@@ -230,8 +290,9 @@ END {
   }
   for (i = 1; i <= ng; i++) {
     s = gorder[i]; state = gstate[s]; links = ""
-    if (state == "active") links = link("Plan", "docs/plan.md")
+    if (state == "active") { links = link("Plan", "docs/plan.md"); e_step = gstep }
     if (state == "shipped") {
+      e_rel = srel[s]; e_where = swhere[s]
       p = "docs/decisions/sources/" dplan[s] ".md"
       if (dplan[s] != "" && exists(p)) links = link("Plan as shipped", p)
       emit("gate:" s, "gate", titled(s, dsum[s]), state, gstage[s], "[]", dacc[s], gstage[s], links, dbody[s], dby[s], ddate[s])
@@ -244,6 +305,16 @@ END {
   for (i = 1; i <= no; i++) {
     o = oorder[i]; b = trim(obody[o])
     emit("question:" o, "question", titled(o, b), "open", "", "[]", "", "", link("Open questions", "docs/open.md"), b)
+  }
+  # Releases last, in version order: each v* tag that added shipped gates, with where it is.
+  for (i = 1; i <= nr; i++) {
+    n = split(rgates[i], gs, " "); arr = ""; b = ""
+    for (j = 1; j <= n; j++) {
+      arr = arr (arr == "" ? "" : ",") q("gate:" gs[j])
+      b = b "- " titled(gs[j], dsum[gs[j]]) "\n"
+    }
+    e_where = rwhere[i]; e_gates = "[" arr "]"
+    emit("release:" rtag[i], "release", rtag[i], "shipped", "", "[]", "", "", "", b)
   }
 }
 ' "$done" "$roadmap" "$open"
