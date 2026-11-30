@@ -343,6 +343,17 @@ while :; do
     tail -n 5 "$log" 2>/dev/null | sed 's/^/  /'
     notify "The $step step for $gate exited with an error."; exit 1
   fi
+  # A gate just shipped: everything accepted so far can be released. The owner decides releases,
+  # so this is a proposal they hear about, never a stop and never a tag.
+  if [ "$step" = accept ] && git rev-parse -q --verify HEAD >/dev/null 2>&1; then
+    prevtag=$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || echo none)
+    if proposal=$(sh "$SB_PLUGIN/scripts/release-check.sh" "$prevtag" 2>/dev/null); then
+      ver=$(printf '%s\n' "$proposal" | sed -n 's/^version: //p')
+      gates=$(printf '%s\n' "$proposal" | sed -n 's/^## \([^:]*\).*/\1/p' | tr '\n' ' ' | sed 's/ $//')
+      printf 'advance: a release is ready to propose: %s, with %s. Run /serial-build:release to see it and decide.\n' "$ver" "$gates"
+      notify "A release is ready to propose: $ver, with $gates. /serial-build:release shows it; nothing is tagged without your yes."
+    fi
+  fi
   if [ "$step" = draft ] && ! sh "$SB_PLUGIN/scripts/plan-draft.sh" status "$gate" >/dev/null 2>&1; then
     printf 'advance: stopped: the draft session for %s ended without saving a plan. Its output is in %s\nDrop the unsaved draft before drafting again: sh "%s/scripts/plan-draft.sh" drop %s\n' "$gate" "$log" "$SB_PLUGIN" "$gate"
     notify "The draft session for $gate ended without saving a plan."; exit 1

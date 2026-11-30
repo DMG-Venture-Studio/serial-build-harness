@@ -164,8 +164,9 @@ sh "${CLAUDE_PLUGIN_ROOT}/scripts/release-check.sh" --install
 ```
 
 The last two copy the item emitter and the release check into `scripts/serial-build/`. The
-release check refuses a release tag while a shipped gate lacks its acceptance record or a gate is
-in flight, and prints the release notes; a release workflow runs it. It reads the
+release check finds the newest commit with no gate in flight (everything on it accepted), proposes
+its version and release notes, and refuses a tagged commit that holds unaccepted work; a release
+workflow runs it, and `/serial-build:release` proposes releases to the owner. It reads the
 ledger and prints its stages and gates for an issue-tracker projector, such as the one the
 greenfield scaffold sets up in GitHub Actions, where this plugin is not installed. It changes
 nothing on its own; with no projector it is an unused file. A FAIL is fixed in the files and rerun before reporting. Delete the scratch folder; the answers

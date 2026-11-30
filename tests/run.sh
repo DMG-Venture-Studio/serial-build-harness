@@ -595,29 +595,38 @@ check "a shipped gate is titled with its summary and carries who accepted it and
 
 bad_json=$(printf '%s\n' "$out" | while IFS= read -r l; do printf '%s' "$l" | LC_ALL=C awk -f "$S/json.awk" >/dev/null 2>&1 || printf '%s\n' "$l"; done)
 check "every line is one valid JSON document" '[ -z "$bad_json" ]' "$bad_json"
-echo "-- release-check.sh: a release carries only accepted work, with notes from the done record"
-script "$proj" release-check.sh none
-expect "with every shipped gate accepted and nothing in flight, the release is ready, with notes" 0 "## match-one-month: "
-check "the notes name the date, who accepted it and their words" 'printf "%s" "$out" | grep -q "^Shipped [0-9-]*, accepted by .*: \"It found my two missing transactions.\"$"' "$out"
+echo "-- release-check.sh: the release is the newest fully accepted commit, never a gate in flight"
 rel="$WORK/rel"; rm -rf "$rel"; cp -R "$proj" "$rel"
-(cd "$rel" && git add -A && git commit -qm "everything shipped" && git tag rel-test)
-script "$rel" release-check.sh rel-test
-check "since a tag that already holds every shipped gate, there is nothing to note and it is ready" '[ "$code" = 0 ] && [ -z "$out" ]' "$code $out"
-script "$proj" release-check.sh no-such-tag
+(cd "$rel" && git add -A && git commit -qm "everything shipped")
+shipc=$(git -C "$rel" rev-parse HEAD)
+script "$rel" release-check.sh none
+expect "with every shipped gate accepted, it proposes the commit, a first version and the notes" 0 "commit: $shipc"
+check "the version and the notes: summary, date, who accepted it, their words" 'printf "%s" "$out" | grep -q "^version: v0.1.0$" && printf "%s" "$out" | grep -q "^## match-one-month: " && printf "%s" "$out" | grep -q "^Shipped [0-9-]*, accepted by .*: \"It found my two missing transactions.\"$"' "$out"
+printf '# next-gate\n\n- [ ] a task\n' > "$rel/docs/plan.md"; (cd "$rel" && git add -A && git commit -qm "Plan: next-gate")
+echo 'half = 1' > "$rel/src/half.py"; (cd "$rel" && git add -A && git commit -qm "next-gate, half built")
+script "$rel" release-check.sh none
+expect "with a gate in flight on main, it proposes the last commit before that gate, not the tip" 0 "commit: $shipc"
+script "$rel" release-check.sh none --commit
+check "--commit prints only that commit" '[ "$out" = "$shipc" ]' "$out"
+script "$rel" release-check.sh none --at HEAD
+expect "a tag on a commit with a gate in flight is refused, so the release workflow never promotes it" 1 "has the gate next-gate in flight"
+script "$rel" release-check.sh none --at "$shipc"
+check "--at a fully accepted commit prints only the notes, ready to be the release body" '[ "$code" = 0 ] && [ "$(printf "%s\n" "$out" | head -n 1 | cut -c 1-20)" = "## match-one-month: " ]' "$code $out"
+script "$rel" release-check.sh none --at no-such-ref
+expect "an unknown commit is a usage error" 2 "no commit or tag named no-such-ref"
+(cd "$rel" && git tag v1.2.3 "$shipc~1")
+script "$rel" release-check.sh v1.2.3
+check "a new gate since v1.2.3 raises the minor number" '[ "$code" = 0 ] && printf "%s" "$out" | grep -q "^version: v1.3.0$"' "$code $out"
+(cd "$rel" && git tag v1.3.0 "$shipc")
+script "$rel" release-check.sh v1.3.0
+expect "with no gate shipped since the last release, there is nothing to release" 3 "nothing to release"
+script "$rel" release-check.sh no-such-tag
 expect "an unknown tag is a usage error" 2 "no tag named no-such-tag"
-script "$proj" release-check.sh
+script "$rel" release-check.sh
 expect "no tag at all is a usage error" 2 "usage"
-cp "$proj/docs/done.md" "$WORK/done.rel"
-sed 's/^Accepted: .*/Accepted: "Perfect."/' "$WORK/done.rel" > "$proj/docs/done.md"
-script "$proj" release-check.sh none
+(cd "$rel" && git checkout -q "$shipc" 2>/dev/null && sed 's/^Accepted: .*/Accepted: "Perfect."/' docs/done.md > d.tmp && mv d.tmp docs/done.md && git commit -qam "an edit by hand")
+script "$rel" release-check.sh v1.2.3
 expect "a done entry edited by hand refuses the release, naming it" 1 "match-one-month's done entry changed after ship-gate.sh wrote it"
-cp "$WORK/done.rel" "$proj/docs/done.md"
-printf '# next-gate\n\n- [ ] a task\n' > "$proj/docs/plan.md"
-script "$proj" release-check.sh none
-expect "a gate in flight refuses the release, since its work may be on main unaccepted" 1 "next-gate is in flight"
-script "$proj" release-check.sh none --allow-active
-expect "--allow-active releases anyway, once the owner knows the work is off main or harmless" 0 "## match-one-month"
-rm -f "$proj/docs/plan.md"
 script "$proj" release-check.sh --install
 check "--install copies the release check into the project, where a release workflow without the plugin can run it" '[ "$code" = 0 ] && cmp -s "$S/release-check.sh" "$proj/scripts/serial-build/release-check.sh"'
 rm -rf "$proj/scripts/serial-build"
@@ -1710,6 +1719,7 @@ check "the demo-runner is a newcomer that cannot edit: no Write or Edit, never t
 check "the brief splits mechanical steps from the owner's, caps the owner's, and runs the demo-runner before the owner" 'grep -q "Checked for you" "$P/skills/demo-brief/SKILL.md" && grep -q "at most five" "$P/skills/demo-brief/SKILL.md" && grep -q "mark-agent-demo passed" "$P/skills/demo-brief/SKILL.md" && grep -q "launch the .demo-runner. agent" "$P/skills/demo-brief/SKILL.md"'
 check "the plan proposes Demo by, the owner decides it, and only for gates with nothing to judge by feel" 'grep -q "^Demo by: <agent | owner>" "$P/skills/gate/SKILL.md" && grep -q "the owner decides by approving the plan" "$P/skills/gate/SKILL.md" && grep -q "Never change that line yourself" "$P/skills/demo-brief/SKILL.md"'
 check "an agent-run demo still ships only on the owner's sentence" 'grep -q "it is the owner.s sentence that ships it" "$P/skills/handoff/SKILL.md" && grep -q "only {{owner_name}}.s sentence does" "$P/skills/scope/templates/dot-claude/rules/serial-build.md.tmpl"'
+check "the release skill proposes and tags only on the owner's yes, never on an order or a check" 'grep -q "^Never tag on anything but their yes" "$P/skills/release/SKILL.md" && grep -q "release-check.sh" "$P/skills/release/SKILL.md"'
 check "handoff still ships only on the owner's words" 'grep -q "never on anything else" "$P/skills/handoff/SKILL.md"'
 missing_next=$(for k in gate intake red demo-brief handoff tooling-fix; do grep -q "next" "$P/skills/$k/SKILL.md" || printf "%s " "$k"; done)
 check "every step names the next command (issue 6)" '[ -z "$missing_next" ] && grep -q "next: \`/clear\`" "$P/skills/gate/SKILL.md"' "$missing_next"
