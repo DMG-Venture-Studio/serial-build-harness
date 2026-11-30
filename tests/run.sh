@@ -590,8 +590,37 @@ expect "gate-items lists the shipped gate" 0 '"key":"gate:match-one-month"'
 gi_line() { printf '%s\n' "$out" | grep "\"key\":\"$1\""; }
 check "the shipped gate is closed, keeps its stage as parent, and links the plan as shipped" 'gi_line gate:match-one-month | grep -q "\"state\":\"shipped\",\"parent\":\"stage:" && gi_line gate:match-one-month | grep -q "\"label\":\"Plan as shipped\",\"path\":\"docs/decisions/sources/plan-match-one-month-" && gi_line gate:match-one-month | grep -q "\"acceptance\":\"It found my two missing transactions.\""'
 check "a one-line Later gate is planned, under its stage" 'gi_line gate:two-accounts | grep -q "\"state\":\"planned\",\"parent\":\"stage:"'
+check "the done entry records what the gate built and who accepted it, inside its checksum" 'grep -q "^Summary: " "$proj/docs/done.md" && grep -q "^Accepted by: " "$proj/docs/done.md"' "$(cat "$proj/docs/done.md")"
+check "a shipped gate is titled with its summary and carries who accepted it and when" 'gi_line gate:match-one-month | grep -q "\"title\":\"match-one-month: " && gi_line gate:match-one-month | grep -q "\"accepted_by\":\"[^\"]" && gi_line gate:match-one-month | grep -q "\"accepted_on\":\"[0-9]\{4\}-[0-9][0-9]-[0-9][0-9]\""' "$(gi_line gate:match-one-month | cut -c 1-400)"
+
 bad_json=$(printf '%s\n' "$out" | while IFS= read -r l; do printf '%s' "$l" | LC_ALL=C awk -f "$S/json.awk" >/dev/null 2>&1 || printf '%s\n' "$l"; done)
 check "every line is one valid JSON document" '[ -z "$bad_json" ]' "$bad_json"
+echo "-- release-check.sh: a release carries only accepted work, with notes from the done record"
+script "$proj" release-check.sh none
+expect "with every shipped gate accepted and nothing in flight, the release is ready, with notes" 0 "## match-one-month: "
+check "the notes name the date, who accepted it and their words" 'printf "%s" "$out" | grep -q "^Shipped [0-9-]*, accepted by .*: \"It found my two missing transactions.\"$"' "$out"
+rel="$WORK/rel"; rm -rf "$rel"; cp -R "$proj" "$rel"
+(cd "$rel" && git add -A && git commit -qm "everything shipped" && git tag rel-test)
+script "$rel" release-check.sh rel-test
+check "since a tag that already holds every shipped gate, there is nothing to note and it is ready" '[ "$code" = 0 ] && [ -z "$out" ]' "$code $out"
+script "$proj" release-check.sh no-such-tag
+expect "an unknown tag is a usage error" 2 "no tag named no-such-tag"
+script "$proj" release-check.sh
+expect "no tag at all is a usage error" 2 "usage"
+cp "$proj/docs/done.md" "$WORK/done.rel"
+sed 's/^Accepted: .*/Accepted: "Perfect."/' "$WORK/done.rel" > "$proj/docs/done.md"
+script "$proj" release-check.sh none
+expect "a done entry edited by hand refuses the release, naming it" 1 "match-one-month's done entry changed after ship-gate.sh wrote it"
+cp "$WORK/done.rel" "$proj/docs/done.md"
+printf '# next-gate\n\n- [ ] a task\n' > "$proj/docs/plan.md"
+script "$proj" release-check.sh none
+expect "a gate in flight refuses the release, since its work may be on main unaccepted" 1 "next-gate is in flight"
+script "$proj" release-check.sh none --allow-active
+expect "--allow-active releases anyway, once the owner knows the work is off main or harmless" 0 "## match-one-month"
+rm -f "$proj/docs/plan.md"
+script "$proj" release-check.sh --install
+check "--install copies the release check into the project, where a release workflow without the plugin can run it" '[ "$code" = 0 ] && cmp -s "$S/release-check.sh" "$proj/scripts/serial-build/release-check.sh"'
+rm -rf "$proj/scripts/serial-build"
 retire() { ship --retire-proof match-one-month "$1" --decision red-weekly --owner-said "Run it weekly instead."; }
 retire "sh tests/red_empty.sh"
 expect "retiring a proof needs a decision record" 1 "no decision record"
@@ -1368,7 +1397,7 @@ expect "the order runs within its budget and stops before the step that would pa
 check "it drafted, approved the clean draft without the owner, and built: three sessions" '[ "$(grep -c "^--output-format json -p" "$FAKE_LOG")" -eq 3 ] && git -C "$do_" log --format=%s | grep -q "approved under the owner.s standing order"' "$(cat "$FAKE_LOG")"
 check "every session was told the owner's standing approvals" '[ "$(grep -c "push and merge once the tests pass" "$FAKE_LOG")" -ge 3 ]'
 script "$do_" advance.sh --order
-expect "--order shows the order, the owner's words and its spend" 0 "Spent under it: \$1.2 of \$1."
+expect "--order shows the order, the owner's words and its spend" 0 "Spent under it: \$1.2 of \$1 (\$1.2 on Claude sessions, \$0 recorded for services and infrastructure)."
 check "--order quotes the owner's words" 'printf "%s" "$out" | grep -q "I.m out today"'
 hook "$do_" session-start.sh '{"session_id":"o1","source":"startup"}'
 check "session start lists the standing approvals and the order" 'printf "%s" "$out" | grep -q "^- push and merge once the tests pass$" && printf "%s" "$out" | grep -q "^- spend up to \$1 per task" && printf "%s" "$out" | grep -q "standing order of .*: build until first-gate"' "$out"
@@ -1441,6 +1470,39 @@ check "(nothing shipped)" '[ ! -s "$WORK/df/docs/done.md" ] || ! grep -q "^## fi
 script "$WORK/df" advance.sh --stop-order
 unset FAKE_COST
 : > "$FAKE_LOG"
+echo "-- spend: the budget covers services and infrastructure, recorded before they are created"
+sp="$WORK/sp"; rm -rf "$sp"; ns_project "$sp"
+printf '{"version":1,"owner":{"name":"Ada"},"red":{"test_paths":["tests/**"]},"standing":{"spend_usd":1}}\n' > "$sp/.claude/serial-build.json"; commit "$sp" standing
+script "$sp" next-step.sh spend 2 "a big database"
+expect "with no order, one item over the per-task allowance is refused, so the session asks" 1 "more than the \$1 a task may spend without asking"
+script "$sp" next-step.sh spend 0.5 "staging database" --per-day
+expect "a recurring item within the allowance is recorded, counted every day until it is torn down" 0 "recorded \$0.5 a day for staging database"
+script "$sp" next-step.sh spend 0.25 "a domain"
+script "$sp" next-step.sh spend --list
+expect "--list shows the record, its total, and what still bills" 0 "Recorded spend in total: \$0.75."
+check "(the recurring one is listed as still billing)" 'printf "%s" "$out" | grep -q "^staging database (\$0.5/day since [0-9-]*)$"' "$out"
+hook "$sp" session-start.sh '{"session_id":"sp","source":"startup"}'
+check "session start names what still bills, so the owner hears of it afterwards" 'printf "%s" "$out" | grep -q "still billing" && printf "%s" "$out" | grep -q "^staging database"' "$out"
+script "$sp" next-step.sh spend --stopped "nothing like it"
+expect "a teardown of something never recorded is refused" 1 "nothing recurring is recorded"
+script "$sp" next-step.sh spend --stopped "staging database"
+expect "a teardown is recorded" 0 "recorded as torn down"
+script "$sp" next-step.sh spend --list
+check "a torn-down item no longer bills" '! printf "%s" "$out" | grep -q "Still billing"' "$out"
+drive "$sp" --until first-gate --budget 1 --dry-run
+(cd "$sp" && SB_CLAUDE="$WORK/fakeclaude" "$SHELL_UNDER_TEST" "$S/advance.sh" --until first-gate --budget 1 --max-steps 0 >/dev/null 2>&1)
+script "$sp" next-step.sh spend 0.8 "load-test runners"
+expect "under an order, a spend that fits what is left is recorded" 0 "recorded \$0.8"
+script "$sp" next-step.sh spend 0.3 "one more thing"
+expect "under an order, a spend that would pass its budget is refused, so the session parks the question" 1 "would pass the standing order's budget (\$0.80 of \$1 used, \$0.20 left)"
+script "$sp" next-step.sh spend 0.2 "the last of it"
+drive "$sp"
+expect "the driver counts recorded spend against the order's budget, and stops at it before any session" 1 "stopped at the budget: \$1 spent of \$1"
+check "(no session ran)" '! grep -q . "$FAKE_LOG"'
+script "$sp" advance.sh --order
+check "--order splits the spend between Claude sessions and services" 'printf "%s" "$out" | grep -q "(\$0 on Claude sessions, \$1 recorded for services and infrastructure)"' "$out"
+script "$sp" advance.sh --stop-order
+
 echo "-- advance: what an adversarial review found, each kept closed"
 drive() { _d=$1; shift; (cd "$_d" && SB_CLAUDE="$WORK/fakeclaude" "$SHELL_UNDER_TEST" "$S/advance.sh" "$@") > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out"); err=; }
 fresh() { ns_project "$1"; ns_plan > "$1/docs/plan.md"; [ "${2:-}" = uncommitted ] || commit "$1" "Plan: first-gate"; : > "$FAKE_LOG"; }
@@ -1686,6 +1748,7 @@ script "$gi" gate-items.sh
 expect "gate-items reads the ledger" 0 '"key":"stage:first-steps"'
 first_out=$out
 keys=$(printf '%s\n' "$out" | sed 's/^{"v":1,"key":"\([^"]*\)".*/\1/' | tr '\n' ' ')
+check "a written-out gate is titled with its Builds sentence, a Later gate with its line, one with no Builds with its slug" 'gi_line gate:greet-many | grep -q "\"title\":\"greet-many: greet several names.\"" && gi_line gate:greet-loud | grep -q "\"title\":\"greet-loud\"" && gi_line gate:greet-by-name | grep -q "\"title\":\"greet-by-name: a \\\\\"quoted\\\\\" word and a tab.\""' "$(gi_line gate:greet-by-name | cut -c 1-200)"
 check "items come in roadmap order, stages first, gates found only in done last; no tooling fix and nothing in a code fence" '[ "$keys" = "stage:first-steps stage:second gate:greet-by-name gate:greet-loud gate:greet-many gate:second-a gate:old-shipped gate:ancient " ]' "$keys"
 check "the gate the plan is for is active, links the plan, and its stage is active" 'gi_line gate:greet-by-name | grep -q "\"state\":\"active\",\"parent\":\"stage:first-steps\"" && gi_line gate:greet-by-name | grep -q "\"path\":\"docs/plan.md\"" && gi_line stage:first-steps | grep -q "\"state\":\"active\""'
 check "depends_on names only gates of this project, from wrapped lines too, and not itself" 'gi_line gate:greet-loud | grep -q "\"depends_on\":\[\"gate:greet-by-name\",\"gate:old-shipped\"\]" && gi_line gate:greet-by-name | grep -q "\"depends_on\":\[\]"'
@@ -1757,6 +1820,12 @@ check "a Depends on list under a blank line is read, and a gate named only in br
 check "a bold Acceptance label is read like a plain one" 'gi_line2 gate:bold | grep -q "\"acceptance\":\"it is bold.\""'
 check "a stage whose gates all shipped and left the roadmap is shipped, though no done entry names it" 'gi_line2 stage:author | grep -q "\"state\":\"shipped\""'
 check "a stage named in another script keeps its own key, and two accented names stay two stages" 'gi_line2 stage:最初の一歩 >/dev/null && gi_line2 gate:wrapped | grep -q "\"parent\":\"stage:最初の一歩\"" && [ "$(printf "%s\n" "$out2" | grep -c "\"kind\":\"stage\"")" = 4 ]'
+printf '# Open questions\n\nRole: every undecided question.\n\n## guest-name\nWhether an empty name is greeted as a guest is undecided. It matters because the demo refuses it.\n\n```\n## not-a-question\n```\n\n## long-one\n%s\n' "$(printf 'word %.0s' $(seq 1 40))" > "$gi2/docs/open.md"
+script "$gi2" gate-items.sh
+out3=$out
+check "an open question is an item after the gates: its slug and first sentence as the title, open, no parent (questions)" 'printf "%s\n" "$out3" | grep -q "^{\"v\":1,\"key\":\"question:guest-name\",\"kind\":\"question\",\"title\":\"guest-name: Whether an empty name is greeted as a guest is undecided.\",\"state\":\"open\",\"parent\":null" && [ "$(printf "%s\n" "$out3" | tail -n 2 | head -n 1 | sed "s/.*\"key\":\"\([^\"]*\)\".*/\1/")" = "question:guest-name" ]' "$out3"
+check "a heading inside a code fence in open.md is not a question, and a long title is cut at a word" '! printf "%s" "$out3" | grep -q "question:not-a-question" && printf "%s\n" "$out3" | grep "question:long-one" | grep -q "\"title\":\"long-one: word word.*word\.\.\.\""'
+rm "$gi2/docs/open.md"
 tr -d '\r' < "$gi2/docs/roadmap.md" | sed 's/$/\r/' > "$WORK/crlf" && cp "$WORK/crlf" "$gi2/docs/roadmap.md"
 script "$gi2" gate-items.sh
 check "a roadmap saved with Windows line endings gives the same items" '[ "$out" = "$out2" ]'

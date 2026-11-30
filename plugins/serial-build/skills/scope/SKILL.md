@@ -160,9 +160,12 @@ owner selected. Then run, from the project root:
 sh "${CLAUDE_PLUGIN_ROOT}/scripts/check-config.sh"
 sh "${CLAUDE_PLUGIN_ROOT}/scripts/check-canon.sh"
 sh "${CLAUDE_PLUGIN_ROOT}/scripts/gate-items.sh" --install
+sh "${CLAUDE_PLUGIN_ROOT}/scripts/release-check.sh" --install
 ```
 
-The last one copies the item emitter into `scripts/serial-build/gate-items.sh`. It reads the
+The last two copy the item emitter and the release check into `scripts/serial-build/`. The
+release check refuses a release tag while a shipped gate lacks its acceptance record or a gate is
+in flight, and prints the release notes; a release workflow runs it. It reads the
 ledger and prints its stages and gates for an issue-tracker projector, such as the one the
 greenfield scaffold sets up in GitHub Actions, where this plugin is not installed. It changes
 nothing on its own; with no projector it is an unused file. A FAIL is fixed in the files and rerun before reporting. Delete the scratch folder; the answers

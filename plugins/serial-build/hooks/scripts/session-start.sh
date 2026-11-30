@@ -68,16 +68,22 @@ standing=$(sb_standing)
 if [ -n "$standing" ]; then
   printf 'serial-build: the owner'"'"'s standing approvals; act on these without asking, and report what you did:\n%s\n' "$standing"
 fi
+billing=$(sb_spend_running)
+if [ -n "$billing" ]; then
+  printf 'serial-build: still billing, recorded by earlier sessions (record a teardown with next-step.sh spend --stopped "<what>"):\n%s\n' "$billing"
+fi
 if sb_order_live; then
   printf 'serial-build: standing order of %s: build until %s has shipped (%s). The driver approves plan drafts that raise no question for the owner and accepts gates whose plan says Demo by: agent; everything else still stops for the owner.\n' "$SB_ORDER_DATE" "$SB_ORDER_GATE" "$SB_ORDER_WORDS"
 fi
 
 # The project's copy of the item emitter is what its issue-tracker projector runs; one left at an
 # older plugin version mirrors the ledger by the older contract.
-gi="$SB_ROOT/scripts/serial-build/gate-items.sh"
-if [ -f "$gi" ] && ! cmp -s "$gi" "$SB_PLUGIN/scripts/gate-items.sh"; then
-  printf 'serial-build: scripts/serial-build/gate-items.sh differs from this plugin version'"'"'s, so the issue mirror reads the ledger the old way. Refresh it with: sh "%s/scripts/gate-items.sh" --install "%s", then commit it.\n' "$SB_PLUGIN" "$SB_ROOT"
-fi
+for _s in gate-items release-check; do
+  gi="$SB_ROOT/scripts/serial-build/$_s.sh"
+  if [ -f "$gi" ] && ! cmp -s "$gi" "$SB_PLUGIN/scripts/$_s.sh"; then
+    printf 'serial-build: scripts/serial-build/%s.sh differs from this plugin version'"'"'s, so what runs in GitHub Actions reads the ledger the old way. Refresh it with: sh "%s/scripts/%s.sh" --install "%s", then commit it.\n' "$_s" "$SB_PLUGIN" "$_s" "$SB_ROOT"
+  fi
+done
 
 inbox=$(sb_inbox) || inbox=
 if [ -n "$inbox" ]; then

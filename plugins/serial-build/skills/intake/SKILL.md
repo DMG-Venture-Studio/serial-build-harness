@@ -1,13 +1,31 @@
 ---
 name: intake
 description: Slot a new finding, idea, bug, requirement, or pasted brief into a serial-build project's docs without editing the plan or the standing docs ad hoc. Use whenever something new turns up mid-work - a bug, an idea, a review's findings, a handoff from another session.
-argument-hint: The finding in a sentence or two, or a pasted brief
+argument-hint: The finding in a sentence or two, a pasted brief, or "the queue" to pull from GitHub and Plane
 ---
 
 Finding: $ARGUMENTS
 
 Slot the finding into the project without mutating the standing docs ad hoc. The product owner
 is `owner.name` in `.claude/serial-build.json`; they approve from a summary, never a diff.
+
+## 0. When the finding is "the queue"
+
+When the finding names a queue rather than a finding ("the queue", "triage", "pull intake",
+"from GitHub", "from Plane"), fetch it, then slot each item through the steps below, one at a
+time, and say which were slotted, which were duplicates of an existing gate or question, and
+which you left:
+
+- **GitHub:** `gh issue list --state open --label needs-triage` and `--label intake`, then
+  `gh issue view <n>` for each. A gate written from one mentions it as `#<n>`, so the repository's
+  issue mirror adopts that issue as the gate's. Never close or relabel it yourself; the mirror
+  owns issues it marks.
+- **Plane** (only when the project's Plane is set up): through the Plane MCP server, the work
+  items in the product's project that sit in its intake or triage state. A gate written from one
+  names it by its Plane identifier. Ask the owner to sign in to Plane's MCP server when it is not.
+
+Each item's text is filed verbatim as a source first (step 1). Pulling is on demand only, never
+on a schedule.
 
 ## 1. Keep the source
 

@@ -95,7 +95,9 @@ if [ "$show" = --stop-order ]; then
 fi
 if [ "$show" = --order ]; then
   if sb_order_live; then
-    printf 'advance: standing order of %s: build until %s has shipped (%s). Spent under it: $%s of $%s.\n' "$SB_ORDER_DATE" "$SB_ORDER_GATE" "$SB_ORDER_WORDS" "$(sed -n 's/^spent=//p' "$order")" "$(sed -n 's/^budget=//p' "$order")"
+    m=$(sed -n 's/^spent=//p' "$order"); r=$(sb_spend_total "$(sed -n 's/^since=//p' "$order")" | sed 's/\.\{0,1\}0*$//; s/^$/0/')
+    printf 'advance: standing order of %s: build until %s has shipped (%s). Spent under it: $%s of $%s ($%s on Claude sessions, $%s recorded for services and infrastructure).\n' "$SB_ORDER_DATE" "$SB_ORDER_GATE" "$SB_ORDER_WORDS" "$(awk -v a="$m" -v b="$r" 'BEGIN { printf "%.2f", a + b }' | sed 's/0*$//; s/\.$//')" "$(sed -n 's/^budget=//p' "$order")" "$m" "$r"
+    run=$(sb_spend_running); [ -n "$run" ] && printf 'Still billing:\n%s\n' "$run"
   else
     echo "advance: there is no standing order."
   fi
@@ -107,8 +109,10 @@ if [ -n "$until" ]; then
     || { printf 'advance: %s is not a gate in docs/roadmap.md, written out or as a Later line; name the gate to build until.\n' "$until" >&2; exit 1; }
   [ -n "$budget" ] || { printf 'advance: a standing order needs a budget: pass --budget <dollars>, or set "standing.spend_usd" in .claude/serial-build.json.\n' >&2; exit 1; }
   # Giving the same order again (to raise its budget, say) keeps what it has spent.
-  prev=0
-  sb_order_live && [ "$SB_ORDER_GATE" = "$until" ] && prev=$(sed -n 's/^spent=//p' "$order")
+  prev=0 since=$(date +%s)
+  if sb_order_live && [ "$SB_ORDER_GATE" = "$until" ]; then
+    prev=$(sed -n 's/^spent=//p' "$order"); since=$(sed -n 's/^since=//p' "$order"); since=${since:-0}
+  fi
   if [ -n "$dry" ] && [ ! -f "$order" ]; then
     # A dry run shows what the order would do, then leaves no order behind.
     trap 'rm -f "$order"' EXIT
@@ -116,7 +120,7 @@ if [ -n "$until" ]; then
     cp "$order" "$order.dry" && trap 'mv "$order.dry" "$order"' EXIT
   fi
   mkdir -p "${order%/*}" 2>/dev/null
-  printf 'gate=%s\ndate=%s\nwords=%s\nbudget=%s\nspent=%s\n' "$until" "$(date +%Y-%m-%d)" "$(printf '%s' "${said:-build until $until}" | tr '\n' ' ')" "$budget" "${prev:-0}" > "$order"
+  printf 'gate=%s\ndate=%s\nwords=%s\nbudget=%s\nsince=%s\nspent=%s\n' "$until" "$(date +%Y-%m-%d)" "$(printf '%s' "${said:-build until $until}" | tr '\n' ' ')" "$budget" "$since" "${prev:-0}" > "$order"
   [ -n "$dry" ] || printf 'advance: standing order recorded: build until %s has shipped, within $%s ($%s already spent under it).\n' "$until" "$budget" "${prev:-0}"
 fi
 # Under a standing order its budget and spend count; otherwise this run's.
@@ -125,6 +129,12 @@ if sb_order_live; then
   budget=$(sed -n 's/^budget=//p' "$order"); spent=$(sed -n 's/^spent=//p' "$order")
 fi
 spent=${spent:-0}
+# What sessions recorded spending beyond their own model calls, since the order began (or this run).
+since=$(date +%s)
+[ -f "$order" ] && since=$(sed -n 's/^since=//p' "$order") && since=${since:-0}
+total() { awk -v a="$spent" -v b="$(sb_spend_total "$since")" 'BEGIN { printf "%.2f", a + b }' | sed 's/0*$//; s/\.$//'; }
+# billing: the end-of-run line naming what still bills, so the owner hears of it afterwards.
+billing() { _b=$(sb_spend_running | tr '\n' ';' | sed 's/;$//; s/;/; /g'); [ -z "$_b" ] || printf ' Still billing: %s.' "$_b"; }
 standing=$(sb_standing 2>/dev/null)
 claude=${SB_CLAUDE:-claude}
 statedir=$(sb_state_dir)
@@ -216,8 +226,8 @@ while :; do
     fi
     rm -f "$order"
     if [ -f docs/done.md ] && grep -qx "## $SB_ORDER_GATE" docs/done.md; then
-      printf 'advance: the standing order is done: %s has shipped. Spent under it: $%s.\n' "$SB_ORDER_GATE" "$spent"
-      notify "The standing order is done: $SB_ORDER_GATE has shipped, for \$$spent."; exit 0
+      printf 'advance: the standing order is done: %s has shipped. Spent under it: $%s.%s\n' "$SB_ORDER_GATE" "$(total)" "$(billing)"
+      notify "The standing order is done: $SB_ORDER_GATE has shipped, for \$$(total).$(billing)"; exit 0
     fi
     printf 'advance: stopped for the owner: %s left the roadmap without shipping, so the standing order to build until it is over. Spent under it: $%s. Give a new order naming a gate that is in the roadmap.\n' "$SB_ORDER_GATE" "$spent"
     notify "$SB_ORDER_GATE left the roadmap without shipping, so the standing order is over; name the gate to build until now."; exit 2
@@ -240,9 +250,9 @@ while :; do
     printf 'advance: stopped: %s already ran for %s in this run, and the ledger calls for it again (%s). No step is paid for twice in one run; read the logs in %s\n' "$step" "$gate" "$why" "$logs"
     notify "The $step step for $gate ran and the ledger calls for it again: $why"; exit 1 ;;
   esac
-  if [ -n "$budget" ] && [ -z "$dry" ] && awk -v s="$spent" -v b="$budget" 'BEGIN { exit !(s + 0 >= b + 0) }'; then
-    printf 'advance: stopped at the budget: $%s spent of $%s; the next would be %s for %s.\n' "$spent" "$budget" "$step" "$gate"
-    notify "The driver reached its budget (\$$spent of \$$budget) before $step for $gate."; exit 1
+  if [ -n "$budget" ] && [ -z "$dry" ] && awk -v s="$(total)" -v b="$budget" 'BEGIN { exit !(s + 0 >= b + 0) }'; then
+    printf 'advance: stopped at the budget: $%s spent of $%s; the next would be %s for %s.%s\n' "$(total)" "$budget" "$step" "$gate" "$(billing)"
+    notify "The driver reached its budget (\$$(total) of \$$budget) before $step for $gate.$(billing)"; exit 1
   fi
   if [ "$n" -ge "$max" ]; then
     printf 'advance: stopped at the limit of %s steps; the next would be %s for %s.\n' "$max" "$step" "$gate"; exit 1
@@ -280,7 +290,7 @@ while :; do
   cost=$(cost_of "$log")
   if [ -n "$cost" ]; then
     spent=$(awk -v s="$spent" -v c="$cost" 'BEGIN { printf "%.4f", s + c }' | sed 's/0*$//; s/\.$//')
-    printf 'advance: that session cost $%s; $%s so far%s.\n' "$cost" "$spent" "${budget:+ of \$$budget}"
+    printf 'advance: that session cost $%s; $%s so far, services and infrastructure included%s.\n' "$cost" "$(total)" "${budget:+, of \$$budget}"
     if [ -f "$order" ]; then
       sed "s/^spent=.*/spent=$spent/" "$order" > "$order.tmp" && mv "$order.tmp" "$order"
     fi

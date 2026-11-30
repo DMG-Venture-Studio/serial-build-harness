@@ -49,6 +49,16 @@
 #     refuses unless the brief is marked fresh on this code. Like the brief's
 #     mark, it counts until a file outside docs/ changes or appears.
 #
+#   next-step.sh spend <dollars> "<what>" [--per-day]
+#   next-step.sh spend --stopped "<what>"
+#   next-step.sh spend --list
+#     Records money a session is about to spend beyond its own model calls (a database, a hosted
+#     service, a domain), estimated before it is created, per day when it bills on a schedule;
+#     --stopped records that a recurring one was torn down. The driver counts the record against
+#     a standing order's budget, a recurring line for every day it runs. It refuses (exit 1) a spend
+#     that would pass the budget: the order's when one stands, else standing.spend_usd for one
+#     item; then the session parks the question for the owner instead. --list prints the record.
+#
 # A plan's top block may say "Demo by: agent" (the owner approved, with the plan,
 # that a newcomer agent runs the whole demo, break step included, and they accept
 # on its report) or "Demo by: owner" (the default: the agent runs only the
@@ -61,7 +71,7 @@ set -u
 SB_PLUGIN=$(cd "$(dirname "$0")/.." && pwd)
 . "$SB_PLUGIN/scripts/lib.sh"
 mode=step
-case "${1:-}" in park|answer|mark-brief|mark-agent-demo) mode=$1; shift ;; esac
+case "${1:-}" in park|answer|mark-brief|mark-agent-demo|spend) mode=$1; shift ;; esac
 if [ "$mode" = step ]; then root=${1:-$(sb_project_root)}; else root=$(sb_project_root); fi
 cd "$root" || exit 1
 SB_ROOT=$(pwd)
@@ -77,6 +87,47 @@ commit_plan() {
 # loosely: "Ask first", "ask first:", "**Ask first:**", or indented.
 top() { awk '/^## / { exit } { print }' "$plan"; }
 ASKED='function asked(s) { s = tolower(s); gsub(/^[ \t*]+/, "", s); return s ~ /^ask first([:*]|$)/ }'
+
+if [ "$mode" = spend ]; then
+  sf=$(sb_spend_file); mkdir -p "${sf%/*}" 2>/dev/null
+  TAB=$(printf '\t')
+  case "${1:-}" in
+    --list)
+      [ -s "$sf" ] && awk -F '\t' '{ printf "%s  %-8s $%s  %s\n", $2, $4, $3, $5 }' "$sf" || echo "next-step: nothing recorded."
+      printf 'Recorded spend in total: $%s.\n' "$(sb_spend_total)"
+      run=$(sb_spend_running); [ -n "$run" ] && printf 'Still billing:\n%s\n' "$run"
+      exit 0 ;;
+    --stopped)
+      [ -n "${2:-}" ] || refuse 'usage: next-step.sh spend --stopped "<what>"'
+      what=$(printf '%s' "$2" | tr '\t\n' '  ')
+      sb_spend_running | grep -q "^$what (" 2>/dev/null || grep -qF "$TAB$what" "$sf" 2>/dev/null || refuse "nothing recurring is recorded as \"$what\"; --list shows the record"
+      printf '%s\t%s\t0\tstopped\t%s\n' "$(date +%s)" "$(date +%Y-%m-%d)" "$what" >> "$sf"
+      echo "next-step: $what is recorded as torn down; it no longer counts against the budget."
+      exit 0 ;;
+  esac
+  amt=${1:-} what=${2:-} kind=once
+  [ "${3:-}" = --per-day ] && kind=per-day
+  case "$amt" in ''|*[!0-9.]*|.|*.*.*) refuse 'usage: next-step.sh spend <dollars> "<what>" [--per-day] | --stopped "<what>" | --list' ;; esac
+  [ -n "$what" ] || refuse 'usage: next-step.sh spend <dollars> "<what>" [--per-day]: say what it is'
+  what=$(printf '%s' "$what" | tr '\t\n' '  ')
+  # The budget it must fit: what is left of a standing order's, else the per-task allowance.
+  if sb_order_live; then
+    of=$(sb_order_file)
+    budget=$(sed -n 's/^budget=//p' "$of"); since=$(sed -n 's/^since=//p' "$of")
+    used=$(awk -v m="$(sed -n 's/^spent=//p' "$of")" -v r="$(sb_spend_total "${since:-0}")" 'BEGIN { printf "%.2f", m + r }')
+    left=$(awk -v b="$budget" -v u="$used" 'BEGIN { printf "%.2f", b - u }')
+    awk -v a="$amt" -v l="$left" 'BEGIN { exit !(a + 0 <= l + 0) }' \
+      || refuse "\$$amt for $what would pass the standing order's budget (\$$used of \$$budget used, \$$left left); park the question for the owner instead of spending"
+  else
+    cap=; sb_load_config && cap=$(sb_get "$SB_CFG" standing.spend_usd) || cap=
+    [ -n "$cap" ] || refuse "no standing.spend_usd in .claude/serial-build.json, so no spend is pre-approved; ask the owner"
+    awk -v a="$amt" -v c="$cap" 'BEGIN { exit !(a + 0 <= c + 0) }' \
+      || refuse "\$$amt for $what is more than the \$$cap a task may spend without asking; ask the owner"
+  fi
+  printf '%s\t%s\t%s\t%s\t%s\n' "$(date +%s)" "$(date +%Y-%m-%d)" "$amt" "$kind" "$what" >> "$sf"
+  echo "next-step: recorded \$$amt$([ "$kind" = per-day ] && echo " a day") for $what; it counts against the budget$([ "$kind" = per-day ] && echo " every day until you record --stopped")."
+  exit 0
+fi
 
 if [ "$mode" = park ]; then
   [ -n "${1:-}" ] || refuse 'usage: next-step.sh park "<the question, its options, and what happens on each>"'

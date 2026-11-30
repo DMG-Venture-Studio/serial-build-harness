@@ -138,8 +138,38 @@ sb_standing() {
     printf -- '- %s\n' "$(sb_get "$SB_CFG" "standing.approvals.$_sb_i")"; _sb_i=$((_sb_i + 1))
   done
   if _sb_s=$(sb_get "$SB_CFG" standing.spend_usd) && [ -n "$_sb_s" ]; then
-    printf -- '- spend up to $%s per task (model calls, services, infrastructure), reporting the measured amount; never anything that bills on a schedule\n' "$_sb_s"
+    printf -- '- spend up to $%s per task, covering everything billed: model calls, services and infrastructure, recurring ones included. Before creating anything billed, estimate its cost and record it with: sh "%s/scripts/next-step.sh" spend <dollars> "<what>" [--per-day] (it refuses a spend the budget cannot cover; then park the question instead); record --stopped "<what>" when you tear it down; the owner is told afterwards\n' "$_sb_s" "$SB_PLUGIN"
   fi
+}
+
+# The project's spend record: what sessions spent beyond their own model calls (a database, a
+# hosted service, a domain), beside the red lock for the same reasons as the order. One line each:
+# <epoch>TAB<YYYY-MM-DD>TAB<dollars>TAB<once|per-day|stopped>TAB<what>.
+sb_spend_file() {
+  if _sb_o=$(sb_red_lock); then printf '%s/spend-%s\n' "${_sb_o%/*}" "${_sb_o##*/red-lock-}"; else printf '%s/spend\n' "$(sb_state_dir)"; fi
+}
+# sb_spend_total [SINCE]: dollars recorded since the epoch SINCE (default 0, everything): a one-off
+# amount once, a per-day amount for every day begun between its recording and its "stopped" line
+# (or now), so a recurring service keeps counting until it is torn down.
+sb_spend_total() {
+  _sb_f=$(sb_spend_file); [ -f "$_sb_f" ] || { echo 0; return; }
+  awk -F '\t' -v since="${1:-0}" -v now="$(date +%s)" '
+    $4 == "stopped" { stop[$5] = $1; next }
+    $1 + 0 >= since + 0 { n++; at[n] = $1; amt[n] = $3; kind[n] = $4; what[n] = $5 }
+    END {
+      for (i = 1; i <= n; i++) {
+        if (kind[i] != "per-day") { t += amt[i]; continue }
+        end = (what[i] in stop && stop[what[i]] >= at[i]) ? stop[what[i]] : now
+        t += amt[i] * (int((end - at[i]) / 86400) + 1)
+      }
+      printf "%.2f\n", t + 0
+    }' "$_sb_f"
+}
+# sb_spend_running: the recurring things recorded and not yet torn down, one "<what> ($N/day since
+# <date>)" line each.
+sb_spend_running() {
+  _sb_f=$(sb_spend_file); [ -f "$_sb_f" ] || return 0
+  awk -F '\t' '$4 == "stopped" { delete run[$5]; next } $4 == "per-day" { run[$5] = $5 " ($" $3 "/day since " $2 ")" } END { for (k in run) print run[k] }' "$_sb_f" | LC_ALL=C sort
 }
 
 # The owner's standing order ("build until <gate>"), for SB_ROOT, beside the red lock for the same
