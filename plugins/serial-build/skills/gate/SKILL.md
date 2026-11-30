@@ -79,6 +79,8 @@ Write the draft in this shape:
 
 Acceptance: <what the owner does on the running product, and the sentence they can then say>
 
+Demo by: <agent | owner> (<the reason, in a few words>)
+
 Supporting (built here though neither the demo nor the acceptance sentence needs it): <item: the
 reason it stays in this gate> | none
 
@@ -105,6 +107,14 @@ Blocking open questions: <slugs, each with what it is> | none
 New open questions (written to docs/open.md on approval):
 - <slug>: <the question, why it matters, a recommendation> | none
 ```
+
+`Demo by:` proposes who runs the whole demo; the owner decides by approving the plan, and may
+flip it. Propose `agent` only when nothing in the demo needs a person's judgement: no screen or
+UI, no design, wording or flow to judge by feel, no conversation with an agent or model. That is
+usually an early or programmatic gate (a command, a library, an API, a data pipeline), whose
+every step has an exact output to check. Then a newcomer agent runs the demo, break step
+included, and the owner accepts on its report. Otherwise propose `owner`: the agent still runs
+the mechanical steps, and the owner runs only the ones that need them. When unsure, `owner`.
 
 Every attack on the "Tried to break" list is one that can happen in a setup the project counts:
 when `.claude/serial-build.json` has `threat_model`, read that section, and leave off any attack

@@ -1132,11 +1132,30 @@ git -C "$ns" checkout -q -- src/app.py
 script "$ns" next-step.sh mark-brief
 expect "the refreshed brief is marked with the commit it was refreshed on" 0 "marked as refreshed"
 commit "$ns" "Demo brief, refreshed"
-step; expect "built, attacked and briefed: only the owner accepts it" 2 "step: demo"
-check "the owner is asked to run the demo, with the acceptance sentence" 'printf "%s" "$out" | grep -q "^ask: Run the demo.*Ada runs it and can say it greets her by name"'
+step; expect "a fresh brief: the demo-runner agent runs its mechanical steps next, with no owner" 0 "step: agent-demo"
+script "$ns" next-step.sh mark-agent-demo passed
+expect "the agent demo is not marked without a section holding its report" 1 "no \"## Agent demo\" section"
+awk '/^## Red$/ { print "## Agent demo"; print ""; print "Result: passed"; print "" } { print }' "$ns/docs/plan.md" > "$WORK/p" && cp "$WORK/p" "$ns/docs/plan.md"
+script "$ns" next-step.sh mark-agent-demo maybe
+expect "the agent demo is marked only passed or failed" 1 "usage"
+script "$ns" next-step.sh mark-agent-demo failed
+expect "a failed agent demo is marked with the commit it ran on" 0 "marked as failed"
+commit "$ns" "Agent demo, failed"
+step; expect "a failed agent demo stops for the owner: is the brief wrong, or the product?" 2 "step: agent-demo-failed"
+script "$ns" next-step.sh mark-agent-demo passed; commit "$ns" "Agent demo, passed"
+check "marking the agent demo again replaces the mark, never stacks a second" '[ "$(grep -c "^Agent demo ran at " "$ns/docs/plan.md")" -eq 1 ]'
+step; expect "built, attacked, briefed, and its mechanical steps passed: only the owner accepts it" 2 "step: demo"
+check "the owner is asked to run only the steps left for them, with the acceptance sentence" 'printf "%s" "$out" | grep -q "^ask: Run the steps left for you.*Ada runs it and can say it greets her by name"'
+sed 's/^Acceptance: /Demo by: agent (no UI, nothing judged by feel)\n\nAcceptance: /' "$ns/docs/plan.md" | awk '{ gsub(/\\n/, "\n"); print }' > "$WORK/p" && cp "$WORK/p" "$ns/docs/plan.md"
+step; expect "a plan that says Demo by: agent asks the owner to read the report, not run the steps" 2 "step: demo"
+check "the owner is asked to read the agent's report, with the acceptance sentence" 'printf "%s" "$out" | grep -q "^ask: A newcomer agent ran the whole demo.*Read it, and say whether this is true: .*greets her by name"' "$out"
+sed 's/^Demo by: agent/**Demo by:** owner/' "$ns/docs/plan.md" > "$WORK/p" && cp "$WORK/p" "$ns/docs/plan.md"
+step; check "Demo by: owner, written in bold, keeps the owner running their steps" 'printf "%s" "$out" | grep -q "^ask: Run the steps left for you"' "$out"
 script "$ns" red-status.sh; expect "marking the brief leaves the red record clear" 0 "Clear to hand off"
 echo 'x = 2' > "$ns/src/app.py"; commit "$ns" "a late fix"
 step; expect "code changed after the refresh: the brief is stale and is refreshed again" 0 "step: demo-brief"
+script "$ns" next-step.sh mark-agent-demo passed
+expect "the agent demo is not marked on code the brief was not refreshed on" 1 "not marked fresh on this code"
 script "$ns" next-step.sh mark-brief
 check "marking again replaces the mark, never stacks a second" '[ "$(grep -c "^Refreshed: red clear at " "$ns/docs/plan.md")" -eq 1 ]'
 
@@ -1169,6 +1188,7 @@ expect "a question is not parked in an empty plan" 1 "no docs/plan.md"
 { ns_plan | tick; printf '\n## Demo brief\n\nAsk first for a test account if you have none.\n\nWhat to report back:\n- [ ] Did it greet you by name?\n'; printf '%s' "$ns_red"; } > "$ns2/docs/plan.md"; commit "$ns2" "built, attacked, briefed"
 step2; expect "a checklist and an Ask-first sentence inside the demo brief are neither tasks nor parked questions" 0 "step: demo-brief"
 script "$ns2" next-step.sh mark-brief; commit "$ns2" "brief marked"
+printf '\n## Agent demo\n\nResult: passed\n' >> "$ns2/docs/plan.md"; script "$ns2" next-step.sh mark-agent-demo passed; commit "$ns2" "agent demo"
 step2; expect "(that gate reaches the demo)" 2 "step: demo"
 echo 'y = 1' > "$ns2/src/new.py"
 step2; expect "a new file after the mark is put to the owner by name, not sent to a brief refresh that cannot mark" 2 "step: untracked"
@@ -1257,8 +1277,8 @@ case "$prompt" in
   /serial-build:red)
     printf '%s' "$FAKE_RED" >> docs/plan.md && git add -A && git commit -qm red ;;
   /serial-build:demo-brief)
-    awk '/^## Red$/ { print "## Demo brief"; print ""; print "What to do: run it with your name."; print "" } { print }' docs/plan.md > p.tmp && mv p.tmp docs/plan.md
-    sh "$FAKE_S/next-step.sh" mark-brief && git add -A && git commit -qm brief ;;
+    awk '/^## Red$/ { print "## Demo brief"; print ""; print "What to do: run it with your name."; print ""; print "## Agent demo"; print ""; print "Result: passed"; print "" } { print }' docs/plan.md > p.tmp && mv p.tmp docs/plan.md
+    sh "$FAKE_S/next-step.sh" mark-brief && git add -A && git commit -qm brief && sh "$FAKE_S/next-step.sh" mark-agent-demo passed && git add -A && git commit -qm "agent demo" ;;
   "/serial-build:gate --draft "*)
     g=${prompt##* }; printf '# %s\n\nAcceptance: Ada can say it greets her.\n' "$g" > docs/plan.md; sh "$FAKE_S/plan-draft.sh" save "$g" ;;
 esac
@@ -1288,7 +1308,7 @@ adv; expect "the driver stops for the owner once the gate is built, attacked and
 unset SB_NOTIFY
 check "it ran the red lane and the brief in order, each as its own headless session with the owner's arguments" '[ "$(grep -c . "$FAKE_LOG")" -eq 2 ] && sed -n 1p "$FAKE_LOG" | grep -q -- "^--permission-mode acceptEdits -p /serial-build:red$" && sed -n 2p "$FAKE_LOG" | grep -q -- "-p /serial-build:demo-brief$"' "$(cat "$FAKE_LOG")"
 check "the builder is told to park owner questions, never to guess, and to run neither the red lane nor the handoff" 'grep -q "next-step.sh" "$WORK/build.args" && grep -q " park " "$WORK/build.args" && grep -q "Do not run /serial-build:red or /serial-build:handoff" "$WORK/build.args" && grep -q "^--permission-mode acceptEdits -p Continue the active gate" "$WORK/build.args"' "$(cat "$WORK/build.args")"
-check "the owner is told through SB_NOTIFY, with the gate, the step and the question" 'grep -q "^first-gate|demo|Run the demo" "$NOTE"' "$(cat "$NOTE" 2>/dev/null)"
+check "the owner is told through SB_NOTIFY, with the gate, the step and the question" 'grep -q "^first-gate|demo|Run the steps left for you" "$NOTE"' "$(cat "$NOTE" 2>/dev/null)"
 : > "$FAKE_LOG"
 dv3="$WORK/dv3"
 ns_project "$dv3"; ns_plan > "$dv3/docs/plan.md"; commit "$dv3" "Plan: first-gate"
@@ -1488,6 +1508,10 @@ check "the owner types no command between a clean red run and the brief, or betw
 check "the demo brief lists the choices the build made, for the owner to read before accepting" 'grep -q "Choices the build made" "$P/skills/demo-brief/SKILL.md"'
 check "only the owner starts the driver, and the gate skill names it" 'grep -q "^disable-model-invocation: true" "$P/skills/advance/SKILL.md" && grep -q "/serial-build:advance" "$P/skills/gate/SKILL.md" && grep -q "/serial-build:advance" "$P/skills/handoff/SKILL.md"'
 check "a headless red run never commits failing tests to the default branch: it uses the gate's own branch" 'grep -q "never commit failing tests to the" "$P/skills/red/SKILL.md" && grep -q "gate/<gate-slug>" "$P/skills/red/SKILL.md"'
+check "the demo-runner is a newcomer that cannot edit: no Write or Edit, never the source, never a verdict" 'grep -q "^tools: \[\"Read\", \"Grep\", \"Glob\", \"Bash\"\]$" "$P/agents/demo-runner.md" && grep -q "Not the source code, the" "$P/agents/demo-runner.md" && grep -q "You never say whether the" "$P/agents/demo-runner.md"'
+check "the brief splits mechanical steps from the owner's, caps the owner's, and runs the demo-runner before the owner" 'grep -q "Checked for you" "$P/skills/demo-brief/SKILL.md" && grep -q "at most five" "$P/skills/demo-brief/SKILL.md" && grep -q "mark-agent-demo passed" "$P/skills/demo-brief/SKILL.md" && grep -q "launch the .demo-runner. agent" "$P/skills/demo-brief/SKILL.md"'
+check "the plan proposes Demo by, the owner decides it, and only for gates with nothing to judge by feel" 'grep -q "^Demo by: <agent | owner>" "$P/skills/gate/SKILL.md" && grep -q "the owner decides by approving the plan" "$P/skills/gate/SKILL.md" && grep -q "Never change that line yourself" "$P/skills/demo-brief/SKILL.md"'
+check "an agent-run demo still ships only on the owner's sentence" 'grep -q "it is the owner.s sentence that ships it" "$P/skills/handoff/SKILL.md" && grep -q "only {{owner_name}}.s sentence does" "$P/skills/scope/templates/dot-claude/rules/serial-build.md.tmpl"'
 check "handoff still ships only on the owner's words" 'grep -q "never on anything else" "$P/skills/handoff/SKILL.md"'
 missing_next=$(for k in gate intake red demo-brief handoff tooling-fix; do grep -q "next" "$P/skills/$k/SKILL.md" || printf "%s " "$k"; done)
 check "every step names the next command (issue 6)" '[ -z "$missing_next" ] && grep -q "next: \`/clear\`" "$P/skills/gate/SKILL.md"' "$missing_next"
