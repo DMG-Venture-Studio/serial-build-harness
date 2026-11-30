@@ -8,11 +8,22 @@
 #       gate:  the gate the step is for, or "-"
 #       step:  scope | intake | draft | gate | ask | blocked | build | commit |
 #              red | red-commit | red-stop | red-lock | untracked | demo-brief |
-#              agent-demo | agent-demo-failed | demo | tooling-fix | wait | none
+#              agent-demo | agent-demo-failed | demo | approve | accept |
+#              tooling-fix | wait | none
 #       owner: yes when only the product owner can take the step, else no
 #       why:   the state that makes this the step, in one line
 #       run:   the command or instruction that takes it
 #       ask:   what to ask the owner (only when owner is yes)
+#       accepted: for the step accept, the words ship-gate.sh records as accepting
+#
+# A standing order ("build until <gate>", which the owner gives the driver with
+# advance.sh --until) turns two owner steps into ownerless ones while its gate
+# has not shipped: approving a reviewed plan draft that raises no question for
+# the owner (step approve), and accepting a gate whose approved plan says
+# "Demo by: agent" once the agent's run of the whole demo passed (step accept).
+# Every other owner step still stops: a parked question, a blocking open
+# question, a draft that raises one, a red-lane choice, a failed agent demo, a
+# demo that needs the owner's judgement.
 #     Exit 0: a step that needs no owner. 2: the owner is needed. 3: nothing to
 #     run now. 1: this is not a serial-build project.
 #
@@ -124,8 +135,12 @@ if [ "$mode" = mark-agent-demo ]; then
   [ -f "$plan" ] && grep -qx '## Agent demo' "$plan" || refuse "docs/plan.md has no \"## Agent demo\" section holding the demo-runner's report"
   [ -n "$(fresh 'Refreshed: red clear at')" ] || refuse "the demo brief is not marked fresh on this code; refresh it and run mark-brief first, so the agent ran the brief the owner reads"
   if in_git; then at=$(git rev-parse HEAD); else at=no-commit; fi
-  mark "## Agent demo" "Agent demo ran at " "Agent demo ran at $at: $1."
-  echo "next-step: the agent demo is marked as $1 at $at."
+  # Which run it was: the whole demo when the plan says so now, else only the mechanical steps.
+  # Only a whole run lets the owner accept on the report.
+  demo_by=$(top | awk '{ t = tolower($0); gsub(/^[ \t*]+/, "", t) } t ~ /^demo by[*]*:/ { sub(/^demo by[*]*:[* \t]*/, "", t); split(t, w, /[^a-z]/); print w[1]; exit }')
+  kind=; [ "$demo_by" = agent ] && kind=" (whole demo)"
+  mark "## Agent demo" "Agent demo ran at " "Agent demo ran at $at: $1$kind."
+  echo "next-step: the agent demo ($([ -n "$kind" ] && echo "the whole demo" || echo "its mechanical steps")) is marked as $1 at $at."
   exit 0
 fi
 
@@ -149,6 +164,7 @@ gate=
 say() {
   printf 'gate: %s\nstep: %s\nowner: %s\nwhy: %s\nrun: %s\n' "${gate:--}" "$1" "$2" "$3" "$4"
   [ -n "${5:-}" ] && printf 'ask: %s\n' "$5"
+  [ -n "${accepted:-}" ] && printf 'accepted: %s\n' "$accepted"
   case "$1" in none|wait) exit 3 ;; esac
   [ "$2" = yes ] && exit 2
   exit 0
@@ -245,18 +261,25 @@ if [ -f "$plan" ]; then
   if [ -z "$(fresh 'Refreshed: red clear at')" ]; then
     say demo-brief no "the red lane is clear and the demo brief has not been refreshed on this code" "/serial-build:demo-brief"
   fi
-  if [ -z "$(fresh 'Agent demo ran at' ': [a-z]*')" ]; then
-    say agent-demo no "the demo brief is fresh, and the demo-runner agent has not run its mechanical steps on this code" "/serial-build:demo-brief"
+  # "Demo by: agent", read loosely ("**Demo by:** agent"): the agent runs the whole demo and the
+  # owner accepts on its report, so only a whole run counts; otherwise either run does.
+  demo_by=$(top | awk '{ t = tolower($0); gsub(/^[ \t*]+/, "", t) } t ~ /^demo by[*]*:/ { sub(/^demo by[*]*:[* \t]*/, "", t); split(t, w, /[^a-z]/); print w[1]; exit }')
+  if [ "$demo_by" = agent ]; then ran=' (whole demo)'; else ran='\( (whole demo)\)\{0,1\}'; fi
+  if [ -z "$(fresh 'Agent demo ran at' ": [a-z]*$ran")" ]; then
+    say agent-demo no "the demo brief is fresh, and the demo-runner agent has not run $([ "$demo_by" = agent ] && echo "the whole demo" || echo "its mechanical steps") on this code" "/serial-build:demo-brief"
   fi
   acc=$(top | sed -n 's/^Acceptance:[[:space:]]*//p' | head -n 1)
   acc=${acc:-the acceptance sentence in the plan}
-  if grep '^Agent demo ran at ' "$plan" | tail -n 1 | grep -q ': failed\.$'; then
+  if grep '^Agent demo ran at ' "$plan" | tail -n 1 | grep -q ': failed'; then
     say agent-demo-failed yes "the demo-runner agent ran the demo brief on this code and a step failed" \
       "read the report under \"## Agent demo\" in docs/plan.md: a brief that is wrong is fixed and /serial-build:demo-brief run again; a product that is wrong is a red finding, through /serial-build:red" \
       "A newcomer agent ran the demo and a step failed; its report is under \"## Agent demo\" in docs/plan.md. Is the brief wrong, or the product?"
   fi
-  # "Demo by: agent", read loosely ("**Demo by:** agent"): the owner accepts on the agent's report.
-  demo_by=$(top | awk '{ t = tolower($0); gsub(/^[ \t*]+/, "", t) } t ~ /^demo by[*]*:/ { sub(/^demo by[*]*:[* \t]*/, "", t); split(t, w, /[^a-z]/); print w[1]; exit }')
+  if [ "$demo_by" = agent ] && sb_order_live && at=$(fresh 'Agent demo ran at' ": passed (whole demo)") && [ -n "$at" ]; then
+    accepted="Standing order of $SB_ORDER_DATE ($(printf '%s' "$SB_ORDER_WORDS" | tr -d '"')): the plan says Demo by: agent, and the demo-runner agent ran the whole demo, break step included, and it passed at $at; the owner did not run it."
+    say accept no "the agent ran the whole demo and it passed, and the owner's standing order to build until $SB_ORDER_GATE covers accepting it" \
+      "/serial-build:handoff --by-order"
+  fi
   if [ "$demo_by" = agent ]; then
     say demo yes "the gate is built, attacked and briefed, and a newcomer agent ran its whole demo; only the owner accepts it" \
       "the owner reads the report under \"## Agent demo\" in docs/plan.md; on their acceptance sentence, /serial-build:handoff in that same session ships it" \
@@ -288,7 +311,21 @@ if [ -n "$first" ]; then
     fi
     sh "$SB_PLUGIN/scripts/plan-draft.sh" status "$first" >/dev/null 2>&1
     case $? in
-      0) say gate yes "a reviewed draft of the plan for $first is saved; only the owner approves a plan" "/serial-build:gate" \
+      0) # Under a standing order, a draft that raises nothing for the owner is approved without them.
+         # Approved only on positive proof: both question lists present and each saying none.
+         if sb_order_live && sh "$SB_PLUGIN/scripts/plan-draft.sh" take "$first" 2>/dev/null | awk "$ASKED"'
+              { t = $0; gsub(/[*`]/, "", t); sub(/^[ \t]+/, "", t) }
+              function none(v) { v = tolower(v); sub(/^[^:]*:[ \t]*/, "", v); return v ~ /^none([^a-z0-9-]|$)/ }
+              t ~ /^Blocking open questions:/ { b = 1; if (!none(t)) q = 1; next }
+              t ~ /^New open questions/ { n = 1; on = 1; v = t; sub(/^[^:]*:[ \t]*/, "", v); if (v != "" && !none(t)) q = 1; next }
+              on && !NF { next }
+              on && t ~ /^[-+] / { v = t; sub(/^[-+][ \t]*/, "", v); if (tolower(v) !~ /^none([^a-z0-9-]|$)/) q = 1; next }
+              on { on = 0 }
+              asked($0) { q = 1 }
+              END { exit (q || !b || !n) }'; then
+           say approve no "a reviewed draft of the plan for $first raises no question for the owner, and their standing order to build until $SB_ORDER_GATE covers approving it" "/serial-build:gate --by-order"
+         fi
+         say gate yes "a reviewed draft of the plan for $first is saved; only the owner approves a plan" "/serial-build:gate" \
            "Approve the plan for $first: /serial-build:gate shows the reviewed draft." ;;
       2) say wait no "a draft of the plan for $first was started and is not saved: a session is still writing it, or one died before saving" \
            "wait for it, or drop it so it can be drafted again: sh \"$SB_PLUGIN/scripts/plan-draft.sh\" drop $first" ;;

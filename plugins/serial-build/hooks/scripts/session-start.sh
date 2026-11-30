@@ -63,6 +63,15 @@ for why in "$state"/stop-*.why; do
   esac
 done
 
+# What the owner approved once, so no session stops to ask it again; and a standing order.
+standing=$(sb_standing)
+if [ -n "$standing" ]; then
+  printf 'serial-build: the owner'"'"'s standing approvals; act on these without asking, and report what you did:\n%s\n' "$standing"
+fi
+if sb_order_live; then
+  printf 'serial-build: standing order of %s: build until %s has shipped (%s). The driver approves plan drafts that raise no question for the owner and accepts gates whose plan says Demo by: agent; everything else still stops for the owner.\n' "$SB_ORDER_DATE" "$SB_ORDER_GATE" "$SB_ORDER_WORDS"
+fi
+
 # The project's copy of the item emitter is what its issue-tracker projector runs; one left at an
 # older plugin version mirrors the ledger by the older contract.
 gi="$SB_ROOT/scripts/serial-build/gate-items.sh"

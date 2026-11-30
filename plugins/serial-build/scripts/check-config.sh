@@ -19,7 +19,7 @@ if ! cfg=$(sb_flatten < "$file" 2>&1); then
   exit 1
 fi
 
-known="version enabled owner inbox generated checks red threat_model"
+known="version enabled owner inbox generated checks red threat_model standing"
 for key in $(printf '%s\n' "$cfg" | cut -f 1 | cut -d . -f 1 | sort -u); do
   case " $known " in *" $key "*) ;; *) warn "unknown key \"$key\" is ignored" ;; esac
 done
@@ -39,6 +39,20 @@ if [ -n "$inbox" ]; then
 else
   say "inbox: off"
 fi
+
+# Standing approvals: what the owner decided once so no session asks again.
+sp=$(sb_get "$cfg" standing.spend_usd) || sp=
+if [ -n "$sp" ]; then
+  case "$sp" in *[!0-9.]*|.*|*.*.*) err "\"standing.spend_usd\" must be a number of dollars, such as 10" ;; *) say "standing spend: up to \$$sp per task without asking; the driver stops a standing order at it" ;; esac
+fi
+na=$(sb_count "$cfg" standing.approvals)
+i=0
+while [ "$i" -lt "$na" ]; do
+  a=$(sb_get "$cfg" "standing.approvals.$i") || a=
+  [ -n "$a" ] || err "\"standing.approvals\" item $i is empty; each is one sentence saying what is approved"
+  i=$((i + 1))
+done
+[ "$na" -gt 0 ] && say "standing approvals: $na, acted on without asking and listed at session start"
 
 # The threat model: which actors and setups the checks defend against. No hook
 # reads it, but red-brief.sh refuses while it names nothing it can read, and the

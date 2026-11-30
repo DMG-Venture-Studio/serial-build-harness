@@ -52,7 +52,18 @@ the active one:
    with one line naming the gate and the review result.
 
 The owner approves a draft only when this skill takes it, as above, in the same sitting as gate
-N's demo or right after.
+N's demo or right after, or through their standing order (below).
+
+**Approving under a standing order (`--by-order`).** The driver runs this when the owner has
+told it to build until a later gate and `next-step.sh` shows the step `approve`: a saved draft
+that names no blocking open question, no new open question, and no "Ask first" line. Take the
+draft as above, including the one review pass on a delta. If that pass finds a question only the
+owner can answer, or the delta changed what the plan decides, do not approve: park it with
+`sh "${CLAUDE_PLUGIN_ROOT}/scripts/next-step.sh" park "<the question>"` after writing the plan,
+so the driver stops on it. Otherwise skip plan mode and ExitPlanMode, write the draft verbatim to
+`docs/plan.md`, run the canon check, drop the draft, and commit it as
+"Plan: <gate-slug>, <what it builds> (approved under the owner's standing order)". Keep the
+draft's `Demo by:` line as reviewed; never change it to keep the order moving.
 
 ## 2. Read mechanically, in plan mode
 

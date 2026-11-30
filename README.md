@@ -109,6 +109,26 @@ that need no owner can be run by a driver, started with `/serial-build:advance`:
 /serial-build:advance   ->  builds, red lane, brief, agent runs the demo   ->  stops: accept the demo
 ```
 
+**Build until a gate.** `/serial-build:advance until <gate>` (`advance.sh --until <gate>`) is the
+owner's standing order: the driver takes the sticks until that gate has shipped, through every
+gate before it. On the way it also takes two steps that otherwise wait for the owner. It approves
+a reviewed plan draft that raises no question for them (no blocking or new open question, no
+"Ask first"). And it accepts a gate whose approved plan says `Demo by: agent` once the agent's
+run of the whole demo passed; that gate's done entry says the order accepted it and that the
+owner did not run the demo. Everything else still stops it: a question a builder parked, a
+red-lane choice (a technical fork), a failed agent demo, a demo that needs the owner's
+judgement, a build that changed what only the owner decides. An order needs a budget
+(`--budget`, or `standing.spend_usd` in the config). The driver asks each session for JSON output
+so it can read the measured cost, keeps the order's spend with the order, and stops before a step
+once it has reached the budget. The order outlives the run that gave it, until its gate ships;
+`--order` shows it and `--stop-order` withdraws it.
+
+**Standing approvals.** What the owner decided once, so no session asks again:
+`standing.approvals` in the config, one sentence each (push and merge once the tests pass, create
+throwaway repositories, delete stale worktrees and test databases), and `standing.spend_usd`.
+Session start lists them, the driver appends them to every headless session's prompt, and
+`/serial-build:scope` asks for them up front. Recurring spend is never one.
+
 The driver runs each step as its own headless Claude Code process (`claude -p`), so each still
 starts with a fresh context. (A red-lane session may also start the next plan's draft in the
 background, as it does when run by hand.) Before every step it asks `next-step.sh`, which reads the ledger
@@ -139,7 +159,7 @@ next command, so the loop works by hand exactly as before.
 | `/serial-build:red` | Snapshots the project, sends the red-breaker agent at the active gate in its own git worktree with only what is on disk, and verifies nothing outside it changed. Brings back only test files, files the agent's raw output, re-runs each finding itself, and records the findings in the plan. Then it chains the loop through fresh agents: the red-fixer fixes each kind of bug once, a delta run attacks only what the fixes changed, and the session stops for the owner only for a finding that may be wrong, a second delta run with findings (as a one-line choice: a structural change that removes the whole class, or accepting the risk), or a clean run. A partial run on finished slices can use a wait outside the repository. A run may brief only some lanes: a lane whose paths are only check tooling is skipped when the gate's last pre-push adversarial report on them approved, and the record names the skip. | Gates are proven green by the session that built them, which covers only the scenario it wrote the checks for. |
 | `/serial-build:tooling-fix` | Fixes the check-tooling repairs intake queued under "Tooling fixes" in the roadmap, in one pass of their own: the red-fixer fixes each kind once in a worktree outside the project, the adversarial reviewer reviews the change (two rounds, then the owner's one-line choice), and it merges only while no gate is active, after which every shipped gate's proof is re-run. | Folded into the next product gate, tooling repairs put the check code back under that gate's red lane and let a repair that keeps failing block an unrelated ship: in the source project, eleven of them were about to ride with a gate on run fencing. |
 | `/serial-build:demo-brief` | Writes the owner's instructions for running the demo: what to do, what to look for, how to try to break it, and what to report back. Every fact comes from running something now, not from memory. | The owner runs the wrong thing or is told to expect the wrong result, and a pass means nothing. |
-| `/serial-build:advance` | Starts the driver in the background and reports where it stopped. The driver runs every step that needs no owner (writing out the next gate, drafting its plan, building, the red lane, the demo brief's refresh), each in a fresh headless session, and stops for a plan to approve, a demo to run, or a question a builder parked. Only the owner can start it; a session never does on its own judgement. | The owner clears the context and types the next command at every step, and waits on that, not on a decision. |
+| `/serial-build:advance` | Starts the driver in the background and reports where it stopped. The driver runs every step that needs no owner (writing out the next gate, drafting its plan, building, the red lane, the demo brief's refresh), each in a fresh headless session, and stops for a plan to approve, a demo to run, or a question a builder parked. With `until <gate>` it takes the sticks until that gate ships, approving clean plan drafts and accepting agent-demo gates on the way, within a budget. Only the owner can start it; a session never does on its own judgement. | The owner clears the context and types the next command at every step, and waits on that, not on a decision. |
 | `/serial-build:handoff` | Re-runs every proof in done through `run-proofs.sh`, moving a gate whose proof fails back to the roadmap. Checks the red lane's record and ships an accepted gate through the ship-gate script. After a ship, starts drafting the next gate's plan in the background without asking (the owner still approves the plan when it is taken), and names the next command. | "Done" stays done on faith, and the next session re-reads the whole chat to find out where things are. |
 
 ### Agents
@@ -232,6 +252,8 @@ stock Mac or Linux, and on a fresh Mac `python3` opens an installer dialog.
 | `red.test_paths` | for the red lane | The files the red-breaker agent may write and bring back. Without it `/serial-build:red` refuses to run, so no gate can ship. |
 | `red.test_command` | no | The command that runs one test file, with `{file}` standing for it, such as `uv run pytest {file} -q -p no:cacheprovider`. The red-breaker agent runs its tests with it instead of the whole suite. |
 | `red.lanes` | no | List of `{name, focus, paths}`: two or three slices of a gate for red-breaker agents that run in parallel, one per lane. The first lane also takes every subprocess and timing attack. A run may brief only some lanes (`red-file.sh --skipped`). Absent: one breaker per run. |
+| `standing.approvals` | no | List of sentences, each a routine action the owner approved once so no session asks again ("push and merge once the tests pass", "delete stale worktrees and stale test databases"). Listed at session start and appended to every headless session's prompt. |
+| `standing.spend_usd` | no | Dollars a session may spend per task without asking, and the default budget of a standing order (`advance.sh --until <gate>`), which stops before a step once its measured spend reaches it. Recurring spend is never covered. |
 | `threat_model` | no | `"<path>"` or `"<path>#<anchor>"`: the section of a project doc that says which actors and setups the checks defend against and which they do not (who counts, where checks run, what does not count, what would reopen it), such as `docs/tech/enforcement.md#threat-model`. The anchor is the heading as GitHub links it. The adversarial-reviewer, red-breaker, and red-fixer agents read it, every red brief carries a copy, and a finding that needs a setup outside it is listed unscored for intake, never folded or filed as a red finding. `check-config.sh` reports an ERROR, and `red-brief.sh` refuses, while it names nothing they can read. Absent: the agents judge for themselves which setups are contrived. |
 
 Patterns are relative to the project root. Only `*` is a wildcard, and it also crosses `/`; `**`

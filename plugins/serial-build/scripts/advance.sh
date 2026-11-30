@@ -4,7 +4,21 @@
 # types /clear), and stops as soon as the next step needs the product owner.
 # The owner starts it; it never starts itself.
 #
-#   advance.sh [--dry-run] [--max-steps N] [--reviewed]
+#   advance.sh [--dry-run] [--max-steps N] [--reviewed] [--budget USD]
+#   advance.sh --until <gate> [--said "<the owner's words>"] [--budget USD] [...]
+#   advance.sh --order          print the standing order, if any
+#   advance.sh --stop-order     withdraw it
+#
+# --until records the owner's standing order to build until <gate> has shipped,
+# and runs. While it stands (it outlives this run, until that gate ships or it is
+# withdrawn), two owner steps run without them: approving a reviewed plan draft
+# that raises no question for the owner, and accepting a gate whose approved plan
+# says "Demo by: agent" once the agent's run of the whole demo passed (the done
+# entry says so, and that the owner did not run it). Every other owner step still
+# stops it: a question, a red-lane choice, a demo that needs their judgement.
+# An order needs a budget: --budget, else "standing.spend_usd" in the config. The
+# order's spend, as each session reports it, is kept with the order; the driver
+# stops before a step once it has reached the budget.
 #
 # Before each step it asks next-step.sh what is next. A step that needs no owner
 # (writing out the next gate, drafting its plan, building, committing the build,
@@ -54,18 +68,64 @@ SB_PLUGIN=$(cd "$(dirname "$0")/.." && pwd)
 . "$SB_PLUGIN/scripts/lib.sh"
 SB_ROOT=$(sb_project_root)
 cd "$SB_ROOT" || exit 1
-usage() { printf 'advance: usage: advance.sh [--dry-run] [--max-steps N] [--reviewed]\n' >&2; exit 1; }
-dry= max=12 reviewed=
+usage() { printf 'advance: usage: advance.sh [--dry-run] [--max-steps N] [--reviewed] [--budget USD] [--until <gate> [--said "<words>"]] | --order | --stop-order\n' >&2; exit 1; }
+dry= max=12 reviewed= until= said= budget= show=
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) dry=1 ;;
     --reviewed) reviewed=1 ;;
     --max-steps) [ $# -ge 2 ] || usage; max=$2; shift ;;
+    --until) [ $# -ge 2 ] || usage; until=$2; shift ;;
+    --said) [ $# -ge 2 ] || usage; said=$2; shift ;;
+    --budget) [ $# -ge 2 ] || usage; budget=$2; shift ;;
+    --order|--stop-order) show=$1 ;;
     *) usage ;;
   esac
   shift
 done
 case "$max" in ''|*[!0-9]*) usage ;; esac
+case "$budget" in ''|[0-9]*) ;; *) usage ;; esac
+case "$budget" in *[!0-9.]*) usage ;; esac
+sb_load_config || SB_CFG=
+SB_ROOT=$(pwd)
+order=$(sb_order_file)
+if [ "$show" = --stop-order ]; then
+  if [ -f "$order" ]; then rm -f "$order"; echo "advance: the standing order is withdrawn; every owner step stops the driver again."; else echo "advance: there is no standing order."; fi
+  exit 0
+fi
+if [ "$show" = --order ]; then
+  if sb_order_live; then
+    printf 'advance: standing order of %s: build until %s has shipped (%s). Spent under it: $%s of $%s.\n' "$SB_ORDER_DATE" "$SB_ORDER_GATE" "$SB_ORDER_WORDS" "$(sed -n 's/^spent=//p' "$order")" "$(sed -n 's/^budget=//p' "$order")"
+  else
+    echo "advance: there is no standing order."
+  fi
+  exit 0
+fi
+[ -n "$budget" ] || budget=$(sb_get "$SB_CFG" standing.spend_usd 2>/dev/null) || budget=
+if [ -n "$until" ]; then
+  sb_roadmap_gate "$until" \
+    || { printf 'advance: %s is not a gate in docs/roadmap.md, written out or as a Later line; name the gate to build until.\n' "$until" >&2; exit 1; }
+  [ -n "$budget" ] || { printf 'advance: a standing order needs a budget: pass --budget <dollars>, or set "standing.spend_usd" in .claude/serial-build.json.\n' >&2; exit 1; }
+  # Giving the same order again (to raise its budget, say) keeps what it has spent.
+  prev=0
+  sb_order_live && [ "$SB_ORDER_GATE" = "$until" ] && prev=$(sed -n 's/^spent=//p' "$order")
+  if [ -n "$dry" ] && [ ! -f "$order" ]; then
+    # A dry run shows what the order would do, then leaves no order behind.
+    trap 'rm -f "$order"' EXIT
+  elif [ -n "$dry" ]; then
+    cp "$order" "$order.dry" && trap 'mv "$order.dry" "$order"' EXIT
+  fi
+  mkdir -p "${order%/*}" 2>/dev/null
+  printf 'gate=%s\ndate=%s\nwords=%s\nbudget=%s\nspent=%s\n' "$until" "$(date +%Y-%m-%d)" "$(printf '%s' "${said:-build until $until}" | tr '\n' ' ')" "$budget" "${prev:-0}" > "$order"
+  [ -n "$dry" ] || printf 'advance: standing order recorded: build until %s has shipped, within $%s ($%s already spent under it).\n' "$until" "$budget" "${prev:-0}"
+fi
+# Under a standing order its budget and spend count; otherwise this run's.
+spent=0
+if sb_order_live; then
+  budget=$(sed -n 's/^budget=//p' "$order"); spent=$(sed -n 's/^spent=//p' "$order")
+fi
+spent=${spent:-0}
+standing=$(sb_standing 2>/dev/null)
 claude=${SB_CLAUDE:-claude}
 statedir=$(sb_state_dir)
 logs="$statedir/advance"
@@ -110,11 +170,25 @@ owner_changes() {
     END { for (k in b) if (!(k in a) || a[k] != b[k]) print k; for (k in a) if (!(k in b)) print k }' | LC_ALL=C sort -u
 }
 # run_step DIR PROMPT: one headless session in DIR; its output goes to a log.
+# The session reports its cost when its output is JSON, so the driver asks for that
+# unless the owner's arguments already choose a format.
+fmt="--output-format json"
+case " ${SB_CLAUDE_ARGS:-} " in *" --output-format "*) fmt= ;; esac
 run_step() {
   mkdir -p "$logs"
   log="$logs/$stamp-$n-$step.log"
   # shellcheck disable=SC2086
-  (cd "$1" && set -f && "$claude" ${SB_CLAUDE_ARGS:-} -p "$2") > "$log" 2>&1 < /dev/null
+  (cd "$1" && set -f && "$claude" ${SB_CLAUDE_ARGS:-} $fmt -p "$2") > "$log" 2>&1 < /dev/null
+}
+# cost_of LOG: the dollars the session reported, or empty when it reported none.
+cost_of() { grep '^{' "$1" 2>/dev/null | tail -n 1 | LC_ALL=C awk -f "$SB_SCRIPTS/json.awk" 2>/dev/null | awk -F '\t' '$1 == "total_cost_usd" { print $2; exit }'; }
+# The standing approvals, appended to every session's prompt so each acts on them without asking.
+with_standing() {
+  if [ -n "$standing" ]; then
+    printf '%s\n\nThe owner has approved these in advance; do them without asking, and report what you did:\n%s' "$1" "$standing"
+  else
+    printf '%s' "$1"
+  fi
 }
 
 if [ -f "$hold" ]; then
@@ -128,7 +202,26 @@ if [ -f "$hold" ]; then
 fi
 
 n=0 seen='|'
+# An order the run starts with, or one whose gate is already gone: the loop's first check
+# reports how it ended, so a later run never inherits it silently.
+had_order=
+[ -f "$order" ] && had_order=1
 while :; do
+  if [ -n "$had_order" ] && ! sb_order_live; then
+    if [ -n "$dry" ]; then
+      printf 'advance: the standing order to build until %s has ended (the gate is no longer in the roadmap); a real run reports it and removes it.\n' "$SB_ORDER_GATE"; exit 0
+    fi
+    if [ ! -f "$order" ]; then
+      printf 'advance: the standing order was withdrawn; spent under it: $%s.\n' "$spent"; exit 0
+    fi
+    rm -f "$order"
+    if [ -f docs/done.md ] && grep -qx "## $SB_ORDER_GATE" docs/done.md; then
+      printf 'advance: the standing order is done: %s has shipped. Spent under it: $%s.\n' "$SB_ORDER_GATE" "$spent"
+      notify "The standing order is done: $SB_ORDER_GATE has shipped, for \$$spent."; exit 0
+    fi
+    printf 'advance: stopped for the owner: %s left the roadmap without shipping, so the standing order to build until it is over. Spent under it: $%s. Give a new order naming a gate that is in the roadmap.\n' "$SB_ORDER_GATE" "$spent"
+    notify "$SB_ORDER_GATE left the roadmap without shipping, so the standing order is over; name the gate to build until now."; exit 2
+  fi
   state=$(sh "$SB_PLUGIN/scripts/next-step.sh" "$SB_ROOT" 2>&1); code=$?
   gate=$(field gate) step=$(field step) why=$(field why) ask=$(field ask)
   case $code in
@@ -147,6 +240,10 @@ while :; do
     printf 'advance: stopped: %s already ran for %s in this run, and the ledger calls for it again (%s). No step is paid for twice in one run; read the logs in %s\n' "$step" "$gate" "$why" "$logs"
     notify "The $step step for $gate ran and the ledger calls for it again: $why"; exit 1 ;;
   esac
+  if [ -n "$budget" ] && [ -z "$dry" ] && awk -v s="$spent" -v b="$budget" 'BEGIN { exit !(s + 0 >= b + 0) }'; then
+    printf 'advance: stopped at the budget: $%s spent of $%s; the next would be %s for %s.\n' "$spent" "$budget" "$step" "$gate"
+    notify "The driver reached its budget (\$$spent of \$$budget) before $step for $gate."; exit 1
+  fi
   if [ "$n" -ge "$max" ]; then
     printf 'advance: stopped at the limit of %s steps; the next would be %s for %s.\n' "$max" "$step" "$gate"; exit 1
   fi
@@ -163,15 +260,45 @@ while :; do
       prompt="/serial-build:gate --draft $gate" ;;
     *) prompt=$(field run) ;;
   esac
+  prompt=$(with_standing "$prompt")
   n=$((n + 1))
   if [ -n "$dry" ]; then
     printf 'advance: would run %s for %s (%s):\n  %s %s -p "%s"\n' "$step" "$gate" "$why" "$claude" "${SB_CLAUDE_ARGS:-}" "$prompt"
     exit 0
   fi
   printf 'advance: step %s: %s for %s (%s)\n' "$n" "$step" "$gate" "$why"
-  before=
-  case "$step" in build|commit) before=$(owner_state) ;; esac
+  before= top_before= order_before=
+  case "$step" in
+    build|commit) before=$(owner_state) ;;
+    # These sessions may write the plan's lower sections, never its top block.
+    draft|approve|accept) ;;
+    *) top_before=$(owner_state | grep '^docs/plan.md (a task') ;;
+  esac
+  # No session changes the standing order: only the owner gives, raises or withdraws it.
+  [ -f "$order" ] && order_before=$(grep -v '^spent=' "$order" | sb_hash)
   run_step "$dir" "$prompt"; rc=$?
+  cost=$(cost_of "$log")
+  if [ -n "$cost" ]; then
+    spent=$(awk -v s="$spent" -v c="$cost" 'BEGIN { printf "%.4f", s + c }' | sed 's/0*$//; s/\.$//')
+    printf 'advance: that session cost $%s; $%s so far%s.\n' "$cost" "$spent" "${budget:+ of \$$budget}"
+    if [ -f "$order" ]; then
+      sed "s/^spent=.*/spent=$spent/" "$order" > "$order.tmp" && mv "$order.tmp" "$order"
+    fi
+  elif [ -n "$budget" ]; then
+    printf 'advance: stopped: the %s session reported no cost, so the budget of $%s cannot be kept. Its output is in %s; if SB_CLAUDE_ARGS chooses an output format, let the driver choose JSON.\n' "$step" "$budget" "$log"
+    notify "The driver stopped: the $step session reported no cost, so the budget cannot be kept."; exit 1
+  else
+    printf 'advance: that session reported no cost.\n'
+  fi
+  if [ -n "$order_before" ] && [ "$(grep -v '^spent=' "$order" 2>/dev/null | sb_hash)" != "$order_before" ]; then
+    printf 'advance: stopped for the owner: the %s session changed the standing order, which only the owner gives. Nothing more runs under it; give it again with --until if it should stand.\n' "$step"
+    rm -f "$order"
+    notify "The $step session for $gate changed the standing order; it is withdrawn until you give it again."; exit 2
+  fi
+  if [ -n "$top_before" ]; then
+    top_after=$(owner_state | grep '^docs/plan.md (a task')
+    [ "$top_after" = "$top_before" ] || before=$top_before
+  fi
   if [ -n "$before" ]; then
     decided=$(owner_changes "$before" "$(owner_state)")
     if [ -n "$decided" ]; then

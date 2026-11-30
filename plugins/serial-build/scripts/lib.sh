@@ -130,6 +130,45 @@ sb_red_lock() {
   printf '%s/serial-build/red-lock-%s\n' "$_sb_c" "$_sb_k"
 }
 
+# sb_standing: the owner's standing approvals in the loaded config (SB_CFG), one "- <approval>" line
+# each, then the spend allowance when standing.spend_usd is set. Empty when there are none.
+sb_standing() {
+  _sb_n=$(sb_count "$SB_CFG" standing.approvals); _sb_i=0
+  while [ "$_sb_i" -lt "$_sb_n" ]; do
+    printf -- '- %s\n' "$(sb_get "$SB_CFG" "standing.approvals.$_sb_i")"; _sb_i=$((_sb_i + 1))
+  done
+  if _sb_s=$(sb_get "$SB_CFG" standing.spend_usd) && [ -n "$_sb_s" ]; then
+    printf -- '- spend up to $%s per task (model calls, services, infrastructure), reporting the measured amount; never anything that bills on a schedule\n' "$_sb_s"
+  fi
+}
+
+# The owner's standing order ("build until <gate>"), for SB_ROOT, beside the red lock for the same
+# reasons: one per project whichever worktree asks, and kept across a reboot. Outside git, in the
+# state folder. Lines: gate=<slug>, date=<YYYY-MM-DD>, words=<what the owner said>.
+sb_order_file() {
+  if _sb_o=$(sb_red_lock); then printf '%s/order-%s\n' "${_sb_o%/*}" "${_sb_o##*/red-lock-}"; else printf '%s/order\n' "$(sb_state_dir)"; fi
+}
+# sb_order_live: true while a standing order exists and its gate is still a gate of the roadmap,
+# written out or as a Later line, outside the tooling fixes. A gate that shipped, or left the
+# roadmap any other way (split in two, renamed, dropped), ends the order. Sets SB_ORDER_GATE,
+# SB_ORDER_DATE and SB_ORDER_WORDS.
+sb_order_live() {
+  _sb_f=$(sb_order_file); [ -f "$_sb_f" ] || return 1
+  SB_ORDER_GATE=$(sed -n 's/^gate=//p' "$_sb_f" | head -n 1)
+  SB_ORDER_DATE=$(sed -n 's/^date=//p' "$_sb_f" | head -n 1)
+  SB_ORDER_WORDS=$(sed -n 's/^words=//p' "$_sb_f" | head -n 1)
+  [ -n "$SB_ORDER_GATE" ] || return 1
+  sb_roadmap_gate "$SB_ORDER_GATE"
+}
+# sb_roadmap_gate SLUG: true when SLUG is a gate of docs/roadmap.md, as a "### SLUG" section or a
+# "- SLUG: " Later line, outside "## Tooling fixes". Compared as text, never as a pattern.
+sb_roadmap_gate() {
+  [ -f "$SB_ROOT/docs/roadmap.md" ] && awk -v g="$1" '
+    /^## Tooling fixes/ { s = 1; next } /^## / { s = 0 }
+    !s && ($0 == "### " g || index($0, "- " g ": ") == 1) { f = 1 }
+    END { exit !f }' "$SB_ROOT/docs/roadmap.md"
+}
+
 # The proof marker's path, for SB_ROOT, beside the red lock for the same reason.
 # A script that re-runs proofs holds it, because a proof may change the tree on
 # purpose and undo the change at its end (a planted-violation check), and the

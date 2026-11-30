@@ -54,7 +54,15 @@ re-pinned only through `/serial-build:red`). Say which, in one line, consequence
   including its break step, and said its acceptance sentence.** The demo-runner agent's passing
   run of the mechanical steps counts as part of that demo; when the plan says `Demo by: agent`,
   the owner reading that report, recorded on this code (`next-step.sh` shows the step `demo`), is
-  their demo. Either way it is the owner's sentence that ships it. A session may start this skill
+  their demo. Either way it is the owner's sentence that ships it.
+
+  **Under a standing order (`--by-order`).** The owner may tell the driver to build until a later
+  gate (`advance.sh --until <gate>`); that order is their sentence for every gate on the way whose
+  approved plan says `Demo by: agent`. Ship such a gate only when
+  `sh "${CLAUDE_PLUGIN_ROOT}/scripts/next-step.sh"` shows the step `accept`, and pass its
+  `accepted:` line verbatim as `--accepted`: it names the order, says the agent ran the whole
+  demo and it passed, and says the owner did not run it. Any other step means no ship. In this
+  mode, do not start drafting the next gate in the background: the driver drafts it next. A session may start this skill
   itself the moment the owner says the sentence (`/serial-build:demo-brief` does, so the owner
   never types the command), and never on anything else: not a report, a test, a green check, or
   its own reading of what they meant. Then run:
