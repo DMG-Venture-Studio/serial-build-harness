@@ -287,10 +287,24 @@ while [ -e "docs/decisions/sources/$plansrc.md" ]; do k=$((k + 1)); plansrc="pla
 
 # The stage the gate sat under, so a tracker mirroring the ledger keeps a shipped gate's parent.
 stage=$(awk -v h="### $slug" '/^## / { s = "" } /^## Stage: / { s = substr($0, 11) } $0 == h { print s; exit }' "$roadmap")
+# What the gate built, in one sentence (its Builds paragraph's first), so the shipped gate keeps a
+# readable title wherever the ledger is mirrored.
+summary=$(awk -v h="### $slug" '
+  $0 == h { on = 1; next }
+  on && /^#/ { exit }
+  on { t = $0; gsub(/^[ \t*]+/, "", t) }
+  on && !b && tolower(t) ~ /^builds[*]*:/ { sub(/^[^:]*:[* \t]*/, "", t); b = t; inb = 1; next }
+  inb && NF { b = b " " $0; next }
+  inb { exit }
+  END { gsub(/[ \t]+/, " ", b); if (match(b, /[.?!]( |$)/)) b = substr(b, 1, RSTART); print b }' "$roadmap")
+# Who accepted it: the owner, in their own session, or through their standing order.
+owner=; sb_load_config && owner=$(sb_get "$SB_CFG" owner.name) || owner=
+case "$accepted" in "Standing order of "*) by="${owner:-the owner}, through a standing order" ;; *) by=${owner:-the owner} ;; esac
 
 {
   printf '## %s\n\nDate: %s\n\n' "$slug" "$today"
   [ -n "$stage" ] && printf 'Stage: %s\n\n' "$stage"
+  [ -n "$summary" ] && printf 'Summary: %s\n\n' "$summary"
   if [ -n "$all" ]; then
     printf 'Proof:\n\n'
     printf '%s\n' "$all" | sed 's/^/    /'
@@ -305,6 +319,7 @@ stage=$(awk -v h="### $slug" '/^## / { s = "" } /^## Stage: / { s = substr($0, 1
   [ -n "$demoted" ] && printf '; demoted by the owner: %s' "$demoted"
   printf '.\n\nPlan: the plan as shipped is filed as the decision source `%s`.\n' "$plansrc"
   printf '\nAccepted: "%s"\n' "$accepted"
+  printf 'Accepted by: %s\n' "$by"
 } > "$entryf"
 sum=$(cksum < "$entryf" | awk '{print $1 "-" $2}')
 {

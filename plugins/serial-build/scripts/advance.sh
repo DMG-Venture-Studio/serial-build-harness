@@ -5,7 +5,7 @@
 # The owner starts it; it never starts itself.
 #
 #   advance.sh [--dry-run] [--max-steps N] [--reviewed] [--budget USD]
-#   advance.sh --until <gate> [--said "<the owner's words>"] [--budget USD] [...]
+#   advance.sh --until <gate> [--said "<the owner's words>"] [--brief <path>] [--budget USD] [...]
 #   advance.sh --order          print the standing order, if any
 #   advance.sh --stop-order     withdraw it
 #
@@ -13,7 +13,9 @@
 # and runs. While it stands (it outlives this run, until that gate ships or it is
 # withdrawn), two owner steps run without them: approving a reviewed plan draft
 # that raises no question for the owner, and accepting a gate whose approved plan
-# says "Demo by: agent" once the agent's run of the whole demo passed (the done
+# says "Demo by: agent", when the order brief the owner confirmed (--brief: the file
+# /serial-build:advance writes before an order, with each gate's expected output
+# and who runs its demo) says so too, once the agent's run of the whole demo passed (the done
 # entry says so, and that the owner did not run it). Every other owner step still
 # stops it: a question, a red-lane choice, a demo that needs their judgement.
 # An order needs a budget: --budget, else "standing.spend_usd" in the config. The
@@ -69,7 +71,7 @@ SB_PLUGIN=$(cd "$(dirname "$0")/.." && pwd)
 SB_ROOT=$(sb_project_root)
 cd "$SB_ROOT" || exit 1
 usage() { printf 'advance: usage: advance.sh [--dry-run] [--max-steps N] [--reviewed] [--budget USD] [--until <gate> [--said "<words>"]] | --order | --stop-order\n' >&2; exit 1; }
-dry= max=12 reviewed= until= said= budget= show=
+dry= max=12 reviewed= until= said= budget= show= brief=
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) dry=1 ;;
@@ -77,6 +79,7 @@ while [ $# -gt 0 ]; do
     --max-steps) [ $# -ge 2 ] || usage; max=$2; shift ;;
     --until) [ $# -ge 2 ] || usage; until=$2; shift ;;
     --said) [ $# -ge 2 ] || usage; said=$2; shift ;;
+    --brief) [ $# -ge 2 ] || usage; brief=$2; shift ;;
     --budget) [ $# -ge 2 ] || usage; budget=$2; shift ;;
     --order|--stop-order) show=$1 ;;
     *) usage ;;
@@ -95,7 +98,9 @@ if [ "$show" = --stop-order ]; then
 fi
 if [ "$show" = --order ]; then
   if sb_order_live; then
-    printf 'advance: standing order of %s: build until %s has shipped (%s). Spent under it: $%s of $%s.\n' "$SB_ORDER_DATE" "$SB_ORDER_GATE" "$SB_ORDER_WORDS" "$(sed -n 's/^spent=//p' "$order")" "$(sed -n 's/^budget=//p' "$order")"
+    m=$(sed -n 's/^spent=//p' "$order"); r=$(sb_spend_total "$(sed -n 's/^since=//p' "$order")" | sed 's/\.\{0,1\}0*$//; s/^$/0/')
+    printf 'advance: standing order of %s: build until %s has shipped (%s). Spent under it: $%s of $%s ($%s on Claude sessions, $%s recorded for services and infrastructure).\n' "$SB_ORDER_DATE" "$SB_ORDER_GATE" "$SB_ORDER_WORDS" "$(awk -v a="$m" -v b="$r" 'BEGIN { printf "%.2f", a + b }' | sed 's/0*$//; s/\.$//')" "$(sed -n 's/^budget=//p' "$order")" "$m" "$r"
+    run=$(sb_spend_running); [ -n "$run" ] && printf 'Still billing:\n%s\n' "$run"
   else
     echo "advance: there is no standing order."
   fi
@@ -107,8 +112,18 @@ if [ -n "$until" ]; then
     || { printf 'advance: %s is not a gate in docs/roadmap.md, written out or as a Later line; name the gate to build until.\n' "$until" >&2; exit 1; }
   [ -n "$budget" ] || { printf 'advance: a standing order needs a budget: pass --budget <dollars>, or set "standing.spend_usd" in .claude/serial-build.json.\n' >&2; exit 1; }
   # Giving the same order again (to raise its budget, say) keeps what it has spent.
-  prev=0
-  sb_order_live && [ "$SB_ORDER_GATE" = "$until" ] && prev=$(sed -n 's/^spent=//p' "$order")
+  # The gates the confirmed brief leaves to an agent's demo: "Demo by: agent" under its "## <gate>".
+  demos=
+  if [ -n "$brief" ]; then
+    [ -f "$brief" ] || { printf 'advance: no order brief at %s.\n' "$brief" >&2; exit 1; }
+    demos=$(awk '/^## / { g = substr($0, 4); sub(/[ \t].*/, "", g); next }
+      { t = tolower($0); gsub(/^[ \t*]+/, "", t) }
+      g != "" && t ~ /^demo by[*]*:[* \t]*agent/ { printf "%s ", g; g = "" }' "$brief" | sed 's/ $//')
+  fi
+  prev=0 since=$(date +%s)
+  if sb_order_live && [ "$SB_ORDER_GATE" = "$until" ]; then
+    prev=$(sed -n 's/^spent=//p' "$order"); since=$(sed -n 's/^since=//p' "$order"); since=${since:-0}
+  fi
   if [ -n "$dry" ] && [ ! -f "$order" ]; then
     # A dry run shows what the order would do, then leaves no order behind.
     trap 'rm -f "$order"' EXIT
@@ -116,8 +131,8 @@ if [ -n "$until" ]; then
     cp "$order" "$order.dry" && trap 'mv "$order.dry" "$order"' EXIT
   fi
   mkdir -p "${order%/*}" 2>/dev/null
-  printf 'gate=%s\ndate=%s\nwords=%s\nbudget=%s\nspent=%s\n' "$until" "$(date +%Y-%m-%d)" "$(printf '%s' "${said:-build until $until}" | tr '\n' ' ')" "$budget" "${prev:-0}" > "$order"
-  [ -n "$dry" ] || printf 'advance: standing order recorded: build until %s has shipped, within $%s ($%s already spent under it).\n' "$until" "$budget" "${prev:-0}"
+  printf 'gate=%s\ndate=%s\nwords=%s\nbudget=%s\nsince=%s\nspent=%s\nbrief=%s\nagent_demos=%s\n' "$until" "$(date +%Y-%m-%d)" "$(printf '%s' "${said:-build until $until}" | tr '\n' ' ')" "$budget" "$since" "${prev:-0}" "$brief" "$demos" > "$order"
+  [ -n "$dry" ] || printf 'advance: standing order recorded: build until %s has shipped, within $%s ($%s already spent under it); gates accepted on an agent'"'"'s demo: %s.\n' "$until" "$budget" "${prev:-0}" "${demos:-none (no confirmed brief lists one)}"
 fi
 # Under a standing order its budget and spend count; otherwise this run's.
 spent=0
@@ -125,6 +140,12 @@ if sb_order_live; then
   budget=$(sed -n 's/^budget=//p' "$order"); spent=$(sed -n 's/^spent=//p' "$order")
 fi
 spent=${spent:-0}
+# What sessions recorded spending beyond their own model calls, since the order began (or this run).
+since=$(date +%s)
+[ -f "$order" ] && since=$(sed -n 's/^since=//p' "$order") && since=${since:-0}
+total() { awk -v a="$spent" -v b="$(sb_spend_total "$since")" 'BEGIN { printf "%.2f", a + b }' | sed 's/0*$//; s/\.$//'; }
+# billing: the end-of-run line naming what still bills, so the owner hears of it afterwards.
+billing() { _b=$(sb_spend_running | tr '\n' ';' | sed 's/;$//; s/;/; /g'); [ -z "$_b" ] || printf ' Still billing: %s.' "$_b"; }
 standing=$(sb_standing 2>/dev/null)
 claude=${SB_CLAUDE:-claude}
 statedir=$(sb_state_dir)
@@ -216,8 +237,8 @@ while :; do
     fi
     rm -f "$order"
     if [ -f docs/done.md ] && grep -qx "## $SB_ORDER_GATE" docs/done.md; then
-      printf 'advance: the standing order is done: %s has shipped. Spent under it: $%s.\n' "$SB_ORDER_GATE" "$spent"
-      notify "The standing order is done: $SB_ORDER_GATE has shipped, for \$$spent."; exit 0
+      printf 'advance: the standing order is done: %s has shipped. Spent under it: $%s.%s\n' "$SB_ORDER_GATE" "$(total)" "$(billing)"
+      notify "The standing order is done: $SB_ORDER_GATE has shipped, for \$$(total).$(billing)"; exit 0
     fi
     printf 'advance: stopped for the owner: %s left the roadmap without shipping, so the standing order to build until it is over. Spent under it: $%s. Give a new order naming a gate that is in the roadmap.\n' "$SB_ORDER_GATE" "$spent"
     notify "$SB_ORDER_GATE left the roadmap without shipping, so the standing order is over; name the gate to build until now."; exit 2
@@ -240,16 +261,16 @@ while :; do
     printf 'advance: stopped: %s already ran for %s in this run, and the ledger calls for it again (%s). No step is paid for twice in one run; read the logs in %s\n' "$step" "$gate" "$why" "$logs"
     notify "The $step step for $gate ran and the ledger calls for it again: $why"; exit 1 ;;
   esac
-  if [ -n "$budget" ] && [ -z "$dry" ] && awk -v s="$spent" -v b="$budget" 'BEGIN { exit !(s + 0 >= b + 0) }'; then
-    printf 'advance: stopped at the budget: $%s spent of $%s; the next would be %s for %s.\n' "$spent" "$budget" "$step" "$gate"
-    notify "The driver reached its budget (\$$spent of \$$budget) before $step for $gate."; exit 1
+  if [ -n "$budget" ] && [ -z "$dry" ] && awk -v s="$(total)" -v b="$budget" 'BEGIN { exit !(s + 0 >= b + 0) }'; then
+    printf 'advance: stopped at the budget: $%s spent of $%s; the next would be %s for %s.%s\n' "$(total)" "$budget" "$step" "$gate" "$(billing)"
+    notify "The driver reached its budget (\$$(total) of \$$budget) before $step for $gate.$(billing)"; exit 1
   fi
   if [ "$n" -ge "$max" ]; then
     printf 'advance: stopped at the limit of %s steps; the next would be %s for %s.\n' "$max" "$step" "$gate"; exit 1
   fi
   dir=$SB_ROOT
   case "$step" in
-    build) prompt="Continue the active gate in docs/plan.md: work through its unticked tasks in order, tick each one when it is done, and commit per the project's commit policy. Do not run /serial-build:red or /serial-build:handoff in this session; a separate session attacks the gate, and only the owner's acceptance ships it. If a task needs a decision only the product owner can make, do not guess: run sh \"$SB_PLUGIN/scripts/next-step.sh\" park \"<the question, its options, and what happens on each>\" and stop." ;;
+    build) prompt="Continue the active gate in docs/plan.md: work through its unticked tasks in order, tick each one when it is done, and commit per the project's commit policy. Do not run /serial-build:red or /serial-build:handoff in this session; a separate session attacks the gate, and only the owner's acceptance ships it. Where it helps you get the work right, run a research agent, the adversarial-reviewer agent on your own approach, or a recursive scoping pass on a task that turns out bigger than it looked. If a task needs a decision only the product owner can make, or meets a fork the plan did not foresee, do not guess: run sh \"$SB_PLUGIN/scripts/next-step.sh\" park \"<the question, its options, and what happens on each>\" and stop." ;;
     commit) prompt="Every task of the active gate in docs/plan.md is ticked, but files are not committed, and the red lane attacks only committed work. Commit the gate's work per the project's commit policy. Change nothing else, and do not run /serial-build:red or /serial-build:handoff in this session." ;;
     draft)
       if [ -z "$dry" ]; then
@@ -276,11 +297,18 @@ while :; do
   esac
   # No session changes the standing order: only the owner gives, raises or withdraws it.
   [ -f "$order" ] && order_before=$(grep -v '^spent=' "$order" | sb_hash)
+  spend_lines=$(wc -l < "$(sb_spend_file)" 2>/dev/null || echo 0)
   run_step "$dir" "$prompt"; rc=$?
+  # Anything the session started that keeps billing more than a dollar a day: the owner hears now.
+  over=$(tail -n "+$((spend_lines + 1))" "$(sb_spend_file)" 2>/dev/null | awk -F '\t' '$4 == "per-day" && $3 + 0 > 1 { printf "%s%s ($%s/day)", (n++ ? "; " : ""), $5, $3 }')
+  if [ -n "$over" ]; then
+    printf 'advance: the %s session started something that bills every day: %s.\n' "$step" "$over"
+    notify "The $step session for $gate started something that bills every day: $over. It counts against the budget until torn down."
+  fi
   cost=$(cost_of "$log")
   if [ -n "$cost" ]; then
     spent=$(awk -v s="$spent" -v c="$cost" 'BEGIN { printf "%.4f", s + c }' | sed 's/0*$//; s/\.$//')
-    printf 'advance: that session cost $%s; $%s so far%s.\n' "$cost" "$spent" "${budget:+ of \$$budget}"
+    printf 'advance: that session cost $%s; $%s so far, services and infrastructure included%s.\n' "$cost" "$(total)" "${budget:+, of \$$budget}"
     if [ -f "$order" ]; then
       sed "s/^spent=.*/spent=$spent/" "$order" > "$order.tmp" && mv "$order.tmp" "$order"
     fi

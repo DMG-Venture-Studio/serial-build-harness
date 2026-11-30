@@ -1,26 +1,53 @@
 ---
 name: advance
 description: Start the driver, which runs every step of the gate loop that needs no product owner (writing out the next gate, drafting its plan, building, the red lane, the demo brief's refresh, the agent's run of the demo), each in a fresh headless session, and stops when the owner is needed. Use when the owner asks to advance the work, run the loop, or build unattended.
-argument-hint: Optional "until <gate>" to build until that gate has shipped, --budget USD, --max-steps N, --dry-run to see the first step only, or --reviewed once the owner has read a change the driver stopped on
+argument-hint: Optional "until <gate>" to build until that gate has shipped (after a brief the owner confirms), "advise" for a recommendation of what to run autonomously, --budget USD, --max-steps N, --dry-run to see the first step only, or --reviewed once the owner has read a change the driver stopped on
 disable-model-invocation: true
 ---
 
 Arguments: "$ARGUMENTS" (empty means run until the owner is needed).
 
-**Build until a gate.** When the owner says "until <gate>" or "build until <gate>", pass
-`--until <gate> --said "<their words, verbatim>"`. That records their standing order: the driver
-then takes the sticks until that gate has shipped. On the way it approves plan drafts that raise
-no question for them, and accepts gates whose approved plan says `Demo by: agent` once the
-agent's run of the whole demo passed. It still stops for every question only they can answer,
-every red-lane choice (a technical fork), a failed agent demo, and every demo that needs their
-judgement. It needs a budget: `--budget <dollars>`, or `standing.spend_usd` in the config; it
-stops before a step once the order's measured spend reaches it. `--order` shows the order and its
-spend; `--stop-order` withdraws it, which also happens by itself once the gate ships.
+**Build until a gate.** When the owner says "until <gate>" or "build until <gate>", first write
+the order brief (below) for every gate from the next one to that gate, put each decision fork it
+finds to the owner now with AskUserQuestion (front-loading what would otherwise stop the run), and
+show them the brief. Only when they confirm it, commit it and run the driver with
+`--until <gate> --said "<their words, verbatim>" --brief <the brief's path>`. That records their
+standing order: the driver then takes the sticks until that gate has shipped. On the way it
+approves plan drafts that raise no question for them, and accepts a gate whose plan says
+`Demo by: agent` only when the brief they confirmed says so for that gate (that confirmation is
+their per-gate yes; a draft proposing an agent's demo the brief did not list stops for them). It
+still stops for every question only they can answer, including a fork that turns up mid-run and
+was not in the brief, every red-lane choice (a technical fork), a failed agent demo, and every
+demo that needs their judgement. It needs a budget: `--budget <dollars>`, or `standing.spend_usd`
+in the config, which covers everything billed (see next-step.sh spend); it stops before a step
+once the order's spend reaches it. `--order` shows the order and its spend; `--stop-order`
+withdraws it, which also happens by itself once the gate ships.
 
-The owner starts the driver; a session never starts it on its own judgement. It exists because
-most of the waiting in the loop was the owner typing `/clear` and the next command, not deciding
-anything. Each step it runs is its own headless Claude Code process, so each starts with a fresh
-context and reads where the work stands from the ledger.
+**Advise.** When the owner asks what makes sense to drive forward autonomously ("advise", "what
+should I let you run"), write the same brief across the roadmap, end it with your recommendation
+of the gate to build until and why, and stop: no order is given until they say so.
+
+**The order brief.** Write it to `docs/decisions/sources/order-<gate>-<YYYY-MM-DD>.md`, from the
+roadmap, the design and architecture docs, the decision records and the open questions; not from
+memory. To make it right you may run a research agent on what the gates need, the
+adversarial-reviewer on the brief itself, or a recursive scoping pass on a gate that is still one
+line. Its shape:
+
+```
+# Order brief: build until <gate>
+
+Date: <YYYY-MM-DD>. Confirmed by <owner>: "<their words, filled in once they confirm>"
+
+Recommendation: <how far to drive autonomously, and why; for advise, the gate to build until>
+
+## <gate-slug>
+
+Finished output. Product: <what the owner can do when it ships>. Technical: <what is built and
+how it is proven>. Architecture: <what it adds or changes in the system's shape>.
+Demo by: <agent | owner> (<why: an agent only when nothing needs a person's judgement>)
+Forks: <each decision it will meet, its options and your recommendation> | none
+Cost: <anything billed beyond Claude sessions, estimated, per day if recurring> | none
+```
 
 ## 1. Say what will run
 

@@ -14,8 +14,13 @@
 # Contract version 1. Every line is one object, keys always in this order:
 #   v            1
 #   key          "stage:<slug>" or "gate:<slug>"; stable for the life of the item
-#   kind         "stage" (the parent of its gates) or "gate"
-#   title        the stage's name or the gate's slug
+#   kind         "stage" (the parent of its gates), "gate", or "question" (an entry of
+#                docs/open.md: key "question:<slug>", state "open", parent null, the
+#                slug and its first sentence as the title; when it is decided its entry is
+#                deleted, so its item disappears, which a projector reads as resolved)
+#   title        the stage's name; for a gate "<slug>: <summary>", the summary being the first
+#                sentence of its Builds, its Later line's text, or its done entry's Summary
+#                line (the bare slug when it has none); for a question, its first sentence
 #   state        "planned" (a one-line gate under Later), "ready" (written out),
 #                "active" (the gate docs/plan.md is for), "shipped" (in docs/done.md and not back
 #                in the roadmap); a stage takes the most advanced state among its open gates, or
@@ -23,10 +28,14 @@
 #   parent       a stage key, or null: no stage, or a gate shipped before done entries named one
 #                (null on a shipped gate means unknown, not "remove the parent")
 #   depends_on   gate keys named on the gate's "Depends on:" lines that are gates of this project
-#   fields       {"acceptance": the Acceptance paragraph or null, "stage": the stage slug or null}
+#   fields       {"acceptance": the Acceptance paragraph (for a shipped gate, the owner's words)
+#                or null, "stage": the stage slug or null, "accepted_by": who accepted a shipped
+#                gate (its done entry's "Accepted by" line) or null, "accepted_on": its done
+#                entry's Date or null}
 #   links        [{"label", "path"}], paths relative to the project root: the plan while active,
 #                the plan as shipped, and for a stage the design and architecture docs
-#   body         markdown: the gate's roadmap section, its Later line, or its done entry
+#   body         markdown: the gate's roadmap section, its Later line, its done entry, or
+#                the question's entry
 # Output order is stable (roadmap order, then gates found only in docs/done.md), so a projector
 # that compares before writing makes no writes on a second run over an unchanged ledger.
 # No docs/roadmap.md and no docs/done.md: prints nothing and exits 0. A ledger file that exists
@@ -53,20 +62,21 @@ else
 fi
 export LC_ALL=C
 
-roadmap=docs/roadmap.md done=docs/done.md plan=docs/plan.md
-for f in "$roadmap" "$done" "$plan"; do
+roadmap=docs/roadmap.md done=docs/done.md plan=docs/plan.md open=docs/open.md
+for f in "$roadmap" "$done" "$plan" "$open"; do
   if [ -e "$f" ] && ! [ -r "$f" ]; then echo "gate-items: $f exists but cannot be read" >&2; exit 1; fi
 done
 [ -f "$roadmap" ] || [ -f "$done" ] || exit 0
 [ -f "$roadmap" ] || roadmap=/dev/null
 [ -f "$done" ] || done=/dev/null
+[ -f "$open" ] || open=/dev/null
 active=
 [ -f "$plan" ] && active=$(awk '/^# / { print substr($0, 3); exit }' "$plan")
 design= arch=
 [ -f docs/design.md ] && design=docs/design.md
 [ -f docs/tech/architecture.md ] && arch=docs/tech/architecture.md
 
-awk -v active="$active" -v design="$design" -v arch="$arch" -v donef="$done" '
+awk -v active="$active" -v design="$design" -v arch="$arch" -v donef="$done" -v openf="$open" '
 function esc(s,   out) {
   gsub(/\\/, "\\\\", s); gsub(/"/, "\\\"", s)
   gsub(/\n/, "\\n", s); gsub(/\t/, "\\t", s); gsub(/\r/, "\\r", s)
@@ -96,7 +106,7 @@ function addstage(name,   s) {
 }
 function newgate(slug, stage, state) {
   if (!(slug in gstate)) gorder[++ng] = slug
-  gstate[slug] = state; gstage[slug] = stage; gbody[slug] = ""; gdep[slug] = ""; gacc[slug] = ""
+  gstate[slug] = state; gstage[slug] = stage; gbody[slug] = ""; gdep[slug] = ""; gacc[slug] = ""; gsum[slug] = ""
   known[slug] = 1
 }
 function exists(f,   l, r) { r = (getline l < f); close(f); return r >= 0 }
@@ -105,17 +115,28 @@ BEGIN { for (i = 1; i < 32; i++) ord[sprintf("%c", i)] = i }
 # A file saved with Windows line endings reads the same as one without.
 { sub(/\r$/, "") }
 
+# docs/open.md: one question per "## <slug>" heading, read after the roadmap.
+FILENAME == openf {
+  if ($0 ~ /^(```|~~~)/) ofence = !ofence
+  if (!ofence && $0 ~ /^## [^ ]/) { o = substr($0, 4); if (!(o in obody)) oorder[++no] = o; obody[o] = ""; next }
+  if (o != "") obody[o] = add(obody[o], $0)
+  next
+}
+
 # docs/done.md: one entry per "## <slug>" heading; a later entry for the same slug wins.
 FILENAME == donef {
   if ($0 ~ /^## [^ ]/) {
     d = substr($0, 4); if (!(d in dbody)) dorder[++nd] = d
-    dbody[d] = ""; dacc[d] = ""; dplan[d] = ""; dstage[d] = ""; known[d] = 1; cur = d; next
+    dbody[d] = ""; dacc[d] = ""; dplan[d] = ""; dstage[d] = ""; dsum[d] = ""; dby[d] = ""; ddate[d] = ""; known[d] = 1; cur = d; next
   }
   if (cur == "") next
   if ($0 ~ /^<!-- ship-gate [^ ]+ -->$/) next
   dbody[cur] = add(dbody[cur], $0)
   if ($0 ~ /^Accepted: /) { a = substr($0, 11); gsub(/^"|"$/, "", a); dacc[cur] = a }
   if ($0 ~ /^Stage: /) dstage[cur] = substr($0, 8)
+  if ($0 ~ /^Summary: /) dsum[cur] = substr($0, 10)
+  if ($0 ~ /^Accepted by: /) dby[cur] = substr($0, 14)
+  if ($0 ~ /^Date: / && ddate[cur] == "") ddate[cur] = substr($0, 7)
   if ($0 ~ /^Plan: / && match($0, /`plan-[^`]+`/)) dplan[cur] = substr($0, RSTART + 1, RLENGTH - 2)
   next
 }
@@ -141,7 +162,7 @@ later {
   if ($0 ~ /^- [a-z0-9][a-z0-9-]*: /) {
     s = substr($0, 3); sub(/:.*/, "", s)
     newgate(s, st, s == active ? "active" : "planned")
-    b = substr($0, 3); sub(/^[^:]*: /, "", b); gbody[s] = b
+    b = substr($0, 3); sub(/^[^:]*: /, "", b); gbody[s] = b; gsum[s] = b
   }
   next
 }
@@ -150,13 +171,15 @@ g != "" {
   gbody[g] = add(gbody[g], $0)
   # A blank line ends the Acceptance paragraph once it has text; Depends on may be a list
   # under a blank line, so only the next section ends it.
-  if ($0 ~ /^[ \t]*$/) { if (cap == "acc" && gacc[g] != "") cap = ""; next }
+  if ($0 ~ /^[ \t]*$/) { if ((cap == "acc" && gacc[g] != "") || cap == "bld") cap = ""; next }
   if ((l = label($0)) != "") {
-    cap = l == "depends on" ? "dep" : l == "acceptance" ? "acc" : ""
+    cap = l == "depends on" ? "dep" : l == "acceptance" ? "acc" : l == "builds" ? "bld" : ""
     if (cap == "dep") gdep[g] = rest
     if (cap == "acc") gacc[g] = rest
+    if (cap == "bld") gsum[g] = rest
     next
   }
+  if (cap == "bld") gsum[g] = trim(gsum[g] " " trim($0))
   if (cap == "dep") gdep[g] = gdep[g] " " $0
   if (cap == "acc") gacc[g] = trim(gacc[g] " " trim($0))
   next
@@ -172,11 +195,19 @@ function deps(slug,   d, n, t, i, out, seen) {
     }
   return "[" out "]"
 }
-function emit(key, kind, title, state, parent, dep, acc, stage, links, body,   pq) {
+function emit(key, kind, title, state, parent, dep, acc, stage, links, body, by, on,   pq) {
   pq = (parent == "") ? "null" : q("stage:" parent)
-  printf("{\"v\":1,\"key\":%s,\"kind\":%s,\"title\":%s,\"state\":%s,\"parent\":%s,\"depends_on\":%s,\"fields\":{\"acceptance\":%s,\"stage\":%s},\"links\":[%s],\"body\":%s}\n", \
-    q(key), q(kind), q(title), q(state), pq, dep, qn(acc), qn(stage), links, q(trim(body)))
+  printf("{\"v\":1,\"key\":%s,\"kind\":%s,\"title\":%s,\"state\":%s,\"parent\":%s,\"depends_on\":%s,\"fields\":{\"acceptance\":%s,\"stage\":%s,\"accepted_by\":%s,\"accepted_on\":%s},\"links\":[%s],\"body\":%s}\n", \
+    q(key), q(kind), q(title), q(state), pq, dep, qn(acc), qn(stage), qn(by), qn(on), links, q(trim(body)))
 }
+# headline(TEXT): its first sentence, on one line, cut at a word near 100 characters.
+function headline(t) {
+  t = trim(t); gsub(/[ \t\n]+/, " ", t)
+  if (match(t, /[.?!]( |$)/)) t = substr(t, 1, RSTART)
+  if (length(t) > 100) { t = substr(t, 1, 100); sub(/ [^ ]*$/, "", t); t = t "..." }
+  return t
+}
+function titled(slug, text,   h) { h = headline(text); return h == "" ? slug : slug ": " h }
 function link(lbl, path) { return "{\"label\":" q(lbl) ",\"path\":" q(path) "}" }
 function rank(s) { return s == "active" ? 3 : s == "ready" ? 2 : s == "planned" ? 1 : 0 }
 END {
@@ -203,10 +234,16 @@ END {
     if (state == "shipped") {
       p = "docs/decisions/sources/" dplan[s] ".md"
       if (dplan[s] != "" && exists(p)) links = link("Plan as shipped", p)
-      emit("gate:" s, "gate", s, state, gstage[s], "[]", dacc[s], gstage[s], links, dbody[s])
+      emit("gate:" s, "gate", titled(s, dsum[s]), state, gstage[s], "[]", dacc[s], gstage[s], links, dbody[s], dby[s], ddate[s])
     } else {
-      emit("gate:" s, "gate", s, state, gstage[s], deps(s), gacc[s], gstage[s], links, gbody[s])
+      emit("gate:" s, "gate", titled(s, gsum[s]), state, gstage[s], deps(s), gacc[s], gstage[s], links, gbody[s])
     }
   }
+  # Open questions last, in file order. The title is the slug and the first sentence, cut at a
+  # word near 100 characters, so a reader of the issue list sees what is undecided.
+  for (i = 1; i <= no; i++) {
+    o = oorder[i]; b = trim(obody[o])
+    emit("question:" o, "question", titled(o, b), "open", "", "[]", "", "", link("Open questions", "docs/open.md"), b)
+  }
 }
-' "$done" "$roadmap"
+' "$done" "$roadmap" "$open"
