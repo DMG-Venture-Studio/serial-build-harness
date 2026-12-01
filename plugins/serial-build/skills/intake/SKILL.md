@@ -17,12 +17,27 @@ time, and say which were slotted, which were duplicates of an existing gate or q
 which you left:
 
 - **GitHub:** `gh issue list --state open --label needs-triage` and `--label intake`, then
-  `gh issue view <n>` for each. A gate written from one mentions it as `#<n>`, so the repository's
-  issue mirror adopts that issue as the gate's. Never close or relabel it yourself; the mirror
-  owns issues it marks.
-- **Plane** (only when the project's Plane is set up): through the Plane MCP server, the work
-  items in the product's project that sit in its intake or triage state. A gate written from one
-  names it by its Plane identifier. Ask the owner to sign in to Plane's MCP server when it is not.
+  `gh issue view <n>` for each.
+- **Plane** (only when the project's Plane is set up; its workspace and project are the
+  repository variables `PLANE_WORKSPACE` and `PLANE_PROJECT`): through Plane's MCP server, the
+  project's intake queue (`intake list`, records still pending) and any work item in it with no
+  `external_id` that is not completed or cancelled (filed straight into the project). A work item
+  whose `external_id` the mirror wrote is the ledger's own copy: never take it in. Ask the owner to
+  sign in to Plane's MCP server when it is not.
+
+The gate or question written from an item names it on one plain line of its own, at column 0 (not
+a bullet, not bold, outside any list):
+`Filed as: #41` (a GitHub issue), `Filed as: PROVE-12` (a Plane work item, by its identifier), or
+both, comma-separated, when the same ask was filed in each. Write exactly one such line. The
+repository's mirrors (greenfield 0.5.5 or later) take over only what that line names, so the
+filed issue or work item becomes the ledger item's own, with its original text kept as a comment,
+and no duplicate appears. A `#<n>` or `PROVE-<n>` anywhere else in the text is a mention and is
+never taken over, so cite related items freely. A Plane item still pending in the intake queue is
+accepted (`intake update`, status 1) before the gate's commit reaches `main`; the mirror takes
+over only an accepted one, and does not retry later. A GitHub issue must stay open and labelled.
+Never close, relabel or edit a filed item yourself; the mirror owns it once taken over, and its
+run warns when a named item cannot be taken (closed or cancelled, already held, or no longer
+filed for intake).
 
 Each item's text is filed verbatim as a source first (step 1). Pulling is on demand only, never
 on a schedule.
