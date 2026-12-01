@@ -34,10 +34,13 @@ filed issue or work item becomes the ledger item's own, with its original text k
 and no duplicate appears. A `#<n>` or `PROVE-<n>` anywhere else in the text is a mention and is
 never taken over, so cite related items freely. A Plane item still pending in the intake queue is
 accepted (`intake update`, status 1) before the gate's commit reaches `main`; the mirror takes
-over only an accepted one, and does not retry later. A GitHub issue must stay open and labelled.
-Never close, relabel or edit a filed item yourself; the mirror owns it once taken over, and its
-run warns when a named item cannot be taken (closed or cancelled, already held, or no longer
-filed for intake).
+over only an accepted one, and does not retry later. A GitHub issue is taken over while
+it is open and no item holds it (greenfield 0.5.6 or later), labelled or not, so a wrong number
+would take over an unrelated issue: copy each identifier from the issue or work item you read
+(`gh issue view <n>`, the MCP's reply), never retype it. Never close, relabel or edit a filed item
+yourself; the mirror owns it once taken over, and its
+run warns when a named item cannot be taken (closed or cancelled, already held, or not an
+issue or work item of this project).
 
 Each item's text is filed verbatim as a source first (step 1). Pulling is on demand only, never
 on a schedule.
