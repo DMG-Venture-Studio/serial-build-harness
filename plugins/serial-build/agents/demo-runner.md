@@ -1,6 +1,6 @@
 ---
 name: demo-runner
-description: Use this agent only from the /serial-build:demo-brief skill, to run the mechanical steps of a gate's demo brief the way a newcomer would, from nothing but the brief. It never built the gate, never reads the source, never edits a file, and never judges whether the gate is good; it reports, step by step, what the brief said to expect and what it saw. See "When to invoke" in the agent body.
+description: Run a gate's demo brief the way a newcomer would, from nothing but the brief, and report each step; never judges the gate. Use only from /serial-build:demo-brief.
 model: inherit
 color: cyan
 tools: ["Read", "Grep", "Glob", "Bash"]

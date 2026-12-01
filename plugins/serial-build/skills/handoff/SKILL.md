@@ -1,6 +1,6 @@
 ---
 name: handoff
-description: Close a session so a fresh agent picks up the work at once. Re-runs every proof in docs/done.md, refuses to move a gate while a red finding still reproduces, moves an accepted gate to done, and records state in the gate ledger. Use when the product owner has said a gate's acceptance sentence, or when they ask to close the session. Never start it from a session nobody is watching, such as an unattended build.
+description: Ship a gate the owner has just accepted, re-run every proof, and close the session for a fresh agent. Use when the owner says a gate's acceptance sentence or asks to close the session; never unattended.
 argument-hint: What the next session will be used for
 ---
 

@@ -1455,6 +1455,19 @@ unset SB_NOTIFY
 check "it ran the red lane and the brief in order, each as its own headless session with the owner's arguments" '[ "$(grep -c . "$FAKE_LOG")" -eq 2 ] && sed -n 1p "$FAKE_LOG" | grep -q -- "^--permission-mode acceptEdits --output-format json --max-budget-usd [0-9.]* -p /serial-build:red$" && sed -n 2p "$FAKE_LOG" | grep -q -- "-p /serial-build:demo-brief$"' "$(cat "$FAKE_LOG")"
 check "the builder is told to park owner questions, never to guess, and to run neither the red lane nor the handoff" 'grep -q "next-step.sh" "$WORK/build.args" && grep -q " park " "$WORK/build.args" && grep -q "Do not run /serial-build:red or /serial-build:handoff" "$WORK/build.args" && grep -q "^--permission-mode acceptEdits --output-format json --max-budget-usd [0-9.]* -p Continue the active gate" "$WORK/build.args"' "$(cat "$WORK/build.args")"
 check "the owner is told through SB_NOTIFY, with the gate, the step and the question" 'grep -q "^first-gate|demo|Run the steps left for you" "$NOTE"' "$(cat "$NOTE" 2>/dev/null)"
+mkdir -p "$WORK/fakebin"
+cat > "$WORK/fakebin/gh" <<'GH'
+#!/bin/sh
+case "$1 $2" in
+  "issue list") echo 7 ;;
+  "issue comment") printf '%s\n' "$*" > "$WORK/gh.args"; cat > "$WORK/gh.body" ;;
+esac
+GH
+chmod +x "$WORK/fakebin/gh"
+export SB_NOTIFY=github
+_path=$PATH; PATH="$WORK/fakebin:$PATH"; export WORK; adv; PATH=$_path; expect "(SB_NOTIFY=github: the driver stops as before)" 2 "told the owner on issue #7"
+check "SB_NOTIFY=github comments the question on the gate's open issue" 'grep -q "^issue comment 7 --body-file -" "$WORK/gh.args" && grep -q "stopped for you at \*\*demo\*\* on .first-gate." "$WORK/gh.body"' "$(cat "$WORK/gh.args" "$WORK/gh.body" 2>/dev/null)"
+unset SB_NOTIFY
 : > "$FAKE_LOG"
 dv3="$WORK/dv3"
 ns_project "$dv3"; ns_plan > "$dv3/docs/plan.md"; commit "$dv3" "Plan: first-gate"

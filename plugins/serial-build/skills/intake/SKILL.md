@@ -1,6 +1,6 @@
 ---
 name: intake
-description: Slot a new finding, idea, bug, requirement, or pasted brief into a serial-build project's docs without editing the plan or the standing docs ad hoc. Use whenever something new turns up mid-work - a bug, an idea, a review's findings, a handoff from another session.
+description: File a new finding, idea, bug, brief, packet or the GitHub/Plane queue into a serial-build project's ledger as exactly one gate, question, decision or regression. Use whenever something new turns up.
 argument-hint: The finding in a sentence or two, a pasted brief, a packet folder, or "the queue" to pull from GitHub and Plane
 ---
 

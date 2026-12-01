@@ -1,6 +1,6 @@
 ---
 name: scope
-description: Interview the product owner and scaffold a project for the serial-build loop - vision, first demo, floors, stack, where things live, the docs ledger, rules, and the hook config. Use on a new or unscaffolded repository when the user asks to scope, set up, or start a project with serial-build.
+description: Interview the owner and scaffold a project for the serial-build loop: vision, first demo, floors, stack, the docs ledger and hooks. Use on a new or unscaffolded repository the owner wants to set up.
 argument-hint: Optional one-line pitch of what is being built
 disable-model-invocation: true
 ---

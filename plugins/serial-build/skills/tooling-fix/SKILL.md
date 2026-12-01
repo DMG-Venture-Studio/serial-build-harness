@@ -1,6 +1,6 @@
 ---
 name: tooling-fix
-description: Fix the project's check-tooling repairs that intake queued under "## Tooling fixes" in docs/roadmap.md, in one pass of their own, from a worktree, outside any product gate. Use when intake queued tooling fixes, or the owner asks to fix the check-tooling backlog.
+description: Fix the check-tooling repairs queued under "## Tooling fixes" in the roadmap, in one pass outside any product gate. Use when intake queued tooling fixes or the owner asks for them.
 argument-hint: Optional slugs of the items to fix, default every item in the section
 ---
 

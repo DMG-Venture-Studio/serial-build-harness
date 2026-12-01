@@ -1,6 +1,6 @@
 ---
 name: demo-brief
-description: Write a gate's demo brief, with every fact computed from the project rather than remembered, then have a newcomer agent (demo-runner) run its mechanical steps, and the whole demo when the plan says "Demo by: agent", so the owner runs only what needs their judgement. Use when a gate is built and red-checked and the owner is about to accept it.
+description: Write a built, red-checked gate's demo brief from the project's own facts and have a newcomer agent run it. Use when a gate is about to go to the owner for acceptance.
 argument-hint: Optional gate slug, default the gate in docs/plan.md
 ---
 

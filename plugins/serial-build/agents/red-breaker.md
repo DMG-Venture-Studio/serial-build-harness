@@ -1,6 +1,6 @@
 ---
 name: red-breaker
-description: Use this agent only from the /serial-build:red skill, to make one gate fail. It did not build the gate, trusts no claim that it works, writes only test files, and returns either reproduced failures as failing tests or "nothing found" with every attempt listed. Typical triggers include the red skill's run before a gate hands off and a re-run after the builder fixes earlier findings. See "When to invoke" in the agent body.
+description: Make one gate fail: it did not build it, writes only tests, and returns failing tests or "nothing found" with every attempt. Use only from /serial-build:red.
 model: inherit
 color: red
 tools: ["Read", "Grep", "Glob", "Bash", "Write", "Edit"]

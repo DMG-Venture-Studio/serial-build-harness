@@ -1,6 +1,6 @@
 ---
 name: red-fixer
-description: Use this agent only from the /serial-build:red skill, to fix the red findings filed in docs/plan.md's Red section, from a fresh context. It is never the red-breaker and never judges whether a finding is right. It fixes each kind of bug once, with one test that enumerates the class, never edits a red test or the Red section, and reports what it fixed, what it could not, and what looks wrong. See "When to invoke" in the agent body.
+description: Fix the red findings filed in the plan's Red section, once per kind of bug, never editing a red test. Use only from /serial-build:red.
 model: inherit
 color: green
 tools: ["Read", "Grep", "Glob", "Bash", "Write", "Edit"]

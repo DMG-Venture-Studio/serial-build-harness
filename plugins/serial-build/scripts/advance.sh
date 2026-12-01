@@ -58,7 +58,8 @@
 #                   headless run cannot answer a permission prompt, so say here how
 #                   they are settled, for example:
 #                     --permission-mode acceptEdits --permission-prompts none
-#   SB_NOTIFY       a command run with sh when the driver stops for the owner,
+#   SB_NOTIFY       "github" to comment the question on the gate's open GitHub issue, or
+#                   a command run with sh when the driver stops for the owner,
 #                   with SB_GATE, SB_STEP, and SB_ASK in its environment (for
 #                   example, one that posts SB_ASK where the owner will see it).
 #                   Unset: the stop is only printed.
@@ -170,7 +171,18 @@ field() { printf '%s\n' "$state" | sed -n "s/^$1: //p" | head -n 1; }
 # notify: tells the owner, where SB_NOTIFY says how; a failure there never stops the driver.
 notify() {
   [ -n "${SB_NOTIFY:-}" ] && [ -z "$dry" ] || return 0
+  if [ "$SB_NOTIFY" = github ]; then notify_github "$1"; return 0; fi
   SB_GATE=$gate SB_STEP=$step SB_ASK=$1 sh -c "$SB_NOTIFY" >/dev/null 2>&1 || echo "advance: the SB_NOTIFY command failed; the owner was not told by it."
+}
+# SB_NOTIFY=github: a comment on the gate's open issue (the one the issue mirror titles
+# "<gate>: ..."), so GitHub tells the owner wherever they read it. No issue, no comment.
+notify_github() {
+  _num=$(gh issue list --state open --search "\"$gate:\" in:title" --json number,title \
+    -q ".[] | select(.title | startswith(\"$gate:\")) | .number" 2>/dev/null | head -n 1)
+  if [ -z "$_num" ]; then echo "advance: no open GitHub issue titled \"$gate: ...\" to tell the owner on; the stop is only printed."; return 0; fi
+  if printf 'The serial-build driver stopped for you at **%s** on `%s`.\n\n%s\n' "$step" "$gate" "$1" | gh issue comment "$_num" --body-file - >/dev/null 2>&1; then
+    echo "advance: told the owner on issue #$_num."
+  else echo "advance: the comment on issue #$_num failed; the owner was not told by it."; fi
 }
 # plan_scope: the part of a plan (on stdin) only the owner changes: its top block.
 # Ticks (nested ones too), trailing spaces, and parked questions are not changes;
@@ -325,7 +337,7 @@ while :; do
   esac
   # No session changes the standing order: only the owner gives, raises or withdraws it.
   [ -f "$order" ] && order_before=$(grep -v '^spent=' "$order" | sb_hash)
-  spend_lines=$(wc -l < "$(sb_spend_file)" 2>/dev/null || echo 0)
+  spend_lines=$({ wc -l < "$(sb_spend_file)"; } 2>/dev/null || echo 0)
   progress_before=$(progress)
   run_step "$dir" "$prompt"; rc=$?
   # Anything the session started that keeps billing more than a dollar a day: the owner hears now.

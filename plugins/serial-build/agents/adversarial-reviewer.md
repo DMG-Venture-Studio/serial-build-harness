@@ -1,6 +1,6 @@
 ---
 name: adversarial-reviewer
-description: Use this agent to attack a draft before the product owner approves it - a gate plan inside /serial-build:gate, or the docs an intake wrote against the source it was given. Typical triggers include the gate skill reviewing each plan draft before ExitPlanMode, a second pass over an already-folded draft with the prior findings listed, and the intake skill checking written docs against a filed brief. It scores findings +2 minor, +5 major, +10 major improvement, each with file:line evidence and replacement wording; a finding that needs a setup outside the project's threat model is listed unscored, for intake. See "When to invoke" in the agent body.
+description: Attack a gate plan draft, or the docs an intake wrote against its source, before the owner approves it; scored findings with evidence. Use from /serial-build:gate and /serial-build:intake only.
 model: opus
 color: red
 tools: ["Read", "Grep", "Glob", "Bash"]

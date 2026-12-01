@@ -1,6 +1,6 @@
 ---
 name: gate
-description: Plan the next roadmap gate on Claude's plan mode, after an adversarial review of every draft, and write docs/plan.md on the product owner's approval. Use whenever a gate comes up for planning in a serial-build project; never another planning skill for a gate.
+description: Plan the next roadmap gate in plan mode, with an adversarial review of each draft, and write docs/plan.md on the owner's approval. Use for every gate planning in a serial-build project.
 argument-hint: Optional gate slug, default the first gate in docs/roadmap.md
 ---
 

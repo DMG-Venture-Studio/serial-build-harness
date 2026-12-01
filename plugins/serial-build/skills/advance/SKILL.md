@@ -1,6 +1,6 @@
 ---
 name: advance
-description: Start the driver, which runs every step of the gate loop that needs no product owner (writing out the next gate, drafting its plan, building, the red lane, the demo brief's refresh, the agent's run of the demo), each in a fresh headless session, and stops when the owner is needed. Use when the owner asks to advance the work, run the loop, or build unattended.
+description: Run the gate loop unattended: each step that needs no owner in a fresh headless session, stopping when the owner is needed. Use when the owner asks to advance, build unattended, build until a gate, or for advice on what to drive.
 argument-hint: Optional "until <gate>" to build until that gate has shipped (after a brief the owner confirms), "advise" for a recommendation of what to run autonomously, --budget USD, --max-steps N, --dry-run to see the first step only, or --reviewed once the owner has read a change the driver stopped on
 disable-model-invocation: true
 ---

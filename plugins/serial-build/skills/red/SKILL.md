@@ -1,6 +1,6 @@
 ---
 name: red
-description: Send a fresh agent that did not build the active gate to break it, from its own git worktree. Its only outputs are a failing test, brought back and committed, or "nothing found" with every attempt listed; it never edits the fix. Use on every gate before the handoff, after the builder believes the gate is done.
+description: Send a fresh agent that did not build the active gate to break it, returning failing tests or "nothing found", and fix what it finds. Use on every gate before handoff, once the builder thinks it is done.
 argument-hint: Optional gate slug, default the gate in docs/plan.md
 ---
 
