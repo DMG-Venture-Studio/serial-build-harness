@@ -49,6 +49,13 @@ fi
 # What exactly the in-flight gate waits on is next-step.sh's answer; it is not asked here, since
 # it re-checks the red lane's tests, which can take minutes.
 section "In flight:" "$tmp/flight"
+# Where production deploys from the branch gates are built on (origin/main), the commit it runs can
+# hold a gate in flight: that gate's merged work is live before anyone accepted it. Said here, since
+# "in flight" alone reads as "not in production".
+if [ -n "$prod" ] && plan=$(git show "$prod:$(git rev-parse --show-prefix)docs/plan.md" 2>/dev/null); then
+  live=$(printf '%s\n' "$plan" | sed -n 's/^# //p' | head -n 1)
+  printf '  Production (%s) runs a commit with %s in flight: its merged work is live before it is accepted.\n' "$prod" "${live:-a gate}"
+fi
 section "Backlog, in roadmap order:" "$tmp/backlog"
 section "Releases:" "$tmp/releases"
 printf '\nOpen questions: %s%s.\n' "$nq" "$([ "$nq" -gt 0 ] && printf ', each awaiting %s' "${name:-the owner}")"

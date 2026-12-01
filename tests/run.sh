@@ -658,6 +658,10 @@ check "status puts the shipped gate on staging with why, the active gate in flig
 (cd "$lc" && git branch -f production v0.1.0)
 script "$lc" status.sh
 check "once production holds it, status lists it in production with its release" 'printf "%s" "$out" | sed -n "/^In production:/,/^$/p" | grep -q "match-one-month.*(v0.1.0)$"' "$out"
+check "while production runs no commit with a gate in flight, status says nothing is live early" '! printf "%s" "$out" | grep -q "live before it is accepted"' "$out"
+(cd "$lc" && git add docs/plan.md && git commit -qm "two-accounts in flight" && git branch -f production HEAD)
+script "$lc" status.sh
+check "where production runs a commit with a gate in flight (it deploys from main), status says that gate's work is live before acceptance" 'printf "%s" "$out" | grep -q "^  Production (production) runs a commit with two-accounts in flight: its merged work is live before it is accepted.$"' "$out"
 (cd "$lc" && python3 -I -c 'import json; p=".claude/serial-build.json"; d=json.load(open(p)); d["release"]={"promote":"true"}; open(p,"w").write(json.dumps(d))')
 script "$lc" check-config.sh
 expect "a promote command with no production ref is an error, since nothing could say where a release is" 1 "without \"release.production\""
