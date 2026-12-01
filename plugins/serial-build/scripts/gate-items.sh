@@ -214,12 +214,17 @@ skip { next }
   newgate(g, st, g == active ? "active" : "ready"); next
 }
 /^#/ { g = ""; later = 0; cap = ""; sbodyon = 0; next }
-{ if (is_later($0)) { g = ""; later = 1; cap = ""; sbodyon = 0; next } }
+{ if (is_later($0)) { g = ""; later = 1; lastl = ""; cap = ""; sbodyon = 0; next } }
 later {
   if ($0 ~ /^- [a-z0-9][a-z0-9-]*: /) {
     s = substr($0, 3); sub(/:.*/, "", s)
     newgate(s, st, s == active ? "active" : "planned")
-    b = substr($0, 3); sub(/^[^:]*: /, "", b); gbody[s] = b; gsum[s] = b
+    b = substr($0, 3); sub(/^[^:]*: /, "", b); gbody[s] = b; gsum[s] = b; lastl = s
+  } else if (lastl != "" && $0 ~ /^[ \t]+Filed as: /) {
+    # A Later gate is one line, so the issue or work item it was filed as sits on an indented
+    # line under it; the body of the item carries it at column 0, after a blank line so Markdown
+    # keeps it a paragraph of its own, where the mirrors look for it.
+    t = $0; sub(/^[ \t]+/, "", t); gbody[lastl] = gbody[lastl] "\n\n" t
   }
   next
 }
