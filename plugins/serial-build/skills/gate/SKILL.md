@@ -96,6 +96,7 @@ Supporting (built here though neither the demo nor the acceptance sentence needs
 reason it stays in this gate> | none
 
 - [ ] <task>
+- [ ] (owner) <a task only a person can do, such as a measurement in an app or a token they share>
 - [ ] ...
 - [ ] Run the demo end to end on the running product, including its Break it: step, draft the
       demo brief into this plan under `## Demo brief`, and fix what the run shows. Stop the dev

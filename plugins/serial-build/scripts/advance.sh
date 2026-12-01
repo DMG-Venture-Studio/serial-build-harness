@@ -20,7 +20,8 @@
 # stops it: a question, a red-lane choice, a demo that needs their judgement.
 # An order needs a budget: --budget, else "standing.spend_usd" in the config. The
 # order's spend, as each session reports it, is kept with the order; the driver
-# stops before a step once it has reached the budget.
+# stops before a step once it has reached the budget, and gives each session only what is
+# left of it (claude --max-budget-usd), so no single session can run past it.
 #
 # Before each step it asks next-step.sh what is next. A step that needs no owner
 # (writing out the next gate, drafting its plan, building, committing the build,
@@ -82,6 +83,10 @@ while [ $# -gt 0 ]; do
     --brief) [ $# -ge 2 ] || usage; brief=$2; shift ;;
     --budget) [ $# -ge 2 ] || usage; budget=$2; shift ;;
     --order|--stop-order) show=$1 ;;
+    # The skill's own words, should they reach the script: "until <gate>" is --until; "advise"
+    # writes advice and runs nothing, so there is nothing here to do.
+    until) [ $# -ge 2 ] || usage; until=$2; shift ;;
+    advise) printf 'advance: "advise" is a mode of /serial-build:advance: it writes advice and runs nothing, so this script has nothing to run for it.\n' >&2; exit 1 ;;
     *) usage ;;
   esac
   shift
@@ -198,8 +203,14 @@ case " ${SB_CLAUDE_ARGS:-} " in *" --output-format "*) fmt= ;; esac
 run_step() {
   mkdir -p "$logs"
   log="$logs/$stamp-$n-$step.log"
+  # Under a budget, the session itself may spend only what is left of it, so one long
+  # session cannot run past it between the driver's checks.
+  cap=
+  case " ${SB_CLAUDE_ARGS:-} " in *" --max-budget-usd "*) ;; *)
+    [ -n "$budget" ] && cap="--max-budget-usd $(awk -v b="$budget" -v t="$(total)" 'BEGIN { r = b - t; if (r < 0) r = 0; printf "%.2f", r }')" ;;
+  esac
   # shellcheck disable=SC2086
-  (cd "$1" && set -f && "$claude" ${SB_CLAUDE_ARGS:-} $fmt -p "$2") > "$log" 2>&1 < /dev/null
+  (cd "$1" && set -f && "$claude" ${SB_CLAUDE_ARGS:-} $fmt $cap -p "$2") > "$log" 2>&1 < /dev/null
 }
 # cost_of LOG: the dollars the session reported, or empty when it reported none.
 cost_of() { grep '^{' "$1" 2>/dev/null | tail -n 1 | LC_ALL=C awk -f "$SB_SCRIPTS/json.awk" 2>/dev/null | awk -F '\t' '$1 == "total_cost_usd" { print $2; exit }'; }

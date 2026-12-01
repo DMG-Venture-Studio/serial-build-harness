@@ -8,7 +8,7 @@
 #       gate:  the gate the step is for, or "-"
 #       step:  scope | intake | draft | gate | ask | blocked | build | commit |
 #              red | red-commit | red-stop | red-lock | untracked | demo-brief |
-#              agent-demo | agent-demo-failed | demo | approve | accept |
+#              agent-demo | agent-demo-failed | owner-task | demo | approve | accept |
 #              tooling-fix | wait | none
 #       owner: yes when only the product owner can take the step, else no
 #       why:   the state that makes this the step, in one line
@@ -263,8 +263,9 @@ if [ -f "$plan" ]; then
         "The plan for $gate is blocked on: ${still% }. Each is an open question with a recommendation; what do you decide?"
     fi
   fi
-  # The red task is the red lane's to finish, not the builder's.
-  left=$(top | grep '^- \[ \]' | grep -c -v 'serial-build:red')
+  # The red task is the red lane's to finish, not the builder's; a task marked (owner) is
+  # one only a person can do, so it holds acceptance, not the red lane or the demo brief.
+  left=$(top | grep '^- \[ \]' | grep -v 'serial-build:red' | grep -c -v '^- \[ \] (owner)')
   if [ "$left" -gt 0 ]; then
     say build no "$left task(s) in docs/plan.md are not ticked" "build: work through the unticked tasks in docs/plan.md, ticking each as it is done"
   fi
@@ -329,6 +330,12 @@ if [ -f "$plan" ]; then
     say agent-demo-failed yes "the demo-runner agent ran the demo brief on this code and a step failed" \
       "read the report under \"## Agent demo\" in docs/plan.md: a brief that is wrong is fixed and /serial-build:demo-brief run again; a product that is wrong is a red finding, through /serial-build:red" \
       "A newcomer agent ran the demo and a step failed; its report is under \"## Agent demo\" in docs/plan.md. Is the brief wrong, or the product?"
+  fi
+  owner_left=$(top | grep '^- \[ \] (owner)' | sed 's/^- \[ \] (owner)[[:space:]]*//')
+  if [ -n "$owner_left" ]; then
+    say owner-task yes "the gate is built, attacked and briefed, and $(printf '%s\n' "$owner_left" | grep -c .) task(s) only the owner can do are not ticked" \
+      "the owner does each, then ticks it in docs/plan.md (or says the result, and a session records it and ticks it)" \
+      "Before $gate can be accepted, these wait on you: $(printf '%s' "$owner_left" | tr '\n' ';' | sed 's/;/; /g')"
   fi
   if [ "$demo_by" = agent ] && sb_order_live && case " $SB_ORDER_AGENT_DEMOS " in *" $gate "*) true ;; *) false ;; esac \
      && at=$(fresh 'Agent demo ran at' ": passed (whole demo)") && [ -n "$at" ]; then

@@ -75,6 +75,9 @@ To take this advice: <the command, exactly as typed>   (advice only; an order br
 
 ## 1. Say what will run
 
+Advice runs nothing: for `advise`, steps 1 and 2 do not apply. For `until <gate>`, pass the driver
+`--until <gate>` and the rest as written.
+
 Run `sh "${CLAUDE_PLUGIN_ROOT}/scripts/advance.sh" --dry-run $ARGUMENTS` from the project root and
 tell the owner, in one line, the step it names and why. If it stops for the owner at once, say
 what it needs from them and end: there is nothing to run. A dry run starts no session, clears
@@ -91,7 +94,8 @@ every headless run gets), say so before starting, and name the usual choice,
 It stops when:
 
 - **the owner is needed** (exit 2): a plan to approve, a question a builder parked, a choice the
-  red lane leaves to them, or a demo to run. Its last lines hold the question. Put it to the
+  red lane leaves to them, a task the plan marks `(owner)` (only a person can do it, so it waits
+  through the red lane and the demo brief and holds only acceptance), or a demo to run. Its last lines hold the question. Put it to the
   owner as it is written, consequence first;
 - **a build changed what only the owner decides** (also exit 2): the approved plan beyond
   ticking and parking a question, the red lane's record, a decision record, an open question,
