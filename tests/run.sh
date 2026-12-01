@@ -1976,9 +1976,14 @@ mv_=$(jget "$REPO/.claude-plugin/marketplace.json" plugins.0.version)
 check "plugin.json and the marketplace entry carry the same version ($pv, $mv_)" '[ -n "$pv" ] && [ "$pv" = "$mv_" ]'
 
 echo "-- the README"
+check "a one-page owner's guide names the two stops and the commands they type, and the README sends newcomers to it" '[ -f "$REPO/OWNER-GUIDE.md" ] && grep -q "^## Your two stops per gate" "$REPO/OWNER-GUIDE.md" && for c in scope advance intake handoff; do grep -q "/serial-build:$c" "$REPO/OWNER-GUIDE.md" || exit 1; done && grep -q "(OWNER-GUIDE.md)" "$REPO/README.md" && [ "$(wc -w < "$REPO/OWNER-GUIDE.md")" -lt 800 ]'
 fields=$(grep -o '^| `[a-z_.]*`' "$P/skills/scope/references/config.md" | tr -d '|` ')
-undocumented=$(for f in $fields; do grep -q "\`$f\`" "$REPO/README.md" || printf '%s ' "$f"; done)
-check "README covers every config field" '[ -z "$undocumented" ]' "$undocumented"
+known=$(sed -n 's/^known="\(.*\)"$/\1/p' "$S/check-config.sh")
+unknown=$(for f in $fields; do printf ' %s ' "$known" | grep -q " ${f%%.*} " || printf '%s ' "$f"; done)
+undocumented=$(for k in $known; do printf '%s\n' "$fields" | grep -q "^$k\(\.\|$\)" || printf '%s ' "$k"; done)
+check "config.md, the one place config fields are described, and check-config.sh know the same top-level keys" '[ -z "$unknown$undocumented" ]' "config.md only: $unknown; check-config only: $undocumented"
+check "the README points to config.md instead of keeping a second copy of the field table" 'grep -q "skills/scope/references/config.md" "$REPO/README.md" && ! grep -q "^| Field | Required | Meaning |" "$REPO/README.md"'
+check "the README does not keep its own copy of the step list in next-step.sh" '! grep -q "the step (.intake., .draft." "$REPO/README.md"'
 check "README documents a local install (review item 9)" 'grep -q "marketplace add /path/to/serial-build-harness" "$REPO/README.md"'
 check "README's lint example lints the edited file only (review item 13)" 'grep -q "npx eslint --quiet \\\\\"\$SB_FILE\\\\\"" "$REPO/README.md" && grep -q "npx eslint --quiet \\\\\"\$SB_FILE\\\\\"" "$P/skills/scope/references/config.md"'
 check "README warns that committed red tests fail CI (review item 16)" 'grep -qi "continuous integration" "$REPO/README.md"'
