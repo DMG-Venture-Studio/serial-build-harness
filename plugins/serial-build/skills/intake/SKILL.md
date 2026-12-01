@@ -1,7 +1,7 @@
 ---
 name: intake
 description: Slot a new finding, idea, bug, requirement, or pasted brief into a serial-build project's docs without editing the plan or the standing docs ad hoc. Use whenever something new turns up mid-work - a bug, an idea, a review's findings, a handoff from another session.
-argument-hint: The finding in a sentence or two, a pasted brief, or "the queue" to pull from GitHub and Plane
+argument-hint: The finding in a sentence or two, a pasted brief, a packet folder, or "the queue" to pull from GitHub and Plane
 ---
 
 Finding: $ARGUMENTS
@@ -45,6 +45,45 @@ issue or work item of this project).
 Each item's text is filed verbatim as a source first (step 1). Pulling is on demand only, never
 on a schedule.
 
+## 0b. When the finding is a packet
+
+A packet is a long document already cut for intake: a folder holding `index.md`, `packet.json`,
+`parts/` and `items.jsonl`, in the inbox or named by path, and perhaps filed into Plane as pages
+and intake-queue items (`packet.json`'s `filed`). Its format is in
+`${CLAUDE_PLUGIN_ROOT}/skills/intake/references/formats.md`. Take it in whole, in one intake:
+
+1. **Check it.** `shasum -a 256` each part against `packet.json`; a part that does not match was
+   edited after packing. Where `filed.plane.pages` lists a page, read it through Plane's MCP
+   server (`page retrieve`); a page whose `updated_at` is later than the one recorded was edited
+   in Plane. Edits are not errors: the edited text is what its writer meant. Note each. Where
+   `packet.json` records no `updated_at` for a page, an edit in Plane cannot be told apart: say
+   so in the summary rather than guess.
+2. **File it once.** Copy the folder whole to `docs/decisions/sources/<slug>-<date>/` (this is
+   step 1 for every item, so no item files its own source), plus each page edited in Plane as
+   `parts/<part>.plane.html` beside its part. Then remove the folder from the inbox.
+3. **Slot each item, in `order` then file order**, through steps 2 and 3, citing its parts by
+   path. The packet's class is a proposal; say where you re-classify, split or refuse one.
+   - **Another project's item** (`target` is not this project's folder): leave it. If that folder
+     has `.claude/serial-build.json`, its own intake takes it; if not, it is a scope brief for
+     `/serial-build:scope` in that folder. Either way its Plane item stays pending.
+   - **`gate`**: write it as in class a, keeping the drafted sections where they hold against the
+     repository and completing Decide by proof, QA, Tried to break and Acceptance from it.
+   - **`gate-later`**: one line in the stage's `Later:` list, with its `Filed as:` line indented
+     under it.
+   - **`question`**: as in class b.
+   - **`decision` carrying `decided`**: the owner already decided it, so write the decision record
+     (class c) without stopping to ask: quote `decided.words` verbatim with `decided.by` and
+     `decided.date`, and write as Decided what `decided.answering` names, from its part. If one
+     message of theirs accepted several recommendations, say so in each record. A `decision`
+     without `decided` is class c as usual, and stops.
+   - Write each record's `Filed as:` line from the item's `filed_as`.
+4. **Accept the Plane items.** Before the commit reaches `main`, accept every pending intake record
+   (`intake update`, status 1) whose item became a gate, Later gate or question here; leave
+   another project's and any refused item pending, and say so.
+5. **Review once.** Step 4's source review covers the whole folder against everything written.
+   The summary may run one line per item: what it became (slug and record), and, listed apart,
+   each owner-decided record with the words it rests on, so the owner sees every one.
+
 ## 1. Keep the source
 
 If the input is more than a sentence or two (a brief, a review's findings, another session's
@@ -61,7 +100,7 @@ tree. Never `docs/plan.md` for editing: see step 5.
 
 ## 3. Classify it as exactly one
 
-a. **New work, consistent with the docs** (not a cleanup-only repair; see f): draft a roadmap gate with every section (Builds, Demo
+a. **New work, consistent with the docs** (not a cleanup-only repair; see f): draft a roadmap gate (its format, and every other record's, is in `${CLAUDE_PLUGIN_ROOT}/skills/intake/references/formats.md`) with every section (Builds, Demo
    ending in a `Break it:` step where the owner tries to break it, Depends on, Decided, Decide by
    proof, Open, QA, Tried to break, Acceptance) and propose where it slots relative to the
    existing gates.
@@ -136,6 +175,9 @@ Stop and wait before committing in exactly two cases, and say which in the summa
   only after they do;
 - the finding contradicts something the owner stated in the docs (class c): the owner decides,
   so ask with the summary and commit on their answer.
+
+A packet's owner-decided item is not this second case: the owner's quoted words are the answer
+(step 0b).
 
 ## 5. The active plan is not intake's
 
