@@ -1,0 +1,53 @@
+# Owner's guide
+
+What you, the product owner, do with serial-build. Everything else is the agents' job, and the
+[README](README.md) is the reference for how they do it.
+
+## The idea in one paragraph
+
+The product is built one **gate** at a time: a small slice you can run and judge yourself. Each
+gate is planned, built, attacked by a separate agent that tries to break it (the **red lane**),
+and briefed for you; then you run its demo and, if it does what it promised, say its acceptance
+sentence. Only that sentence ships it. Waiting gates live in `docs/roadmap.md`, the one in flight
+in `docs/plan.md`, shipped ones in `docs/done.md`.
+
+## Your two stops per gate
+
+1. **Approve the plan.** You are shown a reviewed plan for the next gate: what it builds, the demo
+   you will run, what the attacker will try. Approve it, or say what to change.
+2. **Run the demo and accept.** You run the steps the brief leaves for you (an agent has already
+   run the mechanical ones), including one where you try to break it. If the acceptance sentence
+   is true, say it, and run `/serial-build:handoff` in that same session.
+
+Between those, you are asked only for what only you can decide: a question a builder parked, a
+choice the red lane leaves to you after two rounds of fixes, or a task marked `(owner)` that needs
+a person (a measurement in an app, a token you share). Each comes with a recommendation.
+
+## The commands you type
+
+| When | Command |
+|---|---|
+| Once, to set a project up | `/serial-build:scope` |
+| To let the agents work | `/serial-build:advance` (runs every step that needs no one, stops when you are needed). `advance advise` says what it could drive alone; `advance until <gate>` lets it run to that gate, approving clean plans and agent-run demos on the way, within a budget you give |
+| When something new turns up (a bug, an idea, a brief) | `/serial-build:intake <it>` |
+| After you said a gate's acceptance sentence | `/serial-build:handoff` |
+
+And when you want them: `/serial-build:status` (what is in production, staged, in flight, and
+waiting), `/serial-build:release` (ship what you accepted to production, on your yes).
+
+## What you can rely on
+
+- Nothing ships without your sentence, and a script, not an agent, writes the record of it.
+- Every gate was attacked by an agent that did not build it before it reached you.
+- Every run of the driver has a budget you set, and each session it starts may spend only what is
+  left of it. Anything that bills on a schedule is reported at once.
+- When the driver stops for you, it can tell you on the gate's GitHub issue: set
+  `SB_NOTIFY=github` for the session that runs it.
+
+## Settings worth knowing
+
+In `.claude/serial-build.json` (every field: `plugins/serial-build/skills/scope/references/config.md`):
+
+- `owner.name`: you; every question is addressed to this name.
+- `standing.approvals`: routine actions you approve once ("push and merge once the tests pass").
+- `standing.spend_usd`: what a task may spend without asking, and the driver's default budget.
