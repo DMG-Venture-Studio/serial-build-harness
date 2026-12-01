@@ -115,7 +115,10 @@ architecture), who runs each demo and why, each decision fork it can already see
 recommendation (put to the owner then, so the run need not stop for it), and anything it expects
 to cost. The owner confirms the brief, and that confirmation is their per-gate yes for every
 `Demo by: agent` it lists. `/serial-build:advance advise` writes the same brief across the
-roadmap with a recommendation of how far to drive autonomously, and gives no order. The confirmed
+roadmap with a recommendation of how far to drive autonomously, and gives no order. It commits
+that document and ends it, and its reply, with the one command that takes the advice: `until
+<gate> --brief <that brief>` when it recommends an order, a plain run's `--max-steps`/`--budget`
+when an order would buy nothing (written then as an advice record, not an order brief). The confirmed
 order (`advance.sh --until <gate> --brief <path>`) is the
 owner's standing order: the driver takes the sticks until that gate has shipped, through every
 gate before it. On the way it also takes two steps that otherwise wait for the owner. It approves

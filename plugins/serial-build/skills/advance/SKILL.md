@@ -23,9 +23,31 @@ in the config, which covers everything billed (see next-step.sh spend); it stops
 once the order's spend reaches it. `--order` shows the order and its spend; `--stop-order`
 withdraws it, which also happens by itself once the gate ships.
 
+An owner who names an existing brief (`until <gate> --brief <path>`, as advice ends with) skips
+the writing: re-check that brief against the roadmap and the plan as they stand now, put its forks,
+and on their confirmation fill in its Confirmed line, commit it, and run as above.
+
 **Advise.** When the owner asks what makes sense to drive forward autonomously ("advise", "what
-should I let you run"), write the same brief across the roadmap, end it with your recommendation
-of the gate to build until and why, and stop: no order is given until they say so.
+should I let you run"), write the same brief across the roadmap, end it with your recommendation,
+and stop: nothing runs and no order is given until they say so. The document and the advice must
+agree, and both end with the one command that takes the advice:
+
+- **Build until a gate:** write it as the order brief for that gate (the path below) and end with
+  `/serial-build:advance until <gate> --brief <its path> --budget <dollars>`, which turns it into
+  the order once they confirm it.
+- **A plain run, no order** (an order would buy nothing: every plan is approved and every demo
+  needs them): write it to `docs/decisions/sources/advice-<YYYY-MM-DD>.md`, headed
+  `# Advice: what to drive`, never as an order brief, and end with
+  `/serial-build:advance --max-steps <n> --budget <dollars>`.
+- **Nothing to drive yet:** say what they must do first, and end with that command (for example
+  `/serial-build:intake` to write out the next gate).
+
+Commit the document ("Advice: <the recommendation, in plain words>"): it is the record of what
+was advised and why, in the sources folder, which no check reads as a decision, so it leaves no
+uncommitted file for the owner to rule on. Say what the budget buys, in steps and at the cost per
+step measured so far; where it is above `standing.spend_usd` in the config, say so, since typing
+the command is then their yes to the larger figure. Give the closing command as the last line of
+both the document and the reply, exactly as they would type it.
 
 **The order brief.** Write it to `docs/decisions/sources/order-<gate>-<YYYY-MM-DD>.md`, from the
 roadmap, the design and architecture docs, the decision records and the open questions; not from
@@ -38,7 +60,7 @@ line. Its shape:
 
 Date: <YYYY-MM-DD>. Confirmed by <owner>: "<their words, filled in once they confirm>"
 
-Recommendation: <how far to drive autonomously, and why; for advise, the gate to build until>
+Recommendation: <how far to drive autonomously, and why>
 
 ## <gate-slug>
 
@@ -47,6 +69,8 @@ how it is proven>. Architecture: <what it adds or changes in the system's shape>
 Demo by: <agent | owner> (<why: an agent only when nothing needs a person's judgement>)
 Forks: <each decision it will meet, its options and your recommendation> | none
 Cost: <anything billed beyond Claude sessions, estimated, per day if recurring> | none
+
+To take this advice: <the command, exactly as typed>   (advice only; an order brief has none)
 ```
 
 ## 1. Say what will run
