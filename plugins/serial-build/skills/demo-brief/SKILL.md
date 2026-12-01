@@ -67,6 +67,11 @@ block, which the scripts read.
 
 ## Steps
 
+0. Run `sh "${CLAUDE_PLUGIN_ROOT}/scripts/next-step.sh" drift`. `drift: none` means the brief and
+   the agent's run already hold for this exact code: say so and go straight to the owner's part,
+   paying for no second run. Otherwise it lists every file outside `docs/` changed since the demo
+   was verified: write the brief from the code as it is now, and name those files under "Choices
+   the build made" when they change what the owner will meet.
 1. Read the gate's Demo, Tried to break, and Acceptance from `docs/plan.md` or
    `docs/roadmap.md`, and only the decision records the gate names.
 2. Gather each fact the brief states by running the command or reading the file that holds it:
