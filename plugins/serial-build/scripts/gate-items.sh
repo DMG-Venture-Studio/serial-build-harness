@@ -94,7 +94,9 @@ active=
 gstep=
 if [ -n "$active" ]; then
   if grep -q -e '^Refreshed' -e '^Agent demo ran at ' "$plan"; then gstep=demo
-  elif grep -qx '## Red' "$plan" || ! awk '/^## / { exit } /^- \[ \]/ && !/serial-build:red/ { f = 1 } END { exit !f }' "$plan"; then gstep=red
+  # An open task is any list item opening with an empty checkbox (lib.sh's SB_TASK_RE, kept here
+  # because this file runs without the plugin); one marked (owner) waits on a person, not the build.
+  elif grep -qx '## Red' "$plan" || ! awk '/^## / { exit } match($0, /^[ \t]*([-*+]|[0-9]+[.)])[ \t]+\[[ \t]*\]/) { t = substr($0, RLENGTH + 1); if (t !~ /serial-build:red/ && t !~ /^[ \t]*\(owner\)/) f = 1 } END { exit !f }' "$plan"; then gstep=red
   else gstep=building; fi
 fi
 # Where each shipped gate is, and each release, from git: the commit that first added a gate's

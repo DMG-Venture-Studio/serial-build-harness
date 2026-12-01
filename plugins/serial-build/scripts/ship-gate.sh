@@ -270,6 +270,23 @@ EOF
   sb_proof_release
 fi
 
+# Acceptance is the owner's: ship only where next-step.sh says the gate waits on their demo
+# (built, attacked, briefed, the agent's run of the brief passed), or, for words that name a
+# standing order, where it says the order accepts it, with exactly those words. The red lane was
+# checked above, so next-step need not run its tests again.
+ns=$(SB_SHIP_RED_CLEAR=1 sh "$SB_PLUGIN/scripts/next-step.sh" "$SB_ROOT" 2>&1)
+nstep=$(printf '%s\n' "$ns" | sed -n 's/^step: //p' | head -n 1)
+nwhy=$(printf '%s\n' "$ns" | sed -n 's/^why: //p' | head -n 1)
+case "$accepted" in
+  "Standing order of "*)
+    [ "$nstep" = accept ] && [ "$(printf '%s\n' "$ns" | sed -n 's/^accepted: //p')" = "$accepted" ] \
+      || refuse "these words name a standing order, but next-step.sh does not say the order accepts $slug with them (its step: ${nstep:-none}, because $nwhy)" ;;
+  *)
+    case "$nstep" in demo|accept) ;; *)
+      refuse "$slug is not waiting on the owner's acceptance: next-step.sh says the next step is ${nstep:-none}, because $nwhy. The owner accepts only once the gate is built, attacked and briefed." ;;
+    esac ;;
+esac
+
 attempts=$(rows RUN | awk -F '\t' '{ t += $3 } END { print t + 0 }')
 runs=$(rows RUN | grep -c .)
 sources=$(rows RUN | cut -f 5 | grep -v '^-$' | tr '\n' ',' | sed 's/,$//; s/,/, /g')
@@ -331,7 +348,7 @@ sum=$(cksum < "$entryf" | awk '{print $1 "-" $2}')
 
 remove_section "$roadmap" "###" "$slug"
 # The red task is the red lane's, and its record is what just let the gate ship.
-unticked=$(awk '/^## / { exit } /^- \[ \]/' "$plan" | grep -v 'serial-build:red')
+unticked=$(sb_unticked < "$plan" | grep -v 'serial-build:red' | sed 's/^/- [ ] /')
 mkdir -p docs/decisions/sources
 if { printf '# Source: the plan for %s, as shipped\n\nFiled %s by ship-gate.sh when the gate shipped. The plan as it stood, verbatim: its tasks, its demo brief, and the red lane'"'"'s record.\n\n---\n\n' "$slug" "$today"
      cat "$plan"; } > "docs/decisions/sources/$plansrc.md"; then

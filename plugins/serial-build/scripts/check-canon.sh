@@ -87,6 +87,12 @@ problems=$( {
 } | awk -F '\t' '{ if ($1 in at) printf "slug %s appears in %s and in %s\n", $1, at[$1], $2; else at[$1] = $2 }')
 report "every gate and open-question slug is unique" "$problems"
 
+# Every task line in the plan is one the scripts read: a near miss would be skipped, and the
+# driver would take the gate for built and start the red lane on unfinished work.
+problems=$([ -f "$docs/plan.md" ] && sb_task_shapes < "$docs/plan.md" | while IFS="$(printf '\t')" read -r n l; do
+  printf '%s:%s "%s" looks like a task but is not one: write it "- [ ] <task>"\n' "$docs/plan.md" "$n" "$l"; done)
+report "every task line in docs/plan.md is one the scripts read" "$problems"
+
 # Every "See `slug`" resolves to a decision record, an open question, or a gate.
 slugs=$( {
   for f in "$docs"/decisions/*.md; do [ -f "$f" ] && basename "$f" .md | sed 's/^[0-9]\{4\}-[0-9]\{2\}-[0-9]\{2\}-//'; done

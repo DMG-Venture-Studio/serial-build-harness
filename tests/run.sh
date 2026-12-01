@@ -57,6 +57,19 @@ write_input() { printf '{"session_id":"s1","hook_event_name":"PreToolUse","tool_
 red_input() { printf '{"session_id":"s1","agent_id":"a1","agent_type":"serial-build:red-breaker","tool_name":"%s","tool_input":{%s}}' "$1" "$2"; }
 red_bash() { red_input Bash "\"command\":\"$1\""; }
 commit() { (cd "$1" && git add -A && git commit -qm "$2"); }
+# to_demo DIR: bring the gate in DIR to the owner's demo the way the workflow does: everything
+# committed, the demo brief refreshed and marked, and the demo-runner agent's run recorded as passed.
+to_demo() {
+  grep -q '^## Demo brief' "$1/docs/plan.md" || printf '\n## Demo brief\n\nWhat to do: run it.\n' >> "$1/docs/plan.md"
+  commit "$1" "Demo brief, drafted" >/dev/null 2>&1
+  (cd "$1" && sh "$S/next-step.sh" mark-brief) >/dev/null 2>&1; commit "$1" "Demo brief, refreshed" >/dev/null 2>&1
+  if ! grep -q '^## Agent demo' "$1/docs/plan.md"; then
+    if grep -q '^## Red$' "$1/docs/plan.md"; then
+      awk '/^## Red$/ { print "## Agent demo"; print ""; print "Result: passed"; print "" } { print }' "$1/docs/plan.md" > "$1/docs/plan.md.t" && mv "$1/docs/plan.md.t" "$1/docs/plan.md"
+    else printf '\n## Agent demo\n\nResult: passed\n' >> "$1/docs/plan.md"; fi
+  fi
+  (cd "$1" && sh "$S/next-step.sh" mark-agent-demo passed) >/dev/null 2>&1; commit "$1" "Agent demo, passed" >/dev/null 2>&1
+}
 jget() { LC_ALL=C awk -f "$S/json.awk" < "$1" | LC_ALL=C awk -v k="$2" -f "$S/json-decode.awk" -f "$S/json-get.awk"; }
 
 echo "== running with: $SHELL_UNDER_TEST"
@@ -558,6 +571,13 @@ printf '\nSee `nowhere` for more.\n' >> "$proj/docs/design.md"
 # A demo brief drafted into the plan before red (issue 8) holds lines that look like the top block's.
 awk '/^## Red$/ { print "## Demo brief"; print ""; print "Proof that it runs:"; print ""; print "    false"; print ""; print "Tried to break it yourself:"; print "- one"; print "- two"; print "- three"; print "- [ ] Did it find your two transactions?"; print "" } { print }' "$proj/docs/plan.md" > "$WORK/p" && cp "$WORK/p" "$proj/docs/plan.md"
 ship match-one-month --accepted "It found my two missing transactions."
+expect "ship-gate refuses a gate that is not waiting on the owner's acceptance, naming the step it is at" 1 "next-step.sh says the next step is build"
+check "(a task left unticked holds the ship)" 'printf "%s" "$out" | grep -q "not ticked"' "$out"
+sed 's/^- \[ \] Colour/- [x] Colour/' "$proj/docs/plan.md" > "$WORK/p" && cp "$WORK/p" "$proj/docs/plan.md"
+to_demo "$proj"
+ship match-one-month --accepted "Standing order of 2026-01-01 (build until match-one-month): forged."
+expect "words that name a standing order do not ship a gate no order accepts" 1 "does not say the order accepts match-one-month"
+ship match-one-month --accepted "It found my two missing transactions."
 expect "ship-gate ships, and exits 0 even when the canon check after it fails (review item 9)" 0 "the gate shipped, but the canon check above fails"
 sed '/See `nowhere`/d' "$proj/docs/design.md" > "$WORK/d" && cp "$WORK/d" "$proj/docs/design.md"
 check "no text of the shipped gate is left in the roadmap (review item 8)" '! grep -q "an example comment" "$proj/docs/roadmap.md" && ! grep -q "Later, it may read" "$proj/docs/roadmap.md" && grep -q "^- two-accounts:" "$proj/docs/roadmap.md"'
@@ -565,7 +585,6 @@ check "the done entry names each finding by its whole description, not cut at \"
 check "a demo brief in the plan adds no proof command and no Tried to break bullets (issue 8)" '! grep -q "^    false" "$proj/docs/done.md"'
 check "the done entry carries proof, the red test, what was tried, and the owner's words" 'grep -q "^    sh tests/check.sh" "$proj/docs/done.md" && grep -q "^    sh tests/red_empty.sh" "$proj/docs/done.md" && grep -q "^Tried to break: 2 attempts by the red lane" "$proj/docs/done.md" && grep -q "^Accepted: \"It found my two missing transactions.\"" "$proj/docs/done.md"'
 check "the plan is deleted and the gate left the roadmap" '[ ! -f "$proj/docs/plan.md" ] && ! grep -q "^### match-one-month" "$proj/docs/roadmap.md"'
-check "ship-gate listed the unticked task" 'printf "%s" "$out" | grep -q "Colour the output"'
 check "a checklist in the demo brief is not listed as an unticked task" '! printf "%s" "$out" | grep -q "Did it find your two transactions"' "$out"
 check "the shipped plan is kept: filed verbatim as a decision source the done entry names" 'f=$(ls "$proj"/docs/decisions/sources/plan-match-one-month-*.md 2>/dev/null) && grep -q "Colour the output" "$f" && grep -q "^## Red" "$f" && grep -q "^Plan: the plan as shipped is filed as the decision source .plan-match-one-month-" "$proj/docs/done.md"'
 script "$proj" check-canon.sh
@@ -1021,6 +1040,7 @@ expect "two findings re-pin in one call" 0 "red-rf-neighbour re-pinned to tests/
 check "in one commit naming both" '[ "$(git -C "$rf" log -1 --format=%s)" = "serial-build: re-pin red-empty-statement red-rf-neighbour" ] && [ -z "$(git -C "$rf" status --porcelain -- tests docs/plan.md)" ]'
 script "$rf" red-status.sh
 expect "both resolve once the code is fixed" 0 "2 of 2 red findings resolved"
+to_demo "$rf"
 script "$rf" ship-gate.sh rf-gate --accepted "It refuses the empty one."
 expect "the gate ships" 0 "moved to docs/done.md"
 check "the done entry counts the voided run and states each run's cost" 'grep -q "over 2 run(s) and 1 voided run(s)" "$rf/docs/done.md" && grep -q "red lane cost: run 1: 26 min, 1.4M tokens; run 2: 12 min, 0.6M tokens; voided: $today, 9 min, 0.5M tokens" "$rf/docs/done.md"' "$(grep "Tried to break" "$rf/docs/done.md")"
@@ -1332,12 +1352,18 @@ cat > "$WORK/fakeclaude" <<'EOF'
 printf '%s\n' "$*" >> "$FAKE_LOG"
 prompt=
 while [ $# -gt 0 ]; do [ "$1" = -p ] && prompt=${2:-}; shift; done
-case "${FAKE_MODE:-}" in idle) exit 0 ;; fail) echo "the model was unreachable"; exit 1 ;; esac
 # With FAKE_COST set, the session's only output is a JSON result reporting that cost, as
 # claude -p --output-format json prints.
-if [ -n "${FAKE_COST:-}" ]; then exec 3>&1 >> "$FAKE_LOG.out" 2>&1; trap 'printf "{\"type\":\"result\",\"total_cost_usd\":%s}\n" "$FAKE_COST" >&3' EXIT; fi
+if [ -n "${FAKE_COST:-}" ]; then exec 3>&1 >> "$FAKE_LOG.out" 2>&1; trap 'printf "{\"type\":\"result\",\"total_cost_usd\":%s}\n" "$FAKE_COST" >&3' EXIT
+# Otherwise it reports nothing spent, as a real session reports its cost, after its own output.
+else trap 'printf "{\"type\":\"result\",\"total_cost_usd\":0}\n"' EXIT; fi
+case "${FAKE_MODE:-}" in idle) exit 0 ;; fail) echo "the model was unreachable"; exit 1 ;; esac
 case "${FAKE_MODE:-}:$prompt" in
   nodraft:*) exit 0 ;;
+  hang:*) sleep 30; exit 0 ;;
+  onetask:*"unticked tasks"*)
+    awk '!d && /^- \[ \]/ && !/serial-build:red/ { sub(/\[ \]/, "[x]"); d = 1 } { print }' docs/plan.md > p.tmp && mv p.tmp docs/plan.md
+    git add -A && git commit -qm "one task"; exit 0 ;;
   subrecord:*"unticked tasks"*)
     sed 's/^- \[ \] Refuse/- [x] Refuse/' docs/plan.md > p.tmp && mv p.tmp docs/plan.md
     mkdir -p docs/decisions/2026 && echo "An empty name is a guest." > docs/decisions/2026/guest-greeting.txt
@@ -1395,7 +1421,20 @@ export FAKE_LOG="$WORK/fake.log" FAKE_S="$S" FAKE_RED="$ns_red" NOTE="$WORK/note
 : > "$FAKE_LOG"
 dv="$WORK/dv"
 ns_project "$dv"; ns_plan > "$dv/docs/plan.md"; commit "$dv" "Plan: first-gate"
-adv() { (cd "$dv" && SB_CLAUDE="$WORK/fakeclaude" SB_CLAUDE_ARGS="--permission-mode acceptEdits" "$SHELL_UNDER_TEST" "$S/advance.sh" "$@") > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out"); err=; }
+# with_budget ARGS: a plain run's arguments, with a budget when they name none (every run needs one).
+with_budget() { case " $* " in *" --budget "*|*" --until "*) printf '%s' "" ;; *) printf '%s' "--budget 1000" ;; esac; }
+adv() { (cd "$dv" && SB_CLAUDE="$WORK/fakeclaude" SB_CLAUDE_ARGS="--permission-mode acceptEdits" "$SHELL_UNDER_TEST" "$S/advance.sh" $(with_budget "$@") "$@") > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out"); err=; }
+dvp="$WORK/dvp"; ns_project "$dvp"; ns_plan | sed 's/^- \[ \] Refuse an empty name\./&\n- [ ] Trim the name./' | awk '{ gsub(/\\n/, "\n"); print }' > "$dvp/docs/plan.md"; commit "$dvp" "Plan: first-gate, two tasks"
+(cd "$dvp" && SB_CLAUDE="$WORK/fakeclaude" "$SHELL_UNDER_TEST" "$S/advance.sh") > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out"); err=
+expect "a run with no budget is refused, naming both ways to give one" 1 "a run needs a budget"
+check "(and it started no session)" '[ ! -s "$FAKE_LOG" ]'
+(cd "$dvp" && FAKE_MODE=onetask SB_CLAUDE="$WORK/fakeclaude" "$SHELL_UNDER_TEST" "$S/advance.sh" --budget 5 --max-steps 2) > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out"); err=
+expect "a build that ticked a task and committed may be followed by another build, as a big gate needs" 1 "limit of 2 steps"
+check "(two build sessions ran, each ticking one task)" '[ "$(grep -c "unticked tasks" "$FAKE_LOG")" -eq 2 ] && ! grep -q "^- \[ \] Trim" "$dvp/docs/plan.md"' "$(cat "$FAKE_LOG")"
+: > "$FAKE_LOG"
+(cd "$dvp" && FAKE_MODE=hang SB_STEP_TIMEOUT=2 SB_CLAUDE="$WORK/fakeclaude" "$SHELL_UNDER_TEST" "$S/advance.sh" --budget 5 --max-steps 1) > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out"); err=
+expect "a session that hangs is stopped at SB_STEP_TIMEOUT, saying so" 1 "ran past 2 seconds (SB_STEP_TIMEOUT) and was stopped"
+: > "$FAKE_LOG"
 adv --dry-run; expect "a dry run names the first step and why" 0 "would run build for first-gate"
 check "a dry run starts no session" '[ ! -s "$FAKE_LOG" ]'
 export FAKE_MODE=idle
@@ -1413,27 +1452,27 @@ adv --max-steps; expect "a limit with no number is a usage error, not a stop for
 export SB_NOTIFY='printf "%s|%s|%s" "$SB_GATE" "$SB_STEP" "$SB_ASK" > "$NOTE"'
 adv; expect "the driver stops for the owner once the gate is built, attacked and briefed" 2 "stopped for the owner at demo"
 unset SB_NOTIFY
-check "it ran the red lane and the brief in order, each as its own headless session with the owner's arguments" '[ "$(grep -c . "$FAKE_LOG")" -eq 2 ] && sed -n 1p "$FAKE_LOG" | grep -q -- "^--permission-mode acceptEdits --output-format json -p /serial-build:red$" && sed -n 2p "$FAKE_LOG" | grep -q -- "-p /serial-build:demo-brief$"' "$(cat "$FAKE_LOG")"
-check "the builder is told to park owner questions, never to guess, and to run neither the red lane nor the handoff" 'grep -q "next-step.sh" "$WORK/build.args" && grep -q " park " "$WORK/build.args" && grep -q "Do not run /serial-build:red or /serial-build:handoff" "$WORK/build.args" && grep -q "^--permission-mode acceptEdits --output-format json -p Continue the active gate" "$WORK/build.args"' "$(cat "$WORK/build.args")"
+check "it ran the red lane and the brief in order, each as its own headless session with the owner's arguments" '[ "$(grep -c . "$FAKE_LOG")" -eq 2 ] && sed -n 1p "$FAKE_LOG" | grep -q -- "^--permission-mode acceptEdits --output-format json --max-budget-usd [0-9.]* -p /serial-build:red$" && sed -n 2p "$FAKE_LOG" | grep -q -- "-p /serial-build:demo-brief$"' "$(cat "$FAKE_LOG")"
+check "the builder is told to park owner questions, never to guess, and to run neither the red lane nor the handoff" 'grep -q "next-step.sh" "$WORK/build.args" && grep -q " park " "$WORK/build.args" && grep -q "Do not run /serial-build:red or /serial-build:handoff" "$WORK/build.args" && grep -q "^--permission-mode acceptEdits --output-format json --max-budget-usd [0-9.]* -p Continue the active gate" "$WORK/build.args"' "$(cat "$WORK/build.args")"
 check "the owner is told through SB_NOTIFY, with the gate, the step and the question" 'grep -q "^first-gate|demo|Run the steps left for you" "$NOTE"' "$(cat "$NOTE" 2>/dev/null)"
 : > "$FAKE_LOG"
 dv3="$WORK/dv3"
 ns_project "$dv3"; ns_plan > "$dv3/docs/plan.md"; commit "$dv3" "Plan: first-gate"
 export FAKE_MODE=decide
-(cd "$dv3" && SB_CLAUDE="$WORK/fakeclaude" "$SHELL_UNDER_TEST" "$S/advance.sh") > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out"); err=
+(cd "$dv3" && SB_CLAUDE="$WORK/fakeclaude" "$SHELL_UNDER_TEST" "$S/advance.sh" --budget 1000) > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out"); err=
 unset FAKE_MODE
 expect "a build that decided for the owner stops the driver before the red lane runs" 2 "changed what only the owner decides"
 check "it names the decision record and the changed plan, and ran nothing after the build" 'printf "%s" "$out" | grep -q "^docs/decisions/2026-10-02-guest-greeting.md$" && printf "%s" "$out" | grep -q "^docs/plan.md (a task, the acceptance" && [ "$(grep -c . "$FAKE_LOG")" -eq 1 ]' "$out"
 : > "$FAKE_LOG"
 dv2="$WORK/dv2"
 ns_project "$dv2"
-(cd "$dv2" && SB_CLAUDE="$WORK/fakeclaude" "$SHELL_UNDER_TEST" "$S/advance.sh") > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out"); err=
+(cd "$dv2" && SB_CLAUDE="$WORK/fakeclaude" "$SHELL_UNDER_TEST" "$S/advance.sh" --budget 1000) > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out"); err=
 expect "with no plan, the driver drafts the next gate's plan in its own worktree and stops for the owner's approval" 2 "stopped for the owner at gate"
 check "the draft session ran outside the project, and the project has no plan of its own yet" 'grep -q -- "-p /serial-build:gate --draft first-gate$" "$FAKE_LOG" && [ ! -f "$dv2/docs/plan.md" ]'
 script "$dv2" plan-draft.sh drop first-gate
 
 echo "-- advance --until: the driver takes the sticks until a named gate has shipped"
-drive() { _d=$1; shift; (cd "$_d" && SB_CLAUDE="$WORK/fakeclaude" "$SHELL_UNDER_TEST" "$S/advance.sh" "$@") > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out"); err=; }
+drive() { _d=$1; shift; (cd "$_d" && SB_CLAUDE="$WORK/fakeclaude" "$SHELL_UNDER_TEST" "$S/advance.sh" $(with_budget "$@") "$@") > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out"); err=; }
 fresh() { ns_project "$1"; ns_plan > "$1/docs/plan.md"; [ "${2:-}" = uncommitted ] || commit "$1" "Plan: first-gate"; : > "$FAKE_LOG"; }
 do_="$WORK/do"
 ns_project "$do_"
@@ -1582,7 +1621,7 @@ check "--order splits the spend between Claude sessions and services" 'printf "%
 script "$sp" advance.sh --stop-order
 
 echo "-- advance: what an adversarial review found, each kept closed"
-drive() { _d=$1; shift; (cd "$_d" && SB_CLAUDE="$WORK/fakeclaude" "$SHELL_UNDER_TEST" "$S/advance.sh" "$@") > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out"); err=; }
+drive() { _d=$1; shift; (cd "$_d" && SB_CLAUDE="$WORK/fakeclaude" "$SHELL_UNDER_TEST" "$S/advance.sh" $(with_budget "$@") "$@") > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out"); err=; }
 fresh() { ns_project "$1"; ns_plan > "$1/docs/plan.md"; [ "${2:-}" = uncommitted ] || commit "$1" "Plan: first-gate"; : > "$FAKE_LOG"; }
 fresh "$WORK/dv4"; export FAKE_MODE=dirtyred; drive "$WORK/dv4"; unset FAKE_MODE
 expect "the red lane is never paid for twice in one run, whatever ran between" 1 "red already ran for first-gate in this run"
