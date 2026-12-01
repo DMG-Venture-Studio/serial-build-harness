@@ -146,7 +146,7 @@ script "$proj" check-config.sh
 expect "check-config accepts the written config" 0 "OK"
 script "$proj" check-canon.sh
 expect "check-canon passes on the scaffold" 0 "PASS  every roadmap gate has"
-terms=$(grep -rniwE 'phase|scene|scenes|audio|spanish|entender|fili|swift' "$proj" "$P" "$REPO/README.md" --exclude-dir=.git | grep -v 'LICENSE')
+terms=$(grep -rniwE 'phase|scene|scenes|audio|spanish|entender|fili|swift' "$proj" "$P" "$REPO/README.md" --exclude-dir=.git --exclude-dir=results | grep -v 'LICENSE')
 check "no source-project terms in the scaffold, the plugin, or the README" '[ -z "$terms" ]' "$terms"
 render "$FIX/answers.json" "$proj" --dry-run
 case "$out" in *"(new)"*|*"(exists, kept)"*|*append*) no "a second render marks every file same" "$out" ;; *) ok "a second render marks every file same" ;; esac
@@ -1975,6 +1975,7 @@ pv=$(jget "$P/.claude-plugin/plugin.json" version)
 mv_=$(jget "$REPO/.claude-plugin/marketplace.json" plugins.0.version)
 check "plugin.json and the marketplace entry carry the same version ($pv, $mv_)" '[ -n "$pv" ] && [ "$pv" = "$mv_" ]'
 
+check "the model evals are cases the eval runner reads, each with a fixture and graders, and their results stay out of git" 'for c in demo-runner advise; do [ -f "$P/evals/$c/prompt.md" ] && [ -f "$P/evals/$c/case.yaml" ] && ls "$P/evals/$c/graders/"*.md >/dev/null 2>&1 || exit 1; done && grep -qx "results/" "$P/evals/.gitignore"'
 echo "-- the README"
 check "a one-page owner's guide names the two stops and the commands they type, and the README sends newcomers to it" '[ -f "$REPO/OWNER-GUIDE.md" ] && grep -q "^## Your two stops per gate" "$REPO/OWNER-GUIDE.md" && for c in scope advance intake handoff; do grep -q "/serial-build:$c" "$REPO/OWNER-GUIDE.md" || exit 1; done && grep -q "(OWNER-GUIDE.md)" "$REPO/README.md" && [ "$(wc -w < "$REPO/OWNER-GUIDE.md")" -lt 800 ]'
 fields=$(grep -o '^| `[a-z_.]*`' "$P/skills/scope/references/config.md" | tr -d '|` ')

@@ -412,13 +412,27 @@ fails, the stop hook points it out once per change to the code, not at every tur
 ## Developing the plugin
 
 ```
-sh tests/run.sh          # every hook and script, driven the way Claude Code drives them
-sh tests/run.sh dash     # the same under dash, to prove the scripts are POSIX and not bash
+sh tests/all.sh          # every hook and script, under sh and dash at once (the merge check)
+sh tests/run.sh dash     # one shell only: the shell under test is the argument, not the interpreter
 claude plugin validate --strict .
 claude plugin validate --strict plugins/serial-build
 ```
 
-`tests/` sits outside `plugins/serial-build/`, so none of it is installed with the plugin.
+`tests/` sits outside `plugins/serial-build/`, so none of it is installed with the plugin. The suite
+runs its sections in order on shared fixtures (a gate is built, attacked, shipped, released), so it
+has no way to run one section alone; `tests/all.sh` runs the two shells side by side instead.
+
+Once per release, never on a schedule, the model evals in `plugins/serial-build/evals/` run the
+agents for real on the smallest model: the demo-runner runs a brief whose break step fails, and
+advice ends with the one command that takes it. About two cents a run:
+
+```
+claude plugin eval plugins/serial-build --runs 1 --model claude-haiku-5-5 --scaffold \
+  --trust-plugin --no-publish --ablation none --allow-tools Bash Write Edit --max-cost-usd 1
+```
+
+They score a model's behaviour, so a miss is a finding to read, not a merge gate: on 1 December
+2026 the smallest model put a note after advice's closing command, which the skill forbids.
 
 Every change that ships bumps `version` in `plugins/serial-build/.claude-plugin/plugin.json` and
 in the plugin's entry in `.claude-plugin/marketplace.json` (the tests check they agree). Claude
