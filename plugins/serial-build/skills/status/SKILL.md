@@ -1,6 +1,6 @@
 ---
 name: status
-description: Say where the project stands, in the four places a product or roadmap update asks about - what is in production (by release), what is staged on staging and why, what is in flight and in which step, and the backlog - plus open questions and what is billing. Also writes a roadmap update or a product update email from that, on request. Use when the owner asks what is going on, for a status, a roadmap update, a product update, release notes for people, or a summary across the project.
+description: Say what is in production, staged, in flight and in the backlog, plus open questions and spend; write roadmap or product updates from it. Use when the owner asks for status or an update.
 argument-hint: Optional "roadmap update", "product update" (an email draft), or who it is for
 ---
 

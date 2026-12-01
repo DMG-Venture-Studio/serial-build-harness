@@ -1,6 +1,6 @@
 ---
 name: release
-description: Lead a release of everything the owner has accepted, from proposal to production. The release is the newest commit with no gate in flight, not the tip of main, so a release never carries a gate still being built (where production deploys from main, that gate's merged work is live anyway, and the status view says so). It checks staging, proposes the version and what it carries, and on the owner's yes tags it, promotes it through the project's promote command, and verifies production. Use when gates have shipped since the last release, when the driver says a release is ready, or when the owner asks to release.
+description: Propose a release of what the owner accepted, check staging, and on their yes tag and promote it to production. Use when gates have shipped since the last release or the owner asks to release.
 argument-hint: Optional previous tag to release from, default the newest v* tag
 ---
 
