@@ -309,6 +309,22 @@ sb_threat_model() {
   printf '%s\n' "$_sb_tt" | sed '/[^[:space:]]/,$!d'
 }
 
+# The plan's task lines, read one way everywhere. A task is a list item ("-", "*", "+", "1.",
+# "1)"), indented or not, opening with a checkbox: "[ ]" (any spaces inside, or none) is open,
+# "[x]" or "[X]" is done. Only the plan's top block, before its first "## " section, holds tasks.
+SB_TASK_RE='^[ \t]*([-*+]|[0-9]+[.)])[ \t]+\[[ \txX]*\]'
+# sb_unticked: the text of each open task in the plan on stdin, after its checkbox.
+sb_unticked() {
+  SB_TASK_RE=$SB_TASK_RE awk 'BEGIN { re = ENVIRON["SB_TASK_RE"] } /^## / { exit }
+    match($0, re) { box = substr($0, 1, RLENGTH); if (box !~ /[xX]\]$/) { t = substr($0, RLENGTH + 1); sub(/^[ \t]+/, "", t); print t } }'
+}
+# sb_task_shapes: top-block lines that look like a task but are not one the scripts read (a
+# checkbox with no list marker, or no space after the marker), each as "line<TAB>text".
+sb_task_shapes() {
+  SB_TASK_RE=$SB_TASK_RE awk 'BEGIN { re = ENVIRON["SB_TASK_RE"] } /^## / { exit }
+    /^[ \t]*([-*+]|[0-9]+[.)])?[ \t]*\[[ \txX]*\]/ && !match($0, re) { print NR "\t" $0 }'
+}
+
 # sb_hash: a short checksum of stdin.
 sb_hash() {
   cksum | awk '{print $1 "-" $2}'

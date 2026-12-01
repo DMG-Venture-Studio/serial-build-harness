@@ -156,7 +156,8 @@ fi
 
 # red_clear: the red lane's record lets the gate ship (red-status.sh remembers
 # its verdict for an unchanged tree, so asking twice does not re-run it).
-red_clear() { sh "$SB_PLUGIN/scripts/red-status.sh" "$SB_ROOT" >/dev/null 2>&1; }
+# ship-gate.sh has just run the red lane's check itself when it asks, so it skips the re-run.
+red_clear() { [ -n "${SB_SHIP_RED_CLEAR:-}" ] || sh "$SB_PLUGIN/scripts/red-status.sh" "$SB_ROOT" >/dev/null 2>&1; }
 # Files changed or new outside docs/, which the red lane and the brief have not
 # seen. The folder litter a file browser leaves is not the project's work.
 code_changes() { sb_changed_files | grep -v -e '^docs/' -e '^\.DS_Store$' -e '/\.DS_Store$'; }
@@ -265,7 +266,7 @@ if [ -f "$plan" ]; then
   fi
   # The red task is the red lane's to finish, not the builder's; a task marked (owner) is
   # one only a person can do, so it holds acceptance, not the red lane or the demo brief.
-  left=$(top | grep '^- \[ \]' | grep -v 'serial-build:red' | grep -c -v '^- \[ \] (owner)')
+  left=$(sb_unticked < "$plan" | grep -v 'serial-build:red' | grep -c -v '^(owner)')
   if [ "$left" -gt 0 ]; then
     say build no "$left task(s) in docs/plan.md are not ticked" "build: work through the unticked tasks in docs/plan.md, ticking each as it is done"
   fi
@@ -331,7 +332,7 @@ if [ -f "$plan" ]; then
       "read the report under \"## Agent demo\" in docs/plan.md: a brief that is wrong is fixed and /serial-build:demo-brief run again; a product that is wrong is a red finding, through /serial-build:red" \
       "A newcomer agent ran the demo and a step failed; its report is under \"## Agent demo\" in docs/plan.md. Is the brief wrong, or the product?"
   fi
-  owner_left=$(top | grep '^- \[ \] (owner)' | sed 's/^- \[ \] (owner)[[:space:]]*//')
+  owner_left=$(sb_unticked < "$plan" | sed -n 's/^(owner)[[:space:]]*//p')
   if [ -n "$owner_left" ]; then
     say owner-task yes "the gate is built, attacked and briefed, and $(printf '%s\n' "$owner_left" | grep -c .) task(s) only the owner can do are not ticked" \
       "the owner does each, then ticks it in docs/plan.md (or says the result, and a session records it and ticks it)" \

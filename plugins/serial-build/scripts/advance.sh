@@ -31,8 +31,9 @@
 #
 # It stops, saying why, when: the owner is needed (a plan to approve, a parked
 # question, a red-lane choice, the demo); nothing is left to run; the ledger
-# calls for a step this run has already run (so no step is paid for twice in one
-# run, whatever ran between); a session exits non-zero; a draft session ends
+# calls again for a step that, in this run, ran and moved nothing (no new commit, no task
+# ticked), so no fruitless step is paid for twice; a session exits non-zero, or runs past
+# SB_STEP_TIMEOUT seconds (default 7200; 0 for none); a draft session ends
 # without saving its plan; or --max-steps (default 12) is reached.
 #
 # A build session is told to park a question only the owner can answer, never
@@ -112,6 +113,10 @@ if [ "$show" = --order ]; then
   exit 0
 fi
 [ -n "$budget" ] || budget=$(sb_get "$SB_CFG" standing.spend_usd 2>/dev/null) || budget=
+# Every run spends, so every run has a limit: the sessions it starts are capped by it.
+if [ -z "$budget" ] && [ -z "$dry" ]; then
+  printf 'advance: a run needs a budget: pass --budget <dollars>, or set "standing.spend_usd" in .claude/serial-build.json. Each session it starts may spend only what is left of it.\n' >&2; exit 1
+fi
 if [ -n "$until" ]; then
   sb_roadmap_gate "$until" \
     || { printf 'advance: %s is not a gate in docs/roadmap.md, written out or as a Later line; name the gate to build until.\n' "$until" >&2; exit 1; }
@@ -171,9 +176,9 @@ notify() {
 # Ticks (nested ones too), trailing spaces, and parked questions are not changes;
 # a recorded answer is, since only next-step.sh answer writes one, on their words.
 plan_scope() {
-  awk '/^## / { exit }
+  SB_TASK_RE=$SB_TASK_RE awk 'BEGIN { re = ENVIRON["SB_TASK_RE"] } /^## / { exit }
     { s = tolower($0); gsub(/^[ \t*]+/, "", s); if (s ~ /^ask first([:*]|$)/) next }
-    { if (match($0, /^[ \t]*- \[[xX]\]/)) $0 = substr($0, 1, RLENGTH - 2) " ]" substr($0, RLENGTH + 1)
+    { if (match($0, re)) { box = substr($0, 1, RLENGTH); sub(/\[[ \txX]*\]$/, "[ ]", box); $0 = box substr($0, RLENGTH + 1) }
       sub(/[ \t]+$/, ""); print }' | sed '/^$/d'
 }
 # owner_state: one "name<TAB>checksum" line per thing only the owner (or, for the
@@ -195,6 +200,8 @@ owner_changes() {
     $1 == "B" { b[$2] = $3 } $1 == "A" { a[$2] = $3 }
     END { for (k in b) if (!(k in a) || a[k] != b[k]) print k; for (k in a) if (!(k in b)) print k }' | LC_ALL=C sort -u
 }
+# progress: the commit checked out and the plan's open tasks, so a step's progress can be told.
+progress() { printf '%s %s' "$(git rev-parse -q --verify HEAD 2>/dev/null)" "$([ -f docs/plan.md ] && sb_unticked < docs/plan.md | grep -c .)"; }
 # run_step DIR PROMPT: one headless session in DIR; its output goes to a log.
 # The session reports its cost when its output is JSON, so the driver asks for that
 # unless the owner's arguments already choose a format.
@@ -210,7 +217,17 @@ run_step() {
     [ -n "$budget" ] && cap="--max-budget-usd $(awk -v b="$budget" -v t="$(total)" 'BEGIN { r = b - t; if (r < 0) r = 0; printf "%.2f", r }')" ;;
   esac
   # shellcheck disable=SC2086
-  (cd "$1" && set -f && "$claude" ${SB_CLAUDE_ARGS:-} $fmt $cap -p "$2") > "$log" 2>&1 < /dev/null
+  (cd "$1" && set -f && exec "$claude" ${SB_CLAUDE_ARGS:-} $fmt $cap -p "$2") > "$log" 2>&1 < /dev/null &
+  _pid=$!
+  # A session that hangs is stopped after SB_STEP_TIMEOUT seconds; stock macOS has no timeout(1).
+  _limit=${SB_STEP_TIMEOUT:-7200} _t=0 timed_out=
+  if [ "$_limit" -gt 0 ] 2>/dev/null; then
+    while kill -0 "$_pid" 2>/dev/null; do
+      sleep 1; _t=$((_t + 1))
+      if [ "$_t" -ge "$_limit" ]; then timed_out=1; kill -TERM "$_pid" 2>/dev/null; sleep 5; kill -KILL "$_pid" 2>/dev/null; break; fi
+    done
+  fi
+  wait "$_pid"
 }
 # cost_of LOG: the dollars the session reported, or empty when it reported none.
 cost_of() { grep '^{' "$1" 2>/dev/null | tail -n 1 | LC_ALL=C awk -f "$SB_SCRIPTS/json.awk" 2>/dev/null | awk -F '\t' '$1 == "total_cost_usd" { print $2; exit }'; }
@@ -269,7 +286,7 @@ while :; do
     *) printf '%s\n' "$state"; exit 1 ;;
   esac
   case "$seen" in *"|$step:$gate|"*)
-    printf 'advance: stopped: %s already ran for %s in this run, and the ledger calls for it again (%s). No step is paid for twice in one run; read the logs in %s\n' "$step" "$gate" "$why" "$logs"
+    printf 'advance: stopped: %s already ran for %s in this run without moving anything (no new commit, no task ticked), and the ledger calls for it again (%s). A step that made no progress is not paid for twice in one run; read the logs in %s\n' "$step" "$gate" "$why" "$logs"
     notify "The $step step for $gate ran and the ledger calls for it again: $why"; exit 1 ;;
   esac
   if [ -n "$budget" ] && [ -z "$dry" ] && awk -v s="$(total)" -v b="$budget" 'BEGIN { exit !(s + 0 >= b + 0) }'; then
@@ -309,6 +326,7 @@ while :; do
   # No session changes the standing order: only the owner gives, raises or withdraws it.
   [ -f "$order" ] && order_before=$(grep -v '^spent=' "$order" | sb_hash)
   spend_lines=$(wc -l < "$(sb_spend_file)" 2>/dev/null || echo 0)
+  progress_before=$(progress)
   run_step "$dir" "$prompt"; rc=$?
   # Anything the session started that keeps billing more than a dollar a day: the owner hears now.
   over=$(tail -n "+$((spend_lines + 1))" "$(sb_spend_file)" 2>/dev/null | awk -F '\t' '$4 == "per-day" && $3 + 0 > 1 { printf "%s%s ($%s/day)", (n++ ? "; " : ""), $5, $3 }')
@@ -349,6 +367,10 @@ while :; do
       notify "The $step session for $gate changed what only you decide: $(printf '%s' "$decided" | tr '\n' ';')"; exit 2
     fi
   fi
+  if [ -n "$timed_out" ]; then
+    printf 'advance: stopped: the %s session for %s ran past %s seconds (SB_STEP_TIMEOUT) and was stopped. Its output is in %s\n' "$step" "$gate" "${SB_STEP_TIMEOUT:-7200}" "$log"
+    notify "The $step session for $gate ran past its time limit and was stopped."; exit 1
+  fi
   if [ "$rc" -ne 0 ]; then
     printf 'advance: stopped: the %s session exited with an error. Its output is in %s\n' "$step" "$log"
     tail -n 5 "$log" 2>/dev/null | sed 's/^/  /'
@@ -369,5 +391,7 @@ while :; do
     printf 'advance: stopped: the draft session for %s ended without saving a plan. Its output is in %s\nDrop the unsaved draft before drafting again: sh "%s/scripts/plan-draft.sh" drop %s\n' "$gate" "$log" "$SB_PLUGIN" "$gate"
     notify "The draft session for $gate ended without saving a plan."; exit 1
   fi
-  seen="$seen$step:$gate|"
+  # A session that moved the work (a new commit, a task ticked) may be followed by another of
+  # the same step, as a big build needs; one that moved nothing is not paid for again.
+  [ "$(progress)" = "$progress_before" ] && seen="$seen$step:$gate|"
 done
