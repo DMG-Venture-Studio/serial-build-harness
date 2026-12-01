@@ -15,8 +15,23 @@ path=$(sb_get "$input" tool_input.file_path) || path=$(sb_get "$input" tool_inpu
 rel=$(sb_rel "$path")
 case "$rel" in /*|.claude/worktrees/*) exit 0 ;; esac
 
+# An edit to the code after the demo was verified (the brief marked, the agent's run recorded)
+# leaves those marks behind the code. Say so once per mark, as it happens, so a fix made during
+# the owner's demo is expected to be re-verified at handoff rather than found refused there.
+notice=
+case "$rel" in docs/*) ;; *)
+  if [ -f "$SB_ROOT/docs/plan.md" ] && at=$(sed -n 's/^Refreshed: red clear at \([0-9a-f]\{7,40\}\)\.$/\1/p' "$SB_ROOT/docs/plan.md" | tail -n 1) && [ -n "$at" ]; then
+    seen="$(sb_state_dir)/drift-noticed-$at"
+    if [ ! -f "$seen" ]; then
+      mkdir -p "$(sb_state_dir)" 2>/dev/null && : > "$seen" 2>/dev/null
+      notice="serial-build: $rel changed after the demo was verified (brief refreshed at $at). Before shipping, /serial-build:handoff re-verifies the change: the red lane on what changed where its record is stale, then the demo brief and the demo-runner agent's run; the owner's acceptance sentence still stands unless a check fails. next-step.sh drift lists what changed."
+    fi
+  fi ;;
+esac
+say_notice() { [ -n "$notice" ] && printf '{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"%s"}}\n' "$notice"; return 0; }
+
 n=$(sb_count "$SB_CFG" checks.on_edit)
-[ "$n" -gt 0 ] || exit 0
+[ "$n" -gt 0 ] || { say_notice; exit 0; }
 out=$(mktemp "${TMPDIR:-/tmp}/sb-edit.XXXXXX") || exit 0
 trap 'rm -f "$out"' EXIT
 status=0
@@ -32,4 +47,5 @@ while [ "$i" -lt "$n" ]; do
     status=2
   fi
 done
+[ "$status" -eq 0 ] && say_notice
 exit $status

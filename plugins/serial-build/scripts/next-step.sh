@@ -49,6 +49,13 @@
 #     refuses unless the brief is marked fresh on this code. Like the brief's
 #     mark, it counts until a file outside docs/ changes or appears.
 #
+#   next-step.sh drift
+#     What changed in the code since the demo was verified: the commits the demo
+#     brief was refreshed on and the demo-runner agent ran on, and every file outside
+#     docs/ changed since (committed or not). Exit 0: nothing changed, the marks hold.
+#     1: something changed, or the demo was never verified on this gate; it says which,
+#     so a fix made during the owner's demo is re-verified rather than refused.
+#
 #   next-step.sh spend <dollars> "<what>" [--per-day]
 #   next-step.sh spend --stopped "<what>"
 #   next-step.sh spend --list
@@ -71,7 +78,7 @@ set -u
 SB_PLUGIN=$(cd "$(dirname "$0")/.." && pwd)
 . "$SB_PLUGIN/scripts/lib.sh"
 mode=step
-case "${1:-}" in park|answer|mark-brief|mark-agent-demo|spend) mode=$1; shift ;; esac
+case "${1:-}" in park|answer|mark-brief|mark-agent-demo|spend|drift) mode=$1; shift ;; esac
 if [ "$mode" = step ]; then root=${1:-$(sb_project_root)}; else root=$(sb_project_root); fi
 cd "$root" || exit 1
 SB_ROOT=$(pwd)
@@ -88,6 +95,23 @@ commit_plan() {
 top() { awk '/^## / { exit } { print }' "$plan"; }
 ASKED='function asked(s) { s = tolower(s); gsub(/^[ \t*]+/, "", s); return s ~ /^ask first([:*]|$)/ }'
 
+if [ "$mode" = drift ]; then
+  [ -f "$plan" ] || refuse "no docs/plan.md, so no gate in flight"
+  in_git || refuse "not a git repository, so there is no commit to compare with"
+  b=$(sed -n 's/^Refreshed: red clear at \([0-9a-f]\{7,40\}\)\.$/\1/p' "$plan" | tail -n 1)
+  a=$(sed -n 's/^Agent demo ran at \([0-9a-f]\{7,40\}\): .*/\1/p' "$plan" | tail -n 1)
+  printf 'brief refreshed at: %s\nagent demo ran at: %s\n' "${b:-never}" "${a:-never}"
+  base=${a:-$b}
+  if [ -z "$base" ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+    echo "drift: unverified (the demo brief was never marked on this gate's code; /serial-build:demo-brief verifies it)"; exit 1
+  fi
+  changed=$( { git diff --name-only "$base" -- . ':(exclude)docs'; code_changes; } 2>/dev/null | sort -u | sed '/^$/d')
+  if [ -z "$changed" ]; then echo "drift: none"; exit 0; fi
+  printf 'drift: %s file(s) outside docs/ changed since the demo was verified at %s:\n' "$(printf '%s\n' "$changed" | grep -c .)" "$base"
+  printf '%s\n' "$changed" | sed 's/^/  /'
+  git diff --stat "$base" -- . ':(exclude)docs' 2>/dev/null | tail -n 1 | sed 's/^ */  (/; s/$/, committed)/'
+  exit 1
+fi
 if [ "$mode" = spend ]; then
   sf=$(sb_spend_file); mkdir -p "${sf%/*}" 2>/dev/null
   TAB=$(printf '\t')

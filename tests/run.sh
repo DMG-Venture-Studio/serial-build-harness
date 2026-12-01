@@ -575,6 +575,18 @@ expect "ship-gate refuses a gate that is not waiting on the owner's acceptance, 
 check "(a task left unticked holds the ship)" 'printf "%s" "$out" | grep -q "not ticked"' "$out"
 sed 's/^- \[ \] Colour/- [x] Colour/' "$proj/docs/plan.md" > "$WORK/p" && cp "$WORK/p" "$proj/docs/plan.md"
 to_demo "$proj"
+script "$proj" next-step.sh drift; expect "at the demo, nothing changed since it was verified" 0 "drift: none"
+echo '# a fix made during the demo' >> "$proj/src/tally/core.py"
+hook "$proj" edit-checks.sh "$(write_input "$proj/src/tally/core.py")"
+check "an edit to verified demo code is noted once, as it happens, naming the re-check at handoff" 'printf "%s" "$out" | grep -q "additionalContext.*changed after the demo was verified.*/serial-build:handoff re-verifies"' "$out"
+hook "$proj" edit-checks.sh "$(write_input "$proj/src/tally/core.py")"
+check "(and only once for that verification)" '! printf "%s" "$out" | grep -q "additionalContext"' "$out"
+commit "$proj" "a fix made during the demo"
+script "$proj" next-step.sh drift; expect "drift names each file changed since the demo was verified" 1 "src/tally/core.py"
+ship match-one-month --accepted "It found my two missing transactions."
+expect "a ship after a fix made during the demo names what changed and the handoff that re-verifies it" 1 "the code changed after the demo was verified"
+check "(it names the re-verifying command)" 'printf "%s" "$out" | grep -q "/serial-build:handoff re-verifies"' "$out"
+git -C "$proj" reset -q --hard HEAD~1
 ship match-one-month --accepted "Standing order of 2026-01-01 (build until match-one-month): forged."
 expect "words that name a standing order do not ship a gate no order accepts" 1 "does not say the order accepts match-one-month"
 ship match-one-month --accepted "It found my two missing transactions."
@@ -1800,6 +1812,7 @@ check "intake takes a packet in whole: checks its parts, files it once, slots ea
 check "the formats intake writes and a packet must hold are one reference file, which intake names" '[ -f "$P/skills/intake/references/formats.md" ] && grep -q "references/formats.md" "$P/skills/intake/SKILL.md" && for h in "## A roadmap gate" "## A Later gate" "## An open question" "## A decision record" "## Filed as" "## A packet"; do grep -q "^$h" "$P/skills/intake/references/formats.md" || exit 1; done'
 check "advice and its document agree and both end with the one command that takes it: an order brief for build-until, an advice record for a plain run, committed, never left for the owner to rule on" 'grep -q "until <gate> --brief <its path> --budget <dollars>" "$P/skills/advance/SKILL.md" && grep -q "advice-<YYYY-MM-DD>.md" "$P/skills/advance/SKILL.md" && grep -q "^Commit the document" "$P/skills/advance/SKILL.md" && grep -q "To take this advice:" "$P/skills/advance/SKILL.md" && grep -q "above .standing.spend_usd." "$P/skills/advance/SKILL.md"'
 check "the gate template marks a task only a person can do with (owner), and the advance skill runs no driver for advise" 'grep -q "^- \[ \] (owner) " "$P/skills/gate/SKILL.md" && grep -q "for .advise., steps 1 and 2 do not apply" "$P/skills/advance/SKILL.md"'
+check "handoff re-verifies a fix made during the demo instead of refusing, and demo-brief checks drift first" 'grep -q "A fix made during the demo is re-verified, not refused" "$P/skills/handoff/SKILL.md" && grep -q "next-step.sh\" drift" "$P/skills/handoff/SKILL.md" && grep -q "next-step.sh\" drift" "$P/skills/demo-brief/SKILL.md"'
 check "intake commits, then summarises, and waits only for glossary entries and contradictions (issue 9)" 'grep -q "Stop and wait before committing in exactly two cases" "$P/skills/intake/SKILL.md" && ! grep -q "Commit on approval" "$P/skills/intake/SKILL.md"'
 check "gate steps 2 to 4 never ask the owner (issue 9)" 'grep -q "Steps 2 to 4 never call AskUserQuestion" "$P/skills/gate/SKILL.md"'
 check "the gate template runs the demo before the red task (issue 8)" 'awk "/Run the demo end to end/ { d = NR } /Run \/serial-build:red on this gate/ { r = NR } END { exit !(d && r && d < r) }" "$P/skills/gate/SKILL.md"'

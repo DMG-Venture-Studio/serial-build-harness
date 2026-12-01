@@ -50,6 +50,19 @@ re-pinned only through `/serial-build:red`). Say which, in one line, consequence
 
 ## 3. Ship or record state
 
+**A fix made during the demo is re-verified, not refused.** Before shipping, run
+`sh "${CLAUDE_PLUGIN_ROOT}/scripts/next-step.sh" drift`. When it says `drift: none`, go on. When
+code changed after the demo was verified (the owner hit something, it was fixed, they ran it
+again and said the sentence), the owner's sentence stands; what is stale is the checking. Tell
+the owner in one line what changed and that it is being re-checked, then, without asking them:
+commit the change per the project's commit policy; if `red-status.sh` now says the red record is
+not clear for this tree, run `/serial-build:red` (a delta run, on what changed); run
+`/serial-build:demo-brief` to refresh the brief and have the demo-runner re-run it on the new
+code. Then ship with the sentence they already said. Stop for the owner only if one of those
+fails, or if the change alters what the acceptance sentence speaks to beyond what they ran after
+the fix: say which, consequence first. `drift: unverified` (a plan from before the brief was
+marked) takes the same path: `/serial-build:demo-brief`, then ship.
+
 - **Ship the gate only when the owner ran its demo on the running product this session,
   including its break step, and said its acceptance sentence.** The demo-runner agent's passing
   run of the mechanical steps counts as part of that demo; when the plan says `Demo by: agent`,

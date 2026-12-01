@@ -283,6 +283,13 @@ case "$accepted" in
       || refuse "these words name a standing order, but next-step.sh does not say the order accepts $slug with them (its step: ${nstep:-none}, because $nwhy)" ;;
   *)
     case "$nstep" in demo|accept) ;; *)
+      # A fix made during the owner's demo left the brief and the agent's run behind the code:
+      # name what changed and the command that re-verifies it, so the owner need not start over.
+      if drift=$(sh "$SB_PLUGIN/scripts/next-step.sh" drift 2>/dev/null); then :; elif printf '%s\n' "$drift" | grep -q '^drift: [0-9]'; then
+        refuse "the code changed after the demo was verified, so $slug is not shipped on code nobody checked:
+$(printf '%s\n' "$drift" | sed -n '/^drift:/,$p')
+/serial-build:handoff re-verifies the change (the red lane on what changed where its record is stale, then the demo brief and the agent's run) and ships on the owner's sentence already given; the owner is asked again only if a check fails."
+      fi
       refuse "$slug is not waiting on the owner's acceptance: next-step.sh says the next step is ${nstep:-none}, because $nwhy. The owner accepts only once the gate is built, attacked and briefed." ;;
     esac ;;
 esac
