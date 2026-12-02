@@ -46,7 +46,7 @@ fi
 # Standing approvals: what the owner decided once so no session asks again.
 sp=$(sb_get "$cfg" standing.spend_usd) || sp=
 if [ -n "$sp" ]; then
-  case "$sp" in *[!0-9.]*|.*|*.*.*) err "\"standing.spend_usd\" must be a number of dollars, such as 10" ;; *) say "standing spend: up to \$$sp per task without asking; the driver stops a standing order at it" ;; esac
+  case "$sp" in *[!0-9.]*|.*|*.*.*) err "\"standing.spend_usd\" must be a number of dollars, such as 10" ;; *) say "standing spend: up to \$$sp per task of third-party spend (services, infrastructure, paid APIs) without asking, and the driver's default budget for it; Claude sessions bill nothing and are never counted" ;; esac
 fi
 na=$(sb_count "$cfg" standing.approvals)
 i=0

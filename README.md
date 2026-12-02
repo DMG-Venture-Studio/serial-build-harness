@@ -115,12 +115,12 @@ that need no owner can be run by a driver, started with `/serial-build:advance`:
 **Build until a gate.** Before it runs, `/serial-build:advance until <gate>` writes an order
 brief for every gate up to that one: the finished output expected (product, technical,
 architecture), who runs each demo and why, each decision fork it can already see with its
-recommendation (put to the owner then, so the run need not stop for it), and anything it expects
-to cost. The owner confirms the brief, and that confirmation is their per-gate yes for every
+recommendation (put to the owner then, so the run need not stop for it), and any third-party
+spend it expects. The owner confirms the brief, and that confirmation is their per-gate yes for every
 `Demo by: agent` it lists. `/serial-build:advance advise` writes the same brief across the
 roadmap with a recommendation of how far to drive autonomously, and gives no order. It commits
 that document and ends it, and its reply, with the one command that takes the advice: `until
-<gate> --brief <that brief>` when it recommends an order, a plain run's `--max-steps`/`--budget`
+<gate> --brief <that brief>` when it recommends an order, a plain run's `--max-steps`
 when an order would buy nothing (written then as an advice record, not an order brief). The confirmed
 order (`advance.sh --until <gate> --brief <path>`) is the
 owner's standing order: the driver takes the sticks until that gate has shipped, through every
@@ -131,11 +131,7 @@ says so for that gate, once the agent's run of the whole demo passed (a draft pr
 agent's demo the brief did not list stops for the owner); that gate's done entry says the order accepted it and that the
 owner did not run the demo. Everything else still stops it: a question a builder parked, a
 red-lane choice (a technical fork), a failed agent demo, a demo that needs the owner's
-judgement, a build that changed what only the owner decides. An order needs a budget
-(`--budget`, or `standing.spend_usd` in the config). The driver asks each session for JSON output
-so it can read the measured cost, keeps the order's spend with the order, and stops before a step
-once it has reached the budget. Each session is started with only what is left of the budget
-(`claude --max-budget-usd`), so a single long session cannot run past it between those checks. The order outlives the run that gave it, until its gate ships;
+judgement, a build that changed what only the owner decides. The order outlives the run that gave it, until its gate ships;
 `--order` shows it and `--stop-order` withdraws it.
 
 **Standing approvals.** What the owner decided once, so no session asks again:
@@ -144,14 +140,19 @@ throwaway repositories, delete stale worktrees and test databases), and `standin
 Session start lists them, the driver appends them to every headless session's prompt, and
 `/serial-build:scope` asks for them up front.
 
-**The budget covers everything billed.** Claude sessions report their own cost; anything else a
-session spends (a database, a hosted service, a domain, recurring ones included) it estimates
-before creating and records with `next-step.sh spend <dollars> "<what>" [--per-day]`. That
-refuses a spend the budget cannot cover (the order's remaining budget, else `standing.spend_usd`
-for one item), so the session parks the question instead. A per-day item counts for every day it
-runs until `spend --stopped "<what>"` records its teardown. The driver adds the record to the
-sessions' cost against the order's budget, and its last line, `--order` and every session start
-name what still bills, so the owner hears of it afterwards.
+**Spend means third-party spend, never Claude.** Claude Code sessions, headless ones included,
+run on the owner's Claude login and bill nothing, so the driver never counts, caps or stops on
+them, whatever dollar figure the CLI prints. What the budget covers is money a third party bills:
+infrastructure and services a session creates (a Railway service, a database, a domain,
+recurring ones included) and paid APIs it calls. A session estimates each before creating it and
+records it with `next-step.sh spend <dollars> "<what>" [--per-day]`. That refuses a spend the
+budget cannot cover (what is left of the order's budget, else `standing.spend_usd` for one item),
+so the session parks the question instead. A per-day item counts for every day it runs until
+`spend --stopped "<what>"` records its teardown. The budget is optional (`--budget`, else
+`standing.spend_usd`); with none, nothing billed is pre-approved and every such spend is asked
+about. The driver stops before a step once the recorded spend reaches the budget, and its last
+line, `--order` and every session start name what still bills, so the owner hears of it
+afterwards.
 
 The driver runs each step as its own headless Claude Code process (`claude -p`), so each still
 starts with a fresh context. (A red-lane session may also start the next plan's draft in the
@@ -168,8 +169,8 @@ counts as that). A choice made only in
 code is not seen by that check: the demo brief lists the choices the build made, so the owner
 reads them before accepting. A step that moved nothing (no new commit, no task ticked) is not
 paid for twice in one run, though a build that made progress may be followed by another, as a big
-gate needs. Every run needs a budget, and each session it starts may spend only what is left of
-it; a session that runs past `SB_STEP_TIMEOUT` seconds (default 7200) is stopped. And
+gate needs. A session that runs past `SB_STEP_TIMEOUT` seconds (default 7200) is stopped, and the
+driver says that is why. And
 when the red lane's own rule says the owner must choose (two fix rounds that still found
 failures), the driver stops there instead of buying another run. Each step still names the
 next command, so the loop works by hand exactly as before.
