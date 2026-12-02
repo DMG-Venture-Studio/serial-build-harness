@@ -13,6 +13,7 @@ if ! sb_load_config; then
   fi
   exit 0
 fi
+sb_hooks_on || exit 0
 
 # A worktree that holds a plan drafted ahead: its plan is the active gate's, not
 # this session's work.

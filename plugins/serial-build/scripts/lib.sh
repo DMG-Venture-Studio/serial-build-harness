@@ -190,7 +190,18 @@ sb_order_live() {
   SB_ORDER_WORDS=$(sed -n 's/^words=//p' "$_sb_f" | head -n 1)
   SB_ORDER_AGENT_DEMOS=$(sed -n 's/^agent_demos=//p' "$_sb_f" | head -n 1)
   [ -n "$SB_ORDER_GATE" ] || return 1
-  sb_roadmap_gate "$SB_ORDER_GATE"
+  if [ -n "${SB_NEXT:-}" ]; then [ "$(sb_next_gate "$SB_ORDER_GATE")" = pending ]; else sb_roadmap_gate "$SB_ORDER_GATE"; fi
+}
+# A project that keeps its own roadmap and commands names, as "driver.next", the command that
+# says what is next in place of next-step.sh; advance.sh sets SB_NEXT to it. sb_next_gate SLUG
+# asks that command "gate SLUG" and prints "pending" or "shipped"; status 1 when it is no gate.
+sb_next_gate() {
+  (cd "$SB_ROOT" && sh -c "$SB_NEXT"' "$@"' sb gate "$1" 2>/dev/null) | sed -n 's/^status: //p' | head -n 1 | grep -Ex 'pending|shipped'
+}
+# sb_hooks_on: false when the project switched the plugin's hooks off ("hooks": false) and keeps
+# only its scripts, as a project with its own hooks and commands does. Needs SB_CFG.
+sb_hooks_on() {
+  [ "$(sb_get "$SB_CFG" hooks 2>/dev/null)" != false ]
 }
 # sb_roadmap_gate SLUG: true when SLUG is a gate of docs/roadmap.md, as a "### SLUG" section or a
 # "- SLUG: " Later line, outside "## Tooling fixes". Compared as text, never as a pattern.

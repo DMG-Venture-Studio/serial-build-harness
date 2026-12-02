@@ -6,7 +6,7 @@
 set -u
 SB_PLUGIN=$(cd "$(dirname "$0")/../.." && pwd)
 . "$SB_PLUGIN/scripts/lib.sh"
-sb_load_config || exit 0
+{ sb_load_config && sb_hooks_on; } || exit 0
 inbox=$(sb_inbox) || exit 0
 [ -n "$inbox" ] || exit 0
 

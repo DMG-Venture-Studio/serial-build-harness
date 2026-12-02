@@ -1372,6 +1372,11 @@ else trap 'printf "{\"type\":\"result\",\"total_cost_usd\":0}\n"' EXIT; fi
 case "${FAKE_MODE:-}" in idle) exit 0 ;; fail) echo "the model was unreachable"; exit 1 ;; esac
 case "${FAKE_MODE:-}:$prompt" in
   nodraft:*) exit 0 ;;
+  own*:/own-build*) echo red > tools/state && git add -A && git commit -qm "own build"; exit 0 ;;
+  owndecide:/own-red*) echo "Decided." > docs/decisions/2026-10-02-tucked.md && echo demo > tools/state && git add -A && git commit -qm "own red, deciding"; exit 0 ;;
+  owntried:/own-red*) echo "Tried to break: an empty line, refused." >> docs/roadmap/one.md && echo demo > tools/state && git add -A && git commit -qm "own red, recorded"; exit 0 ;;
+  ownstage:/own-red*) sed 's/^Acceptance: .*/Acceptance: Ada reads it./' docs/roadmap/one.md > r.tmp && mv r.tmp docs/roadmap/one.md && echo demo > tools/state && git add -A && git commit -qm "own red, moving the bar"; exit 0 ;;
+  own:/own-red*) echo demo > tools/state && git add -A && git commit -qm "own red"; exit 0 ;;
   hang:*) sleep 30; exit 0 ;;
   onetask:*"unticked tasks"*)
     awk '!d && /^- \[ \]/ && !/serial-build:red/ { sub(/\[ \]/, "[x]"); d = 1 } { print }' docs/plan.md > p.tmp && mv p.tmp docs/plan.md
@@ -1698,6 +1703,75 @@ ln -s "$dv2" "$WORK/dv2link"; : > "$FAKE_LOG"
 drive "$WORK/dv2link"
 expect "a project reached through a symlinked folder can still save its draft" 2 "stopped for the owner at gate"
 script "$dv2" plan-draft.sh drop first-gate
+echo "-- advance: a project that keeps its own roadmap and commands names its own step command"
+# Its roadmap is an index the plugin cannot read, it has no plan file, and its step command
+# (driver.next) reads a state file of its own: the driver must take every step from it.
+own_project() {
+  mkdir -p "$1/.claude" "$1/docs/decisions" "$1/docs/roadmap" "$1/tools"
+  printf '### g1\n\nDemo: Ada says hello.\nAcceptance: Ada hears it.\n' > "$1/docs/roadmap/one.md"
+  (cd "$1" && git init -q)
+  printf '{"version":1,"owner":{"name":"Ada"},"hooks":false,"driver":{"next":"sh tools/next.sh"}}\n' > "$1/.claude/serial-build.json"
+  printf '# Roadmap\n\n## Stage: one\n\n| Gate | Done when | Waits on |\n|---|---|---|\n| g1 | Ada hears it. | nothing |\n' > "$1/docs/roadmap.md"
+  cat > "$1/tools/next.sh" <<'NEXT'
+st=$(cat tools/state)
+if [ "${1:-}" = owner-state ]; then
+  printf 'docs/roadmap/one.md (Demo and Acceptance)\t%s\n' "$(grep -v '^Tried to break' docs/roadmap/one.md | cksum)"; exit 0
+fi
+if [ "${1:-}" = gate ]; then
+  case "$2" in
+    g1) [ "$st" = shipped ] && echo "status: shipped" || echo "status: pending" ;;
+    g2) echo "status: pending" ;;
+    *) echo "no such gate: $2" >&2; exit 1 ;;
+  esac
+  exit 0
+fi
+case $st in
+  build) printf 'gate: g1\nstep: build\nwhy: the plan is approved\nrun: /own-build g1\n'; exit 0 ;;
+  red) printf 'gate: g1\nstep: red\nwhy: built and committed\nrun: /own-red g1\n'; exit 0 ;;
+  bare) printf 'gate: g1\nstep: red\nwhy: built\n'; exit 0 ;;
+  demo) printf 'gate: g1\nstep: demo\nowner: yes\nwhy: attacked\nrun: /own-handoff g1\nask: Run the demo of g1.\n'; exit 2 ;;
+  *) printf 'gate: -\nstep: none\nwhy: nothing is pending\n'; exit 3 ;;
+esac
+NEXT
+  echo "${2:-build}" > "$1/tools/state"
+  commit "$1" scope
+}
+own="$WORK/own"; own_project "$own"; : > "$FAKE_LOG"
+drive "$own" --dry-run
+expect "a dry run takes the first step from the project's own command" 0 'would run build for g1'
+check "and gives its session only that command's run line, none of the plugin's prompts" 'printf "%s" "$out" | grep -q -- "-p \"/own-build g1\"" && ! printf "%s" "$out" | grep -q "unticked tasks"' "$out"
+export FAKE_MODE=own; drive "$own"; unset FAKE_MODE
+expect "it runs the project's steps in turn and stops for the owner where the command says" 2 "stopped for the owner at demo (g1): attacked"
+check "each session got the project's own command, and no plugin command ran" 'grep -q -- "-p /own-build g1" "$FAKE_LOG" && grep -q -- "-p /own-red g1" "$FAKE_LOG" && ! grep -q "serial-build:" "$FAKE_LOG" && printf "%s" "$out" | grep -q "Run the demo of g1." && printf "%s" "$out" | grep -q "How: /own-handoff g1"' "$(cat "$FAKE_LOG")$out"
+drive "$own" --until nope --budget 5
+expect "an order naming what the project's command does not call a gate is refused" 1 "not a pending gate by the project's own reckoning"
+drive "$own" --until g1 --budget 5 --max-steps 0
+expect "an order naming a pending gate is given" 2 "standing order recorded: build until g1"
+check "and under it the owner's demo still stops the driver: it accepts nothing on its own" 'printf "%s" "$out" | grep -q "stopped for the owner at demo (g1)"' "$out"
+echo shipped > "$own/tools/state"; commit "$own" "g1 shipped, by the project's own handoff"
+drive "$own" --budget 5
+expect "the order ends when the project's command says its gate shipped" 0 "the standing order is done: g1 has shipped"
+own2="$WORK/own2"; own_project "$own2"; : > "$FAKE_LOG"
+export FAKE_MODE=owndecide; drive "$own2"; unset FAKE_MODE
+expect "any step that writes a decision record stops for the owner, whatever the project calls the step" 2 "the red session changed what only the owner decides"
+check "and names it" 'printf "%s" "$out" | grep -q "docs/decisions/2026-10-02-tucked.md"' "$out"
+own5="$WORK/own5"; own_project "$own5"; export FAKE_MODE=owntried; drive "$own5"; unset FAKE_MODE
+expect "a step writing only what the project's owner-state leaves out runs on" 2 "stopped for the owner at demo (g1)"
+own6="$WORK/own6"; own_project "$own6"; export FAKE_MODE=ownstage; drive "$own6"; unset FAKE_MODE
+expect "a step changing what the project's owner-state reports stops for the owner" 2 "the red session changed what only the owner decides"
+check "naming it as the project named it" 'printf "%s" "$out" | grep -q "docs/roadmap/one.md (Demo and Acceptance)"' "$out"
+own3="$WORK/own3"; own_project "$own3" bare; : > "$FAKE_LOG"
+drive "$own3"
+expect "a step with no run line is an error, and no session runs" 1 "with no run line"
+check "no session ran for it" '[ ! -s "$FAKE_LOG" ]' "$(cat "$FAKE_LOG")"
+own4="$WORK/own4"; own_project "$own4" done; drive "$own4"
+expect "nothing pending, by the project's own command, is nothing to run" 0 "nothing to run now: nothing is pending"
+hook "$own" session-start.sh '{"session_id":"s9"}'; silent "hooks: false silences session start"
+hook "$own" stop-checks.sh '{"session_id":"s9"}'; silent "hooks: false silences the stop checks"
+script "$own" check-config.sh "$own/.claude/serial-build.json"
+expect "check-config reads the two new fields as known and says what each does" 0 "driver: asks \`sh tools/next.sh\` what is next"
+check "with no unknown-key warning, and the hooks line" '! printf "%s" "$out" | grep -q "unknown key" && printf "%s" "$out" | grep -q "hooks: off"' "$out"
+
 unset FAKE_LOG FAKE_S FAKE_RED NOTE
 
 # ---------------------------------------------------------------- configs

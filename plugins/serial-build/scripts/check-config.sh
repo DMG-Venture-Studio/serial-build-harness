@@ -19,7 +19,7 @@ if ! cfg=$(sb_flatten < "$file" 2>&1); then
   exit 1
 fi
 
-known="version enabled owner inbox generated checks red threat_model standing release"
+known="version enabled hooks driver owner inbox generated checks red threat_model standing release"
 for key in $(printf '%s\n' "$cfg" | cut -f 1 | cut -d . -f 1 | sort -u); do
   case " $known " in *" $key "*) ;; *) warn "unknown key \"$key\" is ignored" ;; esac
 done
@@ -28,6 +28,9 @@ done
 if [ "$(sb_get "$cfg" enabled)" = false ]; then
   warn "\"enabled\" is false: every hook is off for this project"
 fi
+[ "$(sb_get "$cfg" hooks)" = false ] && say "hooks: off, save the red lane's two guards, which act only while the plugin's own red lane runs; the scripts and the driver still read this file"
+dn=$(sb_get "$cfg" driver.next) || dn=
+[ -n "$dn" ] && say "driver: asks \`$dn\` what is next, in place of next-step.sh, and gives each session only the run line it prints"
 owner=$(sb_get "$cfg" owner.name) || owner=
 [ -n "$owner" ] || err "\"owner.name\" is missing; the skills address the product owner by it"
 [ -n "$owner" ] && say "product owner: $owner"

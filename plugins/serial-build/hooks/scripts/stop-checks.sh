@@ -16,7 +16,7 @@
 set -u
 SB_PLUGIN=$(cd "$(dirname "$0")/../.." && pwd)
 . "$SB_PLUGIN/scripts/lib.sh"
-sb_load_config || exit 0
+{ sb_load_config && sb_hooks_on; } || exit 0
 
 input=$(sb_read_input "stop_hook_active")
 [ "$(sb_get "$input" stop_hook_active)" = true ] && exit 0
