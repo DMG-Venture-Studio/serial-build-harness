@@ -59,8 +59,10 @@
 #   next-step.sh spend <dollars> "<what>" [--per-day]
 #   next-step.sh spend --stopped "<what>"
 #   next-step.sh spend --list
-#     Records money a session is about to spend beyond its own model calls (a database, a hosted
-#     service, a domain), estimated before it is created, per day when it bills on a schedule;
+#     Records third-party spend a session is about to make: money a third party bills, such as
+#     infrastructure and services (a Railway service, a database, a hosted service, a domain) and
+#     paid APIs. Claude Code sessions are never recorded: on the owner's Claude login they bill
+#     nothing. Estimated before it is created, per day when it bills on a schedule;
 #     --stopped records that a recurring one was torn down. The driver counts the record against
 #     a standing order's budget, a recurring line for every day it runs. It refuses (exit 1) a spend
 #     that would pass the budget: the order's when one stands, else standing.spend_usd for one
@@ -138,13 +140,14 @@ if [ "$mode" = spend ]; then
   if sb_order_live; then
     of=$(sb_order_file)
     budget=$(sed -n 's/^budget=//p' "$of"); since=$(sed -n 's/^since=//p' "$of")
-    used=$(awk -v m="$(sed -n 's/^spent=//p' "$of")" -v r="$(sb_spend_total "${since:-0}")" 'BEGIN { printf "%.2f", m + r }')
+    used=$(sb_spend_total "${since:-0}" | awk '{ printf "%.2f", $1 + 0 }')
     left=$(awk -v b="$budget" -v u="$used" 'BEGIN { printf "%.2f", b - u }')
+    [ -n "$budget" ] || refuse "the standing order has no budget, so no third-party spend is pre-approved; park the question for the owner"
     awk -v a="$amt" -v l="$left" 'BEGIN { exit !(a + 0 <= l + 0) }' \
-      || refuse "\$$amt for $what would pass the standing order's budget (\$$used of \$$budget used, \$$left left); park the question for the owner instead of spending"
+      || refuse "\$$amt for $what would pass the standing order's budget for third-party spend (\$$used of \$$budget used, \$$left left); park the question for the owner instead of spending"
   else
     cap=; sb_load_config && cap=$(sb_get "$SB_CFG" standing.spend_usd) || cap=
-    [ -n "$cap" ] || refuse "no standing.spend_usd in .claude/serial-build.json, so no spend is pre-approved; ask the owner"
+    [ -n "$cap" ] || refuse "no standing.spend_usd in .claude/serial-build.json, so no third-party spend is pre-approved; ask the owner"
     awk -v a="$amt" -v c="$cap" 'BEGIN { exit !(a + 0 <= c + 0) }' \
       || refuse "\$$amt for $what is more than the \$$cap a task may spend without asking; ask the owner"
   fi

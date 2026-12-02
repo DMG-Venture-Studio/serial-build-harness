@@ -18,9 +18,14 @@ approves plan drafts that raise no question for them, and accepts a gate whose p
 their per-gate yes; a draft proposing an agent's demo the brief did not list stops for them). It
 still stops for every question only they can answer, including a fork that turns up mid-run and
 was not in the brief, every red-lane choice (a technical fork), a failed agent demo, and every
-demo that needs their judgement. It needs a budget: `--budget <dollars>`, or `standing.spend_usd`
-in the config, which covers everything billed (see next-step.sh spend); it stops before a step
-once the order's spend reaches it. `--order` shows the order and its spend; `--stop-order`
+demo that needs their judgement. Its budget (`--budget <dollars>`, else `standing.spend_usd` in
+the config, optional) covers only third-party spend: money a third party bills, such as
+infrastructure and services a session creates (a Railway service, a database) and paid APIs,
+each recorded with next-step.sh spend before it is created. Claude Code sessions are never spend:
+headless or not, they run on the owner's Claude login and bill nothing, so never count, cap,
+estimate or report them as cost, whatever dollar figure the CLI prints. The driver stops before a
+step once the recorded spend reaches the budget; with no budget, nothing billed is pre-approved
+and a session parks the question. `--order` shows the order and its spend; `--stop-order`
 withdraws it, which also happens by itself once the gate ships.
 
 An owner who names an existing brief (`until <gate> --brief <path>`, as advice ends with) skips
@@ -33,20 +38,21 @@ and stop: nothing runs and no order is given until they say so. The document and
 agree, and both end with the one command that takes the advice:
 
 - **Build until a gate:** write it as the order brief for that gate (the path below) and end with
-  `/serial-build:advance until <gate> --brief <its path> --budget <dollars>`, which turns it into
+  `/serial-build:advance until <gate> --brief <its path>` (with `--budget <dollars>` only when a
+  gate needs third-party spend), which turns it into
   the order once they confirm it.
 - **A plain run, no order** (an order would buy nothing: every plan is approved and every demo
   needs them): write it to `docs/decisions/sources/advice-<YYYY-MM-DD>.md`, headed
   `# Advice: what to drive`, never as an order brief, and end with
-  `/serial-build:advance --max-steps <n> --budget <dollars>`.
+  `/serial-build:advance --max-steps <n>`.
 - **Nothing to drive yet:** say what they must do first, and end with that command (for example
   `/serial-build:intake` to write out the next gate).
 
 Commit the document ("Advice: <the recommendation, in plain words>"): it is the record of what
 was advised and why, in the sources folder, which no check reads as a decision, so it leaves no
-uncommitted file for the owner to rule on. Say what the budget buys, in steps and at the cost per
-step measured so far; where it is above `standing.spend_usd` in the config, say so, since typing
-the command is then their yes to the larger figure. Give the closing command as the last line of
+uncommitted file for the owner to rule on. Add a budget only for the third-party spend the gates'
+Cost lines name; where it is above `standing.spend_usd` in the config, say so, since typing the
+command is then their yes to the larger figure. Never price the Claude sessions: they bill nothing. Give the closing command as the last line of
 both the document and the reply, exactly as they would type it.
 
 **The order brief.** Write it to `docs/decisions/sources/order-<gate>-<YYYY-MM-DD>.md`, from the
@@ -68,7 +74,7 @@ Finished output. Product: <what the owner can do when it ships>. Technical: <wha
 how it is proven>. Architecture: <what it adds or changes in the system's shape>.
 Demo by: <agent | owner> (<why: an agent only when nothing needs a person's judgement>)
 Forks: <each decision it will meet, its options and your recommendation> | none
-Cost: <anything billed beyond Claude sessions, estimated, per day if recurring> | none
+Cost: <third-party spend only (infrastructure, services, paid APIs), estimated, per day if recurring; never Claude sessions, which bill nothing> | none
 
 To take this advice: <the command, exactly as typed>   (advice only; an order brief has none)
 ```

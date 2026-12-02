@@ -39,8 +39,11 @@ waiting), `/serial-build:release` (ship what you accepted to production, on your
 
 - Nothing ships without your sentence, and a script, not an agent, writes the record of it.
 - Every gate was attacked by an agent that did not build it before it reached you.
-- Every run of the driver has a budget you set, and each session it starts may spend only what is
-  left of it. Anything that bills on a schedule is reported at once.
+- Spend means money a third party bills: infrastructure such as a Railway service or a database,
+  and paid APIs. Claude sessions are not spend; they run on your Claude login and bill nothing,
+  so the driver never limits them. Third-party spend is recorded before it is made, stays within
+  the budget you set (none set: every such spend is asked about), and anything that bills on a
+  schedule is reported at once.
 - When the driver stops for you, it can tell you on the gate's GitHub issue: set
   `SB_NOTIFY=github` for the session that runs it.
 
@@ -50,4 +53,5 @@ In `.claude/serial-build.json` (every field: `plugins/serial-build/skills/scope/
 
 - `owner.name`: you; every question is addressed to this name.
 - `standing.approvals`: routine actions you approve once ("push and merge once the tests pass").
-- `standing.spend_usd`: what a task may spend without asking, and the driver's default budget.
+- `standing.spend_usd`: the third-party spend (infrastructure, paid APIs) a task may make without
+  asking, and the driver's default budget for it. Claude sessions never count against it.

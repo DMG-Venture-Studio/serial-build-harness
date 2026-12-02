@@ -73,8 +73,10 @@ it becomes the scoping record's source.
 7. **Standing approvals**: the routine things they would otherwise be asked again and again,
    decided once now. Draft them as a multiSelect, each one sentence: push and merge once the
    tests pass; create infrastructure and throwaway repositories; act in the browser on their
-   behalf; delete stale worktrees and stale test databases; start local Docker. Then the spend a
-   session may make per task without asking (offer $0, $10 (Recommended), and $25), which is also
+   behalf; delete stale worktrees and stale test databases; start local Docker. Then the
+   third-party spend a session may make per task without asking (money a third party bills:
+   infrastructure such as a Railway service or a database, and paid APIs; never Claude Code
+   sessions, which run on their Claude login and bill nothing) (offer $0, $10 (Recommended), and $25), which is also
    the budget a standing order to "build until a gate" runs within; it is a total, recurring
    billing counting every day it runs, and anything over $1 a day is reported at once.
 8. **Releases**: how production deploys, so status and releases can tell staging from

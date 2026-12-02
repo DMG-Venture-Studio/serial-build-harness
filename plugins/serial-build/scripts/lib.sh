@@ -138,12 +138,12 @@ sb_standing() {
     printf -- '- %s\n' "$(sb_get "$SB_CFG" "standing.approvals.$_sb_i")"; _sb_i=$((_sb_i + 1))
   done
   if _sb_s=$(sb_get "$SB_CFG" standing.spend_usd) && [ -n "$_sb_s" ]; then
-    printf -- '- spend up to $%s per task, covering everything billed: model calls, services and infrastructure, recurring ones included. Before creating anything billed, estimate its cost and record it with: sh "%s/scripts/next-step.sh" spend <dollars> "<what>" [--per-day] (it refuses a spend the budget cannot cover; then park the question instead); record --stopped "<what>" when you tear it down. The allowance is a total, and a recurring item counts for every day it runs; one billing more than $1 a day is reported to the owner as soon as it starts, the rest afterwards\n' "$_sb_s" "$SB_PLUGIN"
+    printf -- '- spend up to $%s per task on third-party spend: money a third party bills, such as infrastructure and services you create (a Railway service, a database, a domain) and paid APIs you call, recurring ones included. Claude Code sessions are not spend: they run on the owner'"'"'s Claude login and bill nothing, so never count, estimate or limit them. Before creating anything a third party bills, estimate its cost and record it with: sh "%s/scripts/next-step.sh" spend <dollars> "<what>" [--per-day] (it refuses a spend the budget cannot cover; then park the question instead); record --stopped "<what>" when you tear it down. The allowance is a total, and a recurring item counts for every day it runs; one billing more than $1 a day is reported to the owner as soon as it starts, the rest afterwards\n' "$_sb_s" "$SB_PLUGIN"
   fi
 }
 
-# The project's spend record: what sessions spent beyond their own model calls (a database, a
-# hosted service, a domain), beside the red lock for the same reasons as the order. One line each:
+# The project's spend record: the third-party spend sessions recorded (a Railway service, a
+# database, a domain, a paid API; never a Claude session, which bills nothing), beside the red lock for the same reasons as the order. One line each:
 # <epoch>TAB<YYYY-MM-DD>TAB<dollars>TAB<once|per-day|stopped>TAB<what>.
 sb_spend_file() {
   if _sb_o=$(sb_red_lock); then printf '%s/spend-%s\n' "${_sb_o%/*}" "${_sb_o##*/red-lock-}"; else printf '%s/spend\n' "$(sb_state_dir)"; fi

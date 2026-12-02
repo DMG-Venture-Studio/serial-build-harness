@@ -60,7 +60,7 @@ section "Backlog, in roadmap order:" "$tmp/backlog"
 section "Releases:" "$tmp/releases"
 printf '\nOpen questions: %s%s.\n' "$nq" "$([ "$nq" -gt 0 ] && printf ', each awaiting %s' "${name:-the owner}")"
 billing=$(sb_spend_running)
-printf 'Recorded spend beyond Claude sessions: $%s.%s\n' "$(sb_spend_total | sed 's/\.\{0,1\}0*$//; s/^$/0/')" "$([ -n "$billing" ] && printf ' Still billing: %s.' "$(printf '%s' "$billing" | tr '\n' ';' | sed 's/;/; /g')")"
+printf 'Third-party spend recorded (services, infrastructure, paid APIs): $%s.%s\n' "$(sb_spend_total | sed 's/\.\{0,1\}0*$//; s/^$/0/')" "$([ -n "$billing" ] && printf ' Still billing: %s.' "$(printf '%s' "$billing" | tr '\n' ';' | sed 's/;/; /g')")"
 if sb_order_live; then
   printf 'Standing order: build until %s (given %s).\n' "$SB_ORDER_GATE" "$SB_ORDER_DATE"
 fi

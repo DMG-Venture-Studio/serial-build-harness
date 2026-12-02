@@ -18,10 +18,14 @@
 # and who runs its demo) says so too, once the agent's run of the whole demo passed (the done
 # entry says so, and that the owner did not run it). Every other owner step still
 # stops it: a question, a red-lane choice, a demo that needs their judgement.
-# An order needs a budget: --budget, else "standing.spend_usd" in the config. The
-# order's spend, as each session reports it, is kept with the order; the driver
-# stops before a step once it has reached the budget, and gives each session only what is
-# left of it (claude --max-budget-usd), so no single session can run past it.
+# Spend means money a third party bills: infrastructure and services a session creates (a
+# Railway service, a database, a domain) and paid APIs it calls, each recorded with
+# next-step.sh spend before it is created. Claude Code sessions are NOT spend: headless claude
+# runs on the owner's Claude login and bills nothing, so the driver never counts, caps or stops
+# on them, whatever dollar figure the CLI prints. The budget (--budget, else
+# "standing.spend_usd" in the config) is optional and bounds only that recorded spend: the
+# driver stops before a step once it is reached. With no budget, nothing billed is
+# pre-approved, so a session that needs it parks the question for the owner.
 #
 # A project that keeps its own roadmap layout and its own gate commands names, as
 # "driver.next" in .claude/serial-build.json, the command the driver asks in place of
@@ -84,6 +88,8 @@ SB_PLUGIN=$(cd "$(dirname "$0")/.." && pwd)
 . "$SB_PLUGIN/scripts/lib.sh"
 SB_ROOT=$(sb_project_root)
 cd "$SB_ROOT" || exit 1
+# total_since EPOCH: the third-party spend recorded since then, in dollars, trimmed.
+total_since() { sb_spend_total "$1" | awk '{ printf "%.2f", $1 + 0 }' | sed 's/0*$//; s/\.$//'; }
 usage() { printf 'advance: usage: advance.sh [--dry-run] [--max-steps N] [--reviewed] [--budget USD] [--until <gate> [--said "<words>"]] | --order | --stop-order\n' >&2; exit 1; }
 dry= max=12 reviewed= until= said= budget= show= brief=
 while [ $# -gt 0 ]; do
@@ -117,8 +123,9 @@ if [ "$show" = --stop-order ]; then
 fi
 if [ "$show" = --order ]; then
   if sb_order_live; then
-    m=$(sed -n 's/^spent=//p' "$order"); r=$(sb_spend_total "$(sed -n 's/^since=//p' "$order")" | sed 's/\.\{0,1\}0*$//; s/^$/0/')
-    printf 'advance: standing order of %s: build until %s has shipped (%s). Spent under it: $%s of $%s ($%s on Claude sessions, $%s recorded for services and infrastructure).\n' "$SB_ORDER_DATE" "$SB_ORDER_GATE" "$SB_ORDER_WORDS" "$(awk -v a="$m" -v b="$r" 'BEGIN { printf "%.2f", a + b }' | sed 's/0*$//; s/\.$//')" "$(sed -n 's/^budget=//p' "$order")" "$m" "$r"
+    r=$(sb_spend_total "$(sed -n 's/^since=//p' "$order")" | sed 's/\.\{0,1\}0*$//; s/^$/0/')
+    b=$(sed -n 's/^budget=//p' "$order")
+    printf 'advance: standing order of %s: build until %s has shipped (%s). Third-party spend recorded under it (services, infrastructure, paid APIs; Claude sessions bill nothing and are not counted): $%s%s.\n' "$SB_ORDER_DATE" "$SB_ORDER_GATE" "$SB_ORDER_WORDS" "$r" "${b:+ of \$$b}"
     run=$(sb_spend_running); [ -n "$run" ] && printf 'Still billing:\n%s\n' "$run"
   else
     echo "advance: there is no standing order."
@@ -126,10 +133,6 @@ if [ "$show" = --order ]; then
   exit 0
 fi
 [ -n "$budget" ] || budget=$(sb_get "$SB_CFG" standing.spend_usd 2>/dev/null) || budget=
-# Every run spends, so every run has a limit: the sessions it starts are capped by it.
-if [ -z "$budget" ] && [ -z "$dry" ]; then
-  printf 'advance: a run needs a budget: pass --budget <dollars>, or set "standing.spend_usd" in .claude/serial-build.json. Each session it starts may spend only what is left of it.\n' >&2; exit 1
-fi
 if [ -n "$until" ]; then
   if [ -n "$SB_NEXT" ]; then
     [ "$(sb_next_gate "$until")" = pending ] \
@@ -138,8 +141,8 @@ if [ -n "$until" ]; then
     sb_roadmap_gate "$until" \
       || { printf 'advance: %s is not a gate in docs/roadmap.md, written out or as a Later line; name the gate to build until.\n' "$until" >&2; exit 1; }
   fi
-  [ -n "$budget" ] || { printf 'advance: a standing order needs a budget: pass --budget <dollars>, or set "standing.spend_usd" in .claude/serial-build.json.\n' >&2; exit 1; }
-  # Giving the same order again (to raise its budget, say) keeps what it has spent.
+  # Giving the same order again (to raise its budget, say) keeps its start, so what was
+  # recorded under it still counts.
   # The gates the confirmed brief leaves to an agent's demo: "Demo by: agent" under its "## <gate>".
   demos=
   if [ -n "$brief" ]; then
@@ -148,9 +151,9 @@ if [ -n "$until" ]; then
       { t = tolower($0); gsub(/^[ \t*]+/, "", t) }
       g != "" && t ~ /^demo by[*]*:[* \t]*agent/ { printf "%s ", g; g = "" }' "$brief" | sed 's/ $//')
   fi
-  prev=0 since=$(date +%s)
+  since=$(date +%s) prev=
   if sb_order_live && [ "$SB_ORDER_GATE" = "$until" ]; then
-    prev=$(sed -n 's/^spent=//p' "$order"); since=$(sed -n 's/^since=//p' "$order"); since=${since:-0}
+    since=$(sed -n 's/^since=//p' "$order"); since=${since:-0}; prev=$(total_since "$since")
   fi
   if [ -n "$dry" ] && [ ! -f "$order" ]; then
     # A dry run shows what the order would do, then leaves no order behind.
@@ -159,25 +162,24 @@ if [ -n "$until" ]; then
     cp "$order" "$order.dry" && trap 'mv "$order.dry" "$order"' EXIT
   fi
   mkdir -p "${order%/*}" 2>/dev/null
-  printf 'gate=%s\ndate=%s\nwords=%s\nbudget=%s\nsince=%s\nspent=%s\nbrief=%s\nagent_demos=%s\n' "$until" "$(date +%Y-%m-%d)" "$(printf '%s' "${said:-build until $until}" | tr '\n' ' ')" "$budget" "$since" "${prev:-0}" "$brief" "$demos" > "$order"
-  [ -n "$dry" ] || printf 'advance: standing order recorded: build until %s has shipped, within $%s ($%s already spent under it); gates accepted on an agent'"'"'s demo: %s.\n' "$until" "$budget" "${prev:-0}" "${demos:-none (no confirmed brief lists one)}"
+  printf 'gate=%s\ndate=%s\nwords=%s\nbudget=%s\nsince=%s\nbrief=%s\nagent_demos=%s\n' "$until" "$(date +%Y-%m-%d)" "$(printf '%s' "${said:-build until $until}" | tr '\n' ' ')" "$budget" "$since" "$brief" "$demos" > "$order"
+  if [ -n "$budget" ]; then _w="third-party spend (services, infrastructure, paid APIs) within \$$budget${prev:+, \$$prev already recorded under it}"
+  else _w="no third-party spend pre-approved (no --budget or standing.spend_usd), so anything billed is asked about first"; fi
+  [ -n "$dry" ] || printf 'advance: standing order recorded: build until %s has shipped; %s. Claude sessions bill nothing and are never limited by it. Gates accepted on an agent'"'"'s demo: %s.\n' "$until" "$_w" "${demos:-none (no confirmed brief lists one)}"
 fi
-# Under a standing order its budget and spend count; otherwise this run's.
-spent=0
-if sb_order_live; then
-  budget=$(sed -n 's/^budget=//p' "$order"); spent=$(sed -n 's/^spent=//p' "$order")
-fi
-spent=${spent:-0}
-# What sessions recorded spending beyond their own model calls, since the order began (or this run).
+# Under a standing order its budget counts; otherwise this run's.
+if sb_order_live; then budget=$(sed -n 's/^budget=//p' "$order"); fi
+# The third-party spend sessions recorded (next-step.sh spend), since the order began (or this
+# run). Claude sessions are never in it: they bill nothing.
 since=$(date +%s)
 [ -f "$order" ] && since=$(sed -n 's/^since=//p' "$order") && since=${since:-0}
-total() { awk -v a="$spent" -v b="$(sb_spend_total "$since")" 'BEGIN { printf "%.2f", a + b }' | sed 's/0*$//; s/\.$//'; }
-# billing: the end-of-run line naming what still bills, so the owner hears of it afterwards.
+total() { total_since "$since"; }
 # order_shipped: the order's gate has shipped, by docs/done.md or by the project's own command.
 order_shipped() {
   if [ -n "$SB_NEXT" ]; then [ "$(sb_next_gate "$SB_ORDER_GATE")" = shipped ]
   else [ -f docs/done.md ] && grep -qx "## $SB_ORDER_GATE" docs/done.md; fi
 }
+# billing: the end-of-run line naming what still bills, so the owner hears of it afterwards.
 billing() { _b=$(sb_spend_running | tr '\n' ';' | sed 's/;$//; s/;/; /g'); [ -z "$_b" ] || printf ' Still billing: %s.' "$_b"; }
 standing=$(sb_standing 2>/dev/null)
 claude=${SB_CLAUDE:-claude}
@@ -240,22 +242,13 @@ owner_changes() {
 }
 # progress: the commit checked out and the plan's open tasks, so a step's progress can be told.
 progress() { printf '%s %s' "$(git rev-parse -q --verify HEAD 2>/dev/null)" "$([ -f docs/plan.md ] && sb_unticked < docs/plan.md | grep -c .)"; }
-# run_step DIR PROMPT: one headless session in DIR; its output goes to a log.
-# The session reports its cost when its output is JSON, so the driver asks for that
-# unless the owner's arguments already choose a format.
-fmt="--output-format json"
-case " ${SB_CLAUDE_ARGS:-} " in *" --output-format "*) fmt= ;; esac
+# run_step DIR PROMPT: one headless session in DIR; its output goes to a log. The session is
+# never capped or charged against the budget: on the owner's Claude login it bills nothing.
 run_step() {
   mkdir -p "$logs"
   log="$logs/$stamp-$n-$step.log"
-  # Under a budget, the session itself may spend only what is left of it, so one long
-  # session cannot run past it between the driver's checks.
-  cap=
-  case " ${SB_CLAUDE_ARGS:-} " in *" --max-budget-usd "*) ;; *)
-    [ -n "$budget" ] && cap="--max-budget-usd $(awk -v b="$budget" -v t="$(total)" 'BEGIN { r = b - t; if (r < 0) r = 0; printf "%.2f", r }')" ;;
-  esac
   # shellcheck disable=SC2086
-  (cd "$1" && set -f && exec "$claude" ${SB_CLAUDE_ARGS:-} $fmt $cap -p "$2") > "$log" 2>&1 < /dev/null &
+  (cd "$1" && set -f && exec "$claude" ${SB_CLAUDE_ARGS:-} -p "$2") > "$log" 2>&1 < /dev/null &
   _pid=$!
   # A session that hangs is stopped after SB_STEP_TIMEOUT seconds; stock macOS has no timeout(1).
   _limit=${SB_STEP_TIMEOUT:-7200} _t=0 timed_out=
@@ -267,8 +260,6 @@ run_step() {
   fi
   wait "$_pid"
 }
-# cost_of LOG: the dollars the session reported, or empty when it reported none.
-cost_of() { grep '^{' "$1" 2>/dev/null | tail -n 1 | LC_ALL=C awk -f "$SB_SCRIPTS/json.awk" 2>/dev/null | awk -F '\t' '$1 == "total_cost_usd" { print $2; exit }'; }
 # The standing approvals, appended to every session's prompt so each acts on them without asking.
 with_standing() {
   if [ -n "$standing" ]; then
@@ -299,14 +290,14 @@ while :; do
       printf 'advance: the standing order to build until %s has ended (the gate is no longer in the roadmap); a real run reports it and removes it.\n' "$SB_ORDER_GATE"; exit 0
     fi
     if [ ! -f "$order" ]; then
-      printf 'advance: the standing order was withdrawn; spent under it: $%s.\n' "$spent"; exit 0
+      printf 'advance: the standing order was withdrawn; third-party spend recorded under it: $%s.\n' "$(total)"; exit 0
     fi
     rm -f "$order"
     if order_shipped; then
-      printf 'advance: the standing order is done: %s has shipped. Spent under it: $%s.%s\n' "$SB_ORDER_GATE" "$(total)" "$(billing)"
-      notify "The standing order is done: $SB_ORDER_GATE has shipped, for \$$(total).$(billing)"; exit 0
+      printf 'advance: the standing order is done: %s has shipped. Third-party spend recorded under it: $%s.%s\n' "$SB_ORDER_GATE" "$(total)" "$(billing)"
+      notify "The standing order is done: $SB_ORDER_GATE has shipped, with \$$(total) of third-party spend recorded.$(billing)"; exit 0
     fi
-    printf 'advance: stopped for the owner: %s left the roadmap without shipping, so the standing order to build until it is over. Spent under it: $%s. Give a new order naming a gate that is in the roadmap.\n' "$SB_ORDER_GATE" "$spent"
+    printf 'advance: stopped for the owner: %s left the roadmap without shipping, so the standing order to build until it is over. Third-party spend recorded under it: $%s. Give a new order naming a gate that is in the roadmap.\n' "$SB_ORDER_GATE" "$(total)"
     notify "$SB_ORDER_GATE left the roadmap without shipping, so the standing order is over; name the gate to build until now."; exit 2
   fi
   if [ -n "$SB_NEXT" ]; then state=$(sh -c "$SB_NEXT" 2>&1); code=$?
@@ -329,8 +320,8 @@ while :; do
     notify "The $step step for $gate ran and the ledger calls for it again: $why"; exit 1 ;;
   esac
   if [ -n "$budget" ] && [ -z "$dry" ] && awk -v s="$(total)" -v b="$budget" 'BEGIN { exit !(s + 0 >= b + 0) }'; then
-    printf 'advance: stopped at the budget: $%s spent of $%s; the next would be %s for %s.%s\n' "$(total)" "$budget" "$step" "$gate" "$(billing)"
-    notify "The driver reached its budget (\$$(total) of \$$budget) before $step for $gate.$(billing)"; exit 1
+    printf 'advance: stopped at the budget: $%s of third-party spend (services, infrastructure, paid APIs) recorded, of $%s; the next would be %s for %s.%s\n' "$(total)" "$budget" "$step" "$gate" "$(billing)"
+    notify "The driver reached its budget for third-party spend (\$$(total) recorded of \$$budget) before $step for $gate.$(billing)"; exit 1
   fi
   if [ "$n" -ge "$max" ]; then
     printf 'advance: stopped at the limit of %s steps; the next would be %s for %s.\n' "$max" "$step" "$gate"; exit 1
@@ -374,21 +365,9 @@ while :; do
   over=$(tail -n "+$((spend_lines + 1))" "$(sb_spend_file)" 2>/dev/null | awk -F '\t' '$4 == "per-day" && $3 + 0 > 1 { printf "%s%s ($%s/day)", (n++ ? "; " : ""), $5, $3 }')
   if [ -n "$over" ]; then
     printf 'advance: the %s session started something that bills every day: %s.\n' "$step" "$over"
-    notify "The $step session for $gate started something that bills every day: $over. It counts against the budget until torn down."
+    notify "The $step session for $gate started something that bills every day: $over. It counts against the third-party budget until torn down."
   fi
-  cost=$(cost_of "$log")
-  if [ -n "$cost" ]; then
-    spent=$(awk -v s="$spent" -v c="$cost" 'BEGIN { printf "%.4f", s + c }' | sed 's/0*$//; s/\.$//')
-    printf 'advance: that session cost $%s; $%s so far, services and infrastructure included%s.\n' "$cost" "$(total)" "${budget:+, of \$$budget}"
-    if [ -f "$order" ]; then
-      sed "s/^spent=.*/spent=$spent/" "$order" > "$order.tmp" && mv "$order.tmp" "$order"
-    fi
-  elif [ -n "$budget" ]; then
-    printf 'advance: stopped: the %s session reported no cost, so the budget of $%s cannot be kept. Its output is in %s; if SB_CLAUDE_ARGS chooses an output format, let the driver choose JSON.\n' "$step" "$budget" "$log"
-    notify "The driver stopped: the $step session reported no cost, so the budget cannot be kept."; exit 1
-  else
-    printf 'advance: that session reported no cost.\n'
-  fi
+  [ -n "$budget" ] && printf 'advance: third-party spend recorded so far: $%s of $%s.\n' "$(total)" "$budget"
   if [ -n "$order_before" ] && [ "$(grep -v '^spent=' "$order" 2>/dev/null | sb_hash)" != "$order_before" ]; then
     printf 'advance: stopped for the owner: the %s session changed the standing order, which only the owner gives. Nothing more runs under it; give it again with --until if it should stand.\n' "$step"
     rm -f "$order"

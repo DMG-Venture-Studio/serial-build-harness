@@ -1438,13 +1438,15 @@ export FAKE_LOG="$WORK/fake.log" FAKE_S="$S" FAKE_RED="$ns_red" NOTE="$WORK/note
 : > "$FAKE_LOG"
 dv="$WORK/dv"
 ns_project "$dv"; ns_plan > "$dv/docs/plan.md"; commit "$dv" "Plan: first-gate"
-# with_budget ARGS: a plain run's arguments, with a budget when they name none (every run needs one).
+# with_budget ARGS: a plain run's arguments, with a third-party budget when they name none (most
+# tests are older than budgets being optional; a budget never limits a Claude session).
 with_budget() { case " $* " in *" --budget "*|*" --until "*) printf '%s' "" ;; *) printf '%s' "--budget 1000" ;; esac; }
 adv() { (cd "$dv" && SB_CLAUDE="$WORK/fakeclaude" SB_CLAUDE_ARGS="--permission-mode acceptEdits" "$SHELL_UNDER_TEST" "$S/advance.sh" $(with_budget "$@") "$@") > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out"); err=; }
 dvp="$WORK/dvp"; ns_project "$dvp"; ns_plan | sed 's/^- \[ \] Refuse an empty name\./&\n- [ ] Trim the name./' | awk '{ gsub(/\\n/, "\n"); print }' > "$dvp/docs/plan.md"; commit "$dvp" "Plan: first-gate, two tasks"
-(cd "$dvp" && SB_CLAUDE="$WORK/fakeclaude" "$SHELL_UNDER_TEST" "$S/advance.sh") > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out"); err=
-expect "a run with no budget is refused, naming both ways to give one" 1 "a run needs a budget"
-check "(and it started no session)" '[ ! -s "$FAKE_LOG" ]'
+(cd "$dvp" && FAKE_MODE=idle FAKE_COST=500 SB_CLAUDE="$WORK/fakeclaude" "$SHELL_UNDER_TEST" "$S/advance.sh" --max-steps 1) > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out"); err=
+expect "a run needs no budget: Claude sessions bill nothing, whatever the CLI reports (the owner's correction)" 1 "build already ran for first-gate in this run without moving anything"
+check "(the session ran uncapped and was never asked for its cost)" '[ "$(grep -c . "$FAKE_LOG")" -eq 1 ] && ! grep -q -- "--max-budget-usd" "$FAKE_LOG" && ! grep -q -- "--output-format" "$FAKE_LOG" && ! printf "%s" "$out" | grep -q "cost"' "$(cat "$FAKE_LOG")$out"
+: > "$FAKE_LOG"
 (cd "$dvp" && FAKE_MODE=onetask SB_CLAUDE="$WORK/fakeclaude" "$SHELL_UNDER_TEST" "$S/advance.sh" --budget 5 --max-steps 2) > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out"); err=
 expect "a build that ticked a task and committed may be followed by another build, as a big gate needs" 1 "limit of 2 steps"
 check "(two build sessions ran, each ticking one task)" '[ "$(grep -c "unticked tasks" "$FAKE_LOG")" -eq 2 ] && ! grep -q "^- \[ \] Trim" "$dvp/docs/plan.md"' "$(cat "$FAKE_LOG")"
@@ -1469,8 +1471,8 @@ adv --max-steps; expect "a limit with no number is a usage error, not a stop for
 export SB_NOTIFY='printf "%s|%s|%s" "$SB_GATE" "$SB_STEP" "$SB_ASK" > "$NOTE"'
 adv; expect "the driver stops for the owner once the gate is built, attacked and briefed" 2 "stopped for the owner at demo"
 unset SB_NOTIFY
-check "it ran the red lane and the brief in order, each as its own headless session with the owner's arguments" '[ "$(grep -c . "$FAKE_LOG")" -eq 2 ] && sed -n 1p "$FAKE_LOG" | grep -q -- "^--permission-mode acceptEdits --output-format json --max-budget-usd [0-9.]* -p /serial-build:red$" && sed -n 2p "$FAKE_LOG" | grep -q -- "-p /serial-build:demo-brief$"' "$(cat "$FAKE_LOG")"
-check "the builder is told to park owner questions, never to guess, and to run neither the red lane nor the handoff" 'grep -q "next-step.sh" "$WORK/build.args" && grep -q " park " "$WORK/build.args" && grep -q "Do not run /serial-build:red or /serial-build:handoff" "$WORK/build.args" && grep -q "^--permission-mode acceptEdits --output-format json --max-budget-usd [0-9.]* -p Continue the active gate" "$WORK/build.args"' "$(cat "$WORK/build.args")"
+check "it ran the red lane and the brief in order, each as its own headless session with the owner's arguments" '[ "$(grep -c . "$FAKE_LOG")" -eq 2 ] && sed -n 1p "$FAKE_LOG" | grep -q -- "^--permission-mode acceptEdits -p /serial-build:red$" && sed -n 2p "$FAKE_LOG" | grep -q -- "-p /serial-build:demo-brief$"' "$(cat "$FAKE_LOG")"
+check "the builder is told to park owner questions, never to guess, and to run neither the red lane nor the handoff" 'grep -q "next-step.sh" "$WORK/build.args" && grep -q " park " "$WORK/build.args" && grep -q "Do not run /serial-build:red or /serial-build:handoff" "$WORK/build.args" && grep -q "^--permission-mode acceptEdits -p Continue the active gate" "$WORK/build.args"' "$(cat "$WORK/build.args")"
 check "the owner is told through SB_NOTIFY, with the gate, the step and the question" 'grep -q "^first-gate|demo|Run the steps left for you" "$NOTE"' "$(cat "$NOTE" 2>/dev/null)"
 mkdir -p "$WORK/fakebin"
 cat > "$WORK/fakebin/gh" <<'GH'
@@ -1512,8 +1514,9 @@ order_plan=$(ns_plan | awk '/^Acceptance: / { print "Demo by: agent (a command w
 drive "$do_" --until no-such-gate
 expect "an order names a gate in the roadmap" 1 "not a gate in docs/roadmap.md"
 (cd "$do_" && sed 's/"spend_usd":1,//' .claude/serial-build.json > c.tmp && mv c.tmp .claude/serial-build.json)
-drive "$do_" --until first-gate
-expect "an order with no budget is refused, naming both ways to give one" 1 "needs a budget"
+drive "$do_" --until first-gate --max-steps 0
+expect "an order with no budget is given: it pre-approves no third-party spend, and never limits Claude sessions" 1 "no third-party spend pre-approved"
+script "$do_" advance.sh --stop-order
 adv --dry-run advise
 expect "advise reaching the driver says it is the skill's mode and runs nothing, not a usage error" 1 "it writes advice and runs nothing"
 git -C "$do_" checkout -q -- .claude/serial-build.json
@@ -1522,21 +1525,21 @@ export FAKE_PLAN="$order_plan" FAKE_COST=0.4
 printf '# Order brief: build until first-gate\n\nRecommendation: all of it.\n\n## first-gate\n\nFinished output. Product: a greeting.\n**Demo by:** agent (exact output, nothing judged by feel)\nForks: none\n' > "$do_/docs/decisions/sources/order-first-gate.md"; commit "$do_" "order brief"
 drive "$do_" --until first-gate --brief no/such/brief.md
 expect "an order names a brief that exists" 1 "no order brief at no/such/brief.md"
-drive "$do_" --until first-gate --said "build until first-gate, I'm out today" --brief docs/decisions/sources/order-first-gate.md
-expect "the order runs within its budget and stops before the step that would pass it" 1 "stopped at the budget: \$1.2 spent of \$1"
-check "it drafted, approved the clean draft without the owner, and built: three sessions" '[ "$(grep -c "^--output-format json --max-budget-usd [0-9.]* -p" "$FAKE_LOG")" -eq 3 ] && git -C "$do_" log --format=%s | grep -q "approved under the owner.s standing order"' "$(cat "$FAKE_LOG")"
-check "each session may spend only what is left of the budget, so no single session can run past it" 'grep -q "^--output-format json --max-budget-usd 1.00 -p /serial-build:gate --draft" "$FAKE_LOG" && grep -q "^--output-format json --max-budget-usd 0.20 -p " "$FAKE_LOG"' "$(cut -c 1-80 "$FAKE_LOG")"
+drive "$do_" --until first-gate --said "build until first-gate, I'm out today" --brief docs/decisions/sources/order-first-gate.md --max-steps 3
+expect "under a \$1 budget, sessions reporting \$0.40 each run on: Claude sessions are never spend (the owner's correction)" 1 "limit of 3 steps"
+check "it drafted, approved the clean draft without the owner, and built: three sessions" '[ "$(grep -c "^-p " "$FAKE_LOG")" -eq 3 ] && git -C "$do_" log --format=%s | grep -q "approved under the owner.s standing order"' "$(cat "$FAKE_LOG")"
+check "no session is capped or asked for its cost" '! grep -q -- "--max-budget-usd" "$FAKE_LOG" && ! grep -q -- "--output-format" "$FAKE_LOG" && ! printf "%s" "$out" | grep -q "stopped at the budget"' "$(cut -c 1-80 "$FAKE_LOG")$out"
 check "every session was told the owner's standing approvals" '[ "$(grep -c "push and merge once the tests pass" "$FAKE_LOG")" -ge 3 ]'
 script "$do_" advance.sh --order
-expect "--order shows the order, the owner's words and its spend" 0 "Spent under it: \$1.2 of \$1 (\$1.2 on Claude sessions, \$0 recorded for services and infrastructure)."
+expect "--order shows the order, the owner's words and its third-party spend, and says Claude sessions are not counted" 0 "Third-party spend recorded under it (services, infrastructure, paid APIs; Claude sessions bill nothing and are not counted): \$0 of \$1."
 check "--order quotes the owner's words" 'printf "%s" "$out" | grep -q "I.m out today"'
 hook "$do_" session-start.sh '{"session_id":"o1","source":"startup"}'
 check "session start lists the standing approvals and the order" 'printf "%s" "$out" | grep -q "^- push and merge once the tests pass$" && printf "%s" "$out" | grep -q "^- spend up to \$1 per task" && printf "%s" "$out" | grep -q "standing order of .*: build until first-gate"' "$out"
 : > "$FAKE_LOG"
 drive "$do_" --until first-gate --said "build until first-gate, I'm out today" --brief docs/decisions/sources/order-first-gate.md --budget 50
 expect "with room in the budget, the order runs to the ship and ends itself" 0 "the standing order is done: first-gate has shipped"
-check "giving the same order again keeps what it has spent (review)" 'printf "%s" "$out" | grep -q "(\$1.2 already spent under it)" && printf "%s" "$out" | grep -q "Spent under it: \$2.4"' "$out"
-check "after the build it ran the red lane, the brief with the agent demo, and the handoff, in order" '[ "$(sed -n "s/^--output-format json --max-budget-usd [0-9.]* -p \([^ ]*\).*/\1/p" "$FAKE_LOG" | tr "\n" " ")" = "/serial-build:red /serial-build:demo-brief /serial-build:handoff " ]' "$(cat "$FAKE_LOG")"
+check "giving the same order again keeps its start, and the end says what third-party spend it recorded (review)" 'printf "%s" "$out" | grep -q "within \$50, \$0 already recorded under it" && printf "%s" "$out" | grep -q "Third-party spend recorded under it: \$0"' "$out"
+check "after the build it ran the red lane, the brief with the agent demo, and the handoff, in order" '[ "$(sed -n "s/^-p \([^ ]*\).*/\1/p" "$FAKE_LOG" | tr "\n" " ")" = "/serial-build:red /serial-build:demo-brief /serial-build:handoff " ]' "$(cat "$FAKE_LOG")"
 check "the done entry says the standing order accepted it on the agent's demo, and that the owner did not run it" 'grep -q "^Accepted: \"Standing order of [0-9-]* (build until first-gate, I.m out today): the order brief the owner confirmed and the plan both say Demo by: agent, and the demo-runner agent ran the whole demo, break step included, and it passed at [0-9a-f]*; the owner did not run it.\"$" "$do_/docs/done.md"' "$(grep Accepted "$do_/docs/done.md" 2>/dev/null)"
 script "$do_" advance.sh --order
 expect "a done order is gone" 0 "there is no standing order"
@@ -1561,7 +1564,7 @@ export FAKE_PLAN="$order_plan"
 dq2="$WORK/dq2"; rm -rf "$dq2"; ns_project "$dq2"; : > "$FAKE_LOG"
 drive "$dq2" --until first-gate --budget 5
 expect "with no confirmed brief listing it, a draft proposing an agent's demo stops for the owner's yes (the owner's answer)" 2 "the brief you confirmed did not list it"
-check "(the order says no gate is accepted on an agent's demo)" 'printf "%s" "$out" | grep -q "gates accepted on an agent.s demo: none"' "$out"
+check "(the order says no gate is accepted on an agent's demo)" 'printf "%s" "$out" | grep -q "Gates accepted on an agent.s demo: none"' "$out"
 script "$dq2" advance.sh --stop-order
 script "$dq2" plan-draft.sh drop first-gate
 drive "$dq" --dry-run --until first-gate --budget 5
@@ -1641,14 +1644,21 @@ drive "$sp" --until first-gate --budget 1 --dry-run
 script "$sp" next-step.sh spend 0.8 "load-test runners"
 expect "under an order, a spend that fits what is left is recorded" 0 "recorded \$0.8"
 script "$sp" next-step.sh spend 0.3 "one more thing"
-expect "under an order, a spend that would pass its budget is refused, so the session parks the question" 1 "would pass the standing order's budget (\$0.80 of \$1 used, \$0.20 left)"
+expect "under an order, a spend that would pass its budget is refused, so the session parks the question" 1 "would pass the standing order's budget for third-party spend (\$0.80 of \$1 used, \$0.20 left)"
 script "$sp" next-step.sh spend 0.2 "the last of it"
 drive "$sp"
-expect "the driver counts recorded spend against the order's budget, and stops at it before any session" 1 "stopped at the budget: \$1 spent of \$1"
+expect "the driver counts recorded third-party spend against the order's budget, and stops at it before any session" 1 "stopped at the budget: \$1 of third-party spend (services, infrastructure, paid APIs) recorded, of \$1"
 check "(no session ran)" '! grep -q . "$FAKE_LOG"'
 script "$sp" advance.sh --order
-check "--order splits the spend between Claude sessions and services" 'printf "%s" "$out" | grep -q "(\$0 on Claude sessions, \$1 recorded for services and infrastructure)"' "$out"
+check "--order shows the recorded third-party spend against the budget" 'printf "%s" "$out" | grep -q "not counted): \$1 of \$1\."' "$out"
 script "$sp" advance.sh --stop-order
+sed 's/,"standing":{"spend_usd":1}//' "$sp/.claude/serial-build.json" > "$WORK/c" && cp "$WORK/c" "$sp/.claude/serial-build.json"
+(cd "$sp" && SB_CLAUDE="$WORK/fakeclaude" "$SHELL_UNDER_TEST" "$S/advance.sh" --until first-gate --max-steps 0 >/dev/null 2>&1)
+script "$sp" next-step.sh spend 0.1 "a domain"
+expect "under an order with no budget, any third-party spend is refused, so the session parks the question" 1 "no third-party spend is pre-approved"
+script "$sp" advance.sh --stop-order
+git -C "$sp" checkout -q -- .claude/serial-build.json
+check "every prompt that sets the allowance says Claude sessions are not spend" 'grep -q "Claude Code sessions are not spend" "$S/lib.sh" && grep -q "Claude Code sessions are never spend" "$P/skills/advance/SKILL.md" && grep -q "never Claude" "$REPO/README.md"'
 
 echo "-- advance: what an adversarial review found, each kept closed"
 drive() { _d=$1; shift; (cd "$_d" && SB_CLAUDE="$WORK/fakeclaude" "$SHELL_UNDER_TEST" "$S/advance.sh" $(with_budget "$@") "$@") > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out"); err=; }
@@ -1884,7 +1894,7 @@ check "the breaker is told to write tests with the Write tool, not shell redirec
 check "intake names a filed issue or Plane item on one Filed as: line, the only text the mirrors take over, and accepts a pending Plane item first" 'grep -q "^\`Filed as: #41\`" "$P/skills/intake/SKILL.md" && grep -q "Write exactly one such line" "$P/skills/intake/SKILL.md" && grep -q "status 1) before the gate" "$P/skills/intake/SKILL.md" && grep -q "never take it in" "$P/skills/intake/SKILL.md" && grep -q "never retype it" "$P/skills/intake/SKILL.md"'
 check "intake takes a packet in whole: checks its parts, files it once, slots each item by target and class, records owner-decided items without stopping, accepts their Plane items" 'grep -q "^## 0b. When the finding is a packet" "$P/skills/intake/SKILL.md" && grep -q "shasum -a 256" "$P/skills/intake/SKILL.md" && grep -q "without stopping to ask" "$P/skills/intake/SKILL.md" && grep -q "Another project.s item" "$P/skills/intake/SKILL.md" && grep -q "accept every pending intake record" "$P/skills/intake/SKILL.md"'
 check "the formats intake writes and a packet must hold are one reference file, which intake names" '[ -f "$P/skills/intake/references/formats.md" ] && grep -q "references/formats.md" "$P/skills/intake/SKILL.md" && for h in "## A roadmap gate" "## A Later gate" "## An open question" "## A decision record" "## Filed as" "## A packet"; do grep -q "^$h" "$P/skills/intake/references/formats.md" || exit 1; done'
-check "advice and its document agree and both end with the one command that takes it: an order brief for build-until, an advice record for a plain run, committed, never left for the owner to rule on" 'grep -q "until <gate> --brief <its path> --budget <dollars>" "$P/skills/advance/SKILL.md" && grep -q "advice-<YYYY-MM-DD>.md" "$P/skills/advance/SKILL.md" && grep -q "^Commit the document" "$P/skills/advance/SKILL.md" && grep -q "To take this advice:" "$P/skills/advance/SKILL.md" && grep -q "above .standing.spend_usd." "$P/skills/advance/SKILL.md"'
+check "advice and its document agree and both end with the one command that takes it: an order brief for build-until, an advice record for a plain run, committed, never left for the owner to rule on" 'grep -q "until <gate> --brief <its path>." "$P/skills/advance/SKILL.md" && grep -q "advice-<YYYY-MM-DD>.md" "$P/skills/advance/SKILL.md" && grep -q "^Commit the document" "$P/skills/advance/SKILL.md" && grep -q "To take this advice:" "$P/skills/advance/SKILL.md" && grep -q "above .standing.spend_usd." "$P/skills/advance/SKILL.md"'
 check "the gate template marks a task only a person can do with (owner), and the advance skill runs no driver for advise" 'grep -q "^- \[ \] (owner) " "$P/skills/gate/SKILL.md" && grep -q "for .advise., steps 1 and 2 do not apply" "$P/skills/advance/SKILL.md"'
 check "handoff re-verifies a fix made during the demo instead of refusing, and demo-brief checks drift first" 'grep -q "A fix made during the demo is re-verified, not refused" "$P/skills/handoff/SKILL.md" && grep -q "next-step.sh\" drift" "$P/skills/handoff/SKILL.md" && grep -q "next-step.sh\" drift" "$P/skills/demo-brief/SKILL.md"'
 check "intake commits, then summarises, and waits only for glossary entries and contradictions (issue 9)" 'grep -q "Stop and wait before committing in exactly two cases" "$P/skills/intake/SKILL.md" && ! grep -q "Commit on approval" "$P/skills/intake/SKILL.md"'
