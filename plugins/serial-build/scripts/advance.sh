@@ -23,6 +23,17 @@
 # stops before a step once it has reached the budget, and gives each session only what is
 # left of it (claude --max-budget-usd), so no single session can run past it.
 #
+# A project that keeps its own roadmap layout and its own gate commands names, as
+# "driver.next" in .claude/serial-build.json, the command the driver asks in place of
+# next-step.sh. It prints the same "field: value" lines (gate, step, why, run, ask) with
+# the same exit codes, and answers "gate <slug>" with "status: pending" or "status:
+# shipped" (any other answer, or a failure, means no such gate). Under it every step's
+# session is given only that step's run line, in the project root; next-step.sh,
+# plan-draft.sh and release-check.sh are never called, so the driver approves no plan and
+# accepts no gate on its own, standing order or not; every check on what a session
+# changed applies to every step, and takes in whatever the command, asked "owner-state",
+# reports only the owner decides. The project's files are read only through that command.
+#
 # Before each step it asks next-step.sh what is next. A step that needs no owner
 # (writing out the next gate, drafting its plan, building, committing the build,
 # the red lane, the demo brief's refresh, a tooling-fix pass) is run with:
@@ -98,6 +109,7 @@ case "$budget" in ''|[0-9]*) ;; *) usage ;; esac
 case "$budget" in *[!0-9.]*) usage ;; esac
 sb_load_config || SB_CFG=
 SB_ROOT=$(pwd)
+SB_NEXT=$(sb_get "$SB_CFG" driver.next 2>/dev/null) || SB_NEXT=
 order=$(sb_order_file)
 if [ "$show" = --stop-order ]; then
   if [ -f "$order" ]; then rm -f "$order"; echo "advance: the standing order is withdrawn; every owner step stops the driver again."; else echo "advance: there is no standing order."; fi
@@ -119,8 +131,13 @@ if [ -z "$budget" ] && [ -z "$dry" ]; then
   printf 'advance: a run needs a budget: pass --budget <dollars>, or set "standing.spend_usd" in .claude/serial-build.json. Each session it starts may spend only what is left of it.\n' >&2; exit 1
 fi
 if [ -n "$until" ]; then
-  sb_roadmap_gate "$until" \
-    || { printf 'advance: %s is not a gate in docs/roadmap.md, written out or as a Later line; name the gate to build until.\n' "$until" >&2; exit 1; }
+  if [ -n "$SB_NEXT" ]; then
+    [ "$(sb_next_gate "$until")" = pending ] \
+      || { printf 'advance: %s is not a pending gate by the project'"'"'s own reckoning (%s gate %s); name the gate to build until.\n' "$until" "$SB_NEXT" "$until" >&2; exit 1; }
+  else
+    sb_roadmap_gate "$until" \
+      || { printf 'advance: %s is not a gate in docs/roadmap.md, written out or as a Later line; name the gate to build until.\n' "$until" >&2; exit 1; }
+  fi
   [ -n "$budget" ] || { printf 'advance: a standing order needs a budget: pass --budget <dollars>, or set "standing.spend_usd" in .claude/serial-build.json.\n' >&2; exit 1; }
   # Giving the same order again (to raise its budget, say) keeps what it has spent.
   # The gates the confirmed brief leaves to an agent's demo: "Demo by: agent" under its "## <gate>".
@@ -156,6 +173,11 @@ since=$(date +%s)
 [ -f "$order" ] && since=$(sed -n 's/^since=//p' "$order") && since=${since:-0}
 total() { awk -v a="$spent" -v b="$(sb_spend_total "$since")" 'BEGIN { printf "%.2f", a + b }' | sed 's/0*$//; s/\.$//'; }
 # billing: the end-of-run line naming what still bills, so the owner hears of it afterwards.
+# order_shipped: the order's gate has shipped, by docs/done.md or by the project's own command.
+order_shipped() {
+  if [ -n "$SB_NEXT" ]; then [ "$(sb_next_gate "$SB_ORDER_GATE")" = shipped ]
+  else [ -f docs/done.md ] && grep -qx "## $SB_ORDER_GATE" docs/done.md; fi
+}
 billing() { _b=$(sb_spend_running | tr '\n' ';' | sed 's/;$//; s/;/; /g'); [ -z "$_b" ] || printf ' Still billing: %s.' "$_b"; }
 standing=$(sb_standing 2>/dev/null)
 claude=${SB_CLAUDE:-claude}
@@ -205,6 +227,10 @@ owner_state() {
   else
     printf 'docs/plan.md (the plan itself)\tgone\n'
   fi
+  # A project with its own step command reports, when asked "owner-state", what else only the
+  # owner decides in its own files, one "name<TAB>checksum" line each (a section of a file the
+  # plugin cannot read, say); a command that does not answer adds nothing.
+  [ -z "$SB_NEXT" ] || sh -c "$SB_NEXT"' "$@"' sb owner-state 2>/dev/null | grep "$TAB"
 }
 # owner_changes BEFORE AFTER: the names whose line differs, was added, or is gone.
 owner_changes() {
@@ -276,14 +302,15 @@ while :; do
       printf 'advance: the standing order was withdrawn; spent under it: $%s.\n' "$spent"; exit 0
     fi
     rm -f "$order"
-    if [ -f docs/done.md ] && grep -qx "## $SB_ORDER_GATE" docs/done.md; then
+    if order_shipped; then
       printf 'advance: the standing order is done: %s has shipped. Spent under it: $%s.%s\n' "$SB_ORDER_GATE" "$(total)" "$(billing)"
       notify "The standing order is done: $SB_ORDER_GATE has shipped, for \$$(total).$(billing)"; exit 0
     fi
     printf 'advance: stopped for the owner: %s left the roadmap without shipping, so the standing order to build until it is over. Spent under it: $%s. Give a new order naming a gate that is in the roadmap.\n' "$SB_ORDER_GATE" "$spent"
     notify "$SB_ORDER_GATE left the roadmap without shipping, so the standing order is over; name the gate to build until now."; exit 2
   fi
-  state=$(sh "$SB_PLUGIN/scripts/next-step.sh" "$SB_ROOT" 2>&1); code=$?
+  if [ -n "$SB_NEXT" ]; then state=$(sh -c "$SB_NEXT" 2>&1); code=$?
+  else state=$(sh "$SB_PLUGIN/scripts/next-step.sh" "$SB_ROOT" 2>&1); code=$?; fi
   gate=$(field gate) step=$(field step) why=$(field why) ask=$(field ask)
   case $code in
     0) ;;
@@ -309,7 +336,9 @@ while :; do
     printf 'advance: stopped at the limit of %s steps; the next would be %s for %s.\n' "$max" "$step" "$gate"; exit 1
   fi
   dir=$SB_ROOT
-  case "$step" in
+  case "${SB_NEXT:+own}$step" in
+    own*) prompt=$(field run)
+      [ -n "$prompt" ] || { printf 'advance: %s named the step %s for %s with no run line, so there is nothing to give its session:\n%s\n' "$SB_NEXT" "$step" "$gate" "$state"; exit 1; } ;;
     build) prompt="Continue the active gate in docs/plan.md: work through its unticked tasks in order, tick each one when it is done, and commit per the project's commit policy. Do not run /serial-build:red or /serial-build:handoff in this session; a separate session attacks the gate, and only the owner's acceptance ships it. Where it helps you get the work right, run a research agent, the adversarial-reviewer agent on your own approach, or a recursive scoping pass on a task that turns out bigger than it looked. If a task needs a decision only the product owner can make, or meets a fork the plan did not foresee, do not guess: run sh \"$SB_PLUGIN/scripts/next-step.sh\" park \"<the question, its options, and what happens on each>\" and stop." ;;
     commit) prompt="Every task of the active gate in docs/plan.md is ticked, but files are not committed, and the red lane attacks only committed work. Commit the gate's work per the project's commit policy. Change nothing else, and do not run /serial-build:red or /serial-build:handoff in this session." ;;
     draft)
@@ -329,8 +358,9 @@ while :; do
   fi
   printf 'advance: step %s: %s for %s (%s)\n' "$n" "$step" "$gate" "$why"
   before= top_before= order_before=
-  case "$step" in
-    build|commit) before=$(owner_state) ;;
+  case "${SB_NEXT:+own}$step" in
+    # Under the project's own command the step names are its own: every session is checked.
+    own*|build|commit) before=$(owner_state) ;;
     # These sessions may write the plan's lower sections, never its top block.
     draft|approve|accept) ;;
     *) top_before=$(owner_state | grep '^docs/plan.md (a task') ;;
@@ -390,7 +420,7 @@ while :; do
   fi
   # A gate just shipped: everything accepted so far can be released. The owner decides releases,
   # so this is a proposal they hear about, never a stop and never a tag.
-  if [ "$step" = accept ] && git rev-parse -q --verify HEAD >/dev/null 2>&1; then
+  if [ -z "$SB_NEXT" ] && [ "$step" = accept ] && git rev-parse -q --verify HEAD >/dev/null 2>&1; then
     prevtag=$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || echo none)
     if proposal=$(sh "$SB_PLUGIN/scripts/release-check.sh" "$prevtag" 2>/dev/null); then
       ver=$(printf '%s\n' "$proposal" | sed -n 's/^version: //p')
@@ -399,7 +429,7 @@ while :; do
       notify "A release is ready to propose: $ver, with $gates. /serial-build:release shows it; nothing is tagged without your yes."
     fi
   fi
-  if [ "$step" = draft ] && ! sh "$SB_PLUGIN/scripts/plan-draft.sh" status "$gate" >/dev/null 2>&1; then
+  if [ -z "$SB_NEXT" ] && [ "$step" = draft ] && ! sh "$SB_PLUGIN/scripts/plan-draft.sh" status "$gate" >/dev/null 2>&1; then
     printf 'advance: stopped: the draft session for %s ended without saving a plan. Its output is in %s\nDrop the unsaved draft before drafting again: sh "%s/scripts/plan-draft.sh" drop %s\n' "$gate" "$log" "$SB_PLUGIN" "$gate"
     notify "The draft session for $gate ended without saving a plan."; exit 1
   fi

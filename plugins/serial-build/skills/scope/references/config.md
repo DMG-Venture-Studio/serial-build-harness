@@ -29,6 +29,8 @@ needs no jq or python on the machine.
 |---|---|---|---|
 | `version` | yes | check-config | Always `1`. |
 | `enabled` | no | every hook | `false` switches every hook off for this project without deleting the file. |
+| `hooks` | no | every hook | `false` switches the plugin's hooks off while its scripts and the driver still read this file, for a project that keeps its own hooks and commands. The red lane's two guards (red-fence, red-lock) stay on: they act only while the plugin's own red lane runs, and are silent otherwise. (`enabled: false` switches everything off, the driver's reading of this file included.) |
+| `driver.next` | no | advance | A command, run with `sh` from the project root, that the driver asks what is next in place of `next-step.sh`, for a project that keeps its own roadmap layout and gate commands. See "A project's own step command" below. |
 | `owner.name` | yes | every skill | The product owner: the person who runs each gate's demo and whose acceptance sentence moves a gate to done. |
 | `inbox` | no | session-start, inbox hooks | Folder, relative to the project root, other sessions drop files into. Listed at session start; a session that touched it cannot stop while it holds items. Absent or `""`: inbox hooks off. |
 | `generated` | no | guard-generated | List of `{path, regenerate}`. An Edit or Write to a file matching `path` is refused, and the refusal names `regenerate`. |
@@ -51,3 +53,42 @@ as it is named.
 
 Check a config, and read in plain words what each hook will do with it:
 `sh "${CLAUDE_PLUGIN_ROOT}/scripts/check-config.sh"` from the project root.
+
+## A project's own step command
+
+A project whose roadmap, plan and done files are not in the plugin's layout, or whose gates are
+planned, attacked and handed off by its own commands, can still use the driver (`advance.sh`):
+it names, as `driver.next`, one command that says what is next. The driver then reads none of
+the project's files to decide a step, and the plugin needs no knowledge of their shape; the
+project keeps that command in step with its own files. Without `driver.next` nothing changes.
+
+The command is run with `sh -c` from the project root, and answers two questions:
+
+- **What is next** (no arguments): one `field: value` line each, as `next-step.sh` prints them.
+  `gate:` the gate's name; `step:` a short name for the step; `why:` one sentence; `run:` the
+  whole prompt for the headless session that takes the step (such as the project's own command,
+  `/red leveled-lines`), or, when the owner is needed, how they take it; `ask:` what to ask the
+  owner. Exit 0: run the step. Exit 2: stop for the owner (the driver prints `why`, `ask` and
+  `run`, and notifies per `SB_NOTIFY`). Exit 3: nothing to run now. Any other exit: an error,
+  printed as it is.
+- **What only the owner decides** (`owner-state` appended), optional: one line per thing in the
+  project's own files that no unattended session may change, each its name, a tab, and a
+  checksum of it, such as the Demo and Acceptance of each gate in a stage file, leaving out the
+  section the project's attack step writes. The driver compares these lines before and after
+  every step, and stops for the owner, naming each one, when one changed, appeared or went. A
+  command that does not answer (a failing exit, no tabbed lines) adds nothing to the check.
+- **Is this a gate** (`gate <slug>` appended): `status: pending` for a gate not yet shipped,
+  `status: shipped` for one that has. Any other answer, or a failing exit, means no such gate.
+  A standing order (`--until <gate>`) is given only for a pending gate, ends when its gate is
+  shipped, and ends, stopping for the owner, when the gate is neither.
+
+Under it the driver keeps what is generic: one headless session per step, the budget and each
+session's share of it, the step timeout, the stop on a step that ran and moved nothing, the
+notifications, and the stop when a session changes what only the owner decides (a decision
+record, `docs/open.md`, `docs/glossary.md`, `docs/design.md`, `docs/roadmap.md`, or the top
+block of `docs/plan.md` beyond ticks, and whatever `owner-state` reports), now after every step, since the step names are the
+project's. It never calls `next-step.sh`, `plan-draft.sh` or `release-check.sh`, so it never
+approves a plan or accepts a gate on its own, under a standing order or not: every such step is
+the project's command's to call, and an owner stop is its to return. `/serial-build:advance
+advise` still reads the plugin's own layout.
+

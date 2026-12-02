@@ -10,7 +10,7 @@
 set -u
 SB_PLUGIN=$(cd "$(dirname "$0")/../.." && pwd)
 . "$SB_PLUGIN/scripts/lib.sh"
-sb_load_config || exit 0
+{ sb_load_config && sb_hooks_on; } || exit 0
 
 input=$(sb_read_input "tool_input.file_path tool_input.notebook_path")
 path=$(sb_get "$input" tool_input.file_path) || path=$(sb_get "$input" tool_input.notebook_path) || exit 0
