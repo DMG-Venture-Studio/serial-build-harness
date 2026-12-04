@@ -13,7 +13,9 @@ in `docs/plan.md`, shipped ones in `docs/done.md`.
 
 In a repository holding several projects, start sessions at its root: the guards follow whichever
 project's files are being worked on. Name the project when you ask for a command
-(`/serial-build:status for apps/web`); with only one, there is nothing to name.
+(`/serial-build:status for apps/web`); with only one, there is nothing to name. A second person,
+or a second gate at the same time, starts with `claude --worktree <name>`: a checkout of its own,
+so neither session's work can spoil the other's red-team run.
 
 ## Your two stops per gate
 

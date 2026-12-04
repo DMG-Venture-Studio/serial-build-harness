@@ -20,7 +20,7 @@
 #   sh release-check.sh --install [project-dir]   copy this file to scripts/serial-build/
 #   sh release-check.sh --version
 #
-# The version: the previous tag's vX.Y.Z with the minor number raised when any gate since shipped
+# The version: the previous tag's [prefix]vX.Y.Z (see tagp below) with the minor number raised when any gate since shipped
 # from a stage other than "regressions", else the patch number; v0.1.0 when there is none.
 # Exit 0: releasable. 1: refused, each reason on stderr (the commit has a gate in flight; a done
 # entry since the tag has no ship-gate checksum, one that no longer matches, or no Accepted line).
@@ -28,7 +28,7 @@
 # 2: usage (an unknown tag or commit, no ledger, not a git repository).
 set -eu
 
-VERSION=2
+VERSION=3
 case "${1:-}" in
   --version) echo "$VERSION"; exit 0 ;;
   --install)
@@ -51,6 +51,10 @@ else
   while [ ! -f docs/roadmap.md ] && [ ! -f docs/done.md ] && [ "$(pwd -P)" != / ]; do cd ..; done
 fi
 export LC_ALL=C
+# A release tag is <tag_prefix>v<version>: "release.tag_prefix" in .claude/serial-build.json, empty
+# (plain v* tags) when unset, as for a repository holding one project. Read with a pattern, since
+# this file runs without the plugin; check-config.sh warns when that reading would miss it.
+tagp=$(sed -n 's/.*"tag_prefix"[[:space:]]*:[[:space:]]*"\([A-Za-z0-9._/-]*\)".*/\1/p' .claude/serial-build.json 2>/dev/null | head -n 1)
 git rev-parse -q --verify HEAD >/dev/null 2>&1 || { echo "release-check: not a git repository with commits; a release is a tagged commit" >&2; exit 2; }
 prefix=$(git rev-parse --show-prefix)
 [ -f docs/roadmap.md ] || [ -f docs/done.md ] || { echo "release-check: no serial-build ledger (docs/roadmap.md or docs/done.md) here or above" >&2; exit 2; }
@@ -124,12 +128,12 @@ fi
 
 # The version: from the previous tag's numbers, a minor step for a new gate, a patch step for a
 # regression fix only.
-next=v0.1.0
+next=${tagp}v0.1.0
 if [ -n "$prev" ]; then
-  next=$(printf '%s\n' "$prev" | awk -v minor="$minor" '{
-    v = $0; sub(/^v/, "", v); n = split(v, p, ".")
-    if (n < 3 || p[1] !~ /^[0-9]+$/ || p[2] !~ /^[0-9]+$/ || p[3] !~ /^[0-9]+/) { print "v0.1.0"; exit }
-    if (minor) printf "v%d.%d.0\n", p[1], p[2] + 1; else printf "v%d.%d.%d\n", p[1], p[2], p[3] + 1 }')
+  next=$(printf '%s\n' "$prev" | awk -v minor="$minor" -v tp="$tagp" '{
+    v = $0; if (index(v, tp) == 1) v = substr(v, length(tp) + 1); sub(/^v/, "", v); n = split(v, p, ".")
+    if (n < 3 || p[1] !~ /^[0-9]+$/ || p[2] !~ /^[0-9]+$/ || p[3] !~ /^[0-9]+/) { print tp "v0.1.0"; exit }
+    if (minor) printf "%sv%d.%d.0\n", tp, p[1], p[2] + 1; else printf "%sv%d.%d.%d\n", tp, p[1], p[2], p[3] + 1 }')
 fi
 
 if [ -n "$only" ]; then echo "$commit"; exit 0; fi

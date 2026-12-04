@@ -57,6 +57,18 @@ while [ "$i" -lt "$na" ]; do
 done
 [ "$na" -gt 0 ] && say "standing approvals: $na, acted on without asking and listed at session start"
 
+# The release tags' prefix: kept to a safe set, and written so the release scripts' copies in the
+# project (which run without the plugin, reading it with a one-line pattern) see it.
+if tp=$(sb_get "$cfg" release.tag_prefix); then
+  case "$tp" in *[!A-Za-z0-9._/-]*) err "\"release.tag_prefix\" may hold only letters, digits, \".\", \"_\", \"/\" and \"-\": $tp" ;; *)
+    seen=$(sed -n 's/.*"tag_prefix"[[:space:]]*:[[:space:]]*"\([A-Za-z0-9._/-]*\)".*/\1/p' "$file" | head -n 1)
+    if ! grep -q '"tag_prefix"[[:space:]]*:[[:space:]]*"' "$file" || [ "$seen" != "$tp" ]; then
+      err "write \"tag_prefix\": \"$tp\" on one line: the release scripts in scripts/serial-build/ read it with a one-line pattern"
+    else
+      say "release tags: ${tp}v<version>"
+    fi ;;
+  esac
+fi
 # How a release reaches production: the ref production deploys from, the command that moves it,
 # and the one that shows production healthy. Read by /serial-build:release and status.sh.
 rp=$(sb_get "$cfg" release.production) || rp=

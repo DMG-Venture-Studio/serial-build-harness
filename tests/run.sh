@@ -655,6 +655,16 @@ expect "an unknown commit is a usage error" 2 "no commit or tag named no-such-re
 (cd "$rel" && git tag v1.2.3 "$shipc~1")
 script "$rel" release-check.sh v1.2.3
 check "a new gate since v1.2.3 raises the minor number" '[ "$code" = 0 ] && printf "%s" "$out" | grep -q "^version: v1.3.0$"' "$code $out"
+cfg_keep=; [ -f "$rel/.claude/serial-build.json" ] && cfg_keep=$(cat "$rel/.claude/serial-build.json")
+mkdir -p "$rel/.claude" && printf '{"version":1,\n "release": {"tag_prefix": "web-"}}\n' > "$rel/.claude/serial-build.json"
+(cd "$rel" && git tag web-v2.0.0 "$shipc~1")
+script "$rel" release-check.sh web-v2.0.0
+check "with release.tag_prefix set, the next version keeps the prefix, so a monorepo's project counts its own versions" '[ "$code" = 0 ] && printf "%s" "$out" | grep -q "^version: web-v2.1.0$"' "$code $out"
+(cd "$rel" && git tag web-v2.1.0 "$shipc" && git tag v7.0.0 "$shipc")
+script "$rel" gate-items.sh --releases
+check "and the items mirrored to the tracker list only that project's release tags, not another project's plain v* tag on the same commit" 'printf "%s" "$out" | grep -q "\"key\":\"release:web-v2.1.0\"" && ! printf "%s" "$out" | grep -q "\"key\":\"release:v7.0.0\""' "$out"
+(cd "$rel" && git tag -d web-v2.0.0 web-v2.1.0 v7.0.0 >/dev/null)
+if [ -n "$cfg_keep" ]; then printf '%s\n' "$cfg_keep" > "$rel/.claude/serial-build.json"; else rm -f "$rel/.claude/serial-build.json"; fi
 (cd "$rel" && git tag v1.3.0 "$shipc")
 script "$rel" release-check.sh v1.3.0
 expect "with no gate shipped since the last release, there is nothing to release" 3 "nothing to release"
@@ -2153,6 +2163,21 @@ expect "SB_PROJECT names the project for a script run from the root" 0
 (cd "$mono/apps/a/src" && CLAUDE_PROJECT_DIR="$mono" "$SHELL_UNDER_TEST" "$S/check-config.sh") > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out")
 expect "and from a folder inside a project, the scripts find the project above it" 0
 
+script "$mono/apps/a" release-prefix.sh
+expect "before a first release in a repository of several projects, the release asks the owner for this project's tag prefix" 3 'suggest "a-" (tags such as a-v0.1.0)'
+script "$mono/apps/a" check-config.sh; expect "an unset prefix is not a config error" 0
+sed 's/"version": 1,/"version": 1, "release": {"tag_prefix": "a-"},/' "$FIX/serial-build.json" > "$mono/apps/a/.claude/serial-build.json"
+(cd "$mono" && git tag v9.9.9 HEAD && git tag a-v0.1.0 HEAD)
+script "$mono/apps/a" release-prefix.sh
+expect "once recorded, it names the project's own tags and its newest, never another project's plain v* tag" 0 "tags: a-v*
+previous: a-v0.1.0"
+script "$mono/apps/a" check-config.sh; expect "check-config reports the prefix" 0 "release tags: a-v<version>"
+printf '{"version": 1, "release": {"tag_prefix":\n "a-"}}\n' > "$mono/apps/a/.claude/serial-build.json"
+script "$mono/apps/a" check-config.sh; expect "a prefix the release scripts' one-line reading would miss is an error" 1 "on one line"
+script "$mono/tools/b" release-prefix.sh
+expect "the other project is still asked" 3 "this repository holds other serial-build projects (apps/a)"
+cp "$FIX/serial-build.json" "$mono/apps/a/.claude/serial-build.json"
+(cd "$mono" && git tag -d v9.9.9 a-v0.1.0 >/dev/null)
 script "$mono/apps/a" plan-draft.sh start next-gate; expect "one project drafts its next gate" 0 "serial-build/apps-a/draft-next-gate"
 script "$mono/tools/b" plan-draft.sh start next-gate; expect "and another project of the same repository drafts a gate of the same name at once" 0 "serial-build/tools-b/draft-next-gate"
 script "$mono/apps/a" plan-draft.sh status next-gate; expect "each keeps its own draft" 2 "not yet saved"
