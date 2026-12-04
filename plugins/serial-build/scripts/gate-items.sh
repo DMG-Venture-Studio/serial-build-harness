@@ -78,6 +78,10 @@ else
   while [ ! -f docs/roadmap.md ] && [ ! -f docs/done.md ] && [ "$(pwd -P)" != / ]; do cd ..; done
 fi
 export LC_ALL=C
+# A release tag is <tag_prefix>v<version>: "release.tag_prefix" in .claude/serial-build.json, empty
+# (plain v* tags) when unset, as for a repository holding one project. Read with a pattern, since
+# this file runs without the plugin; check-config.sh warns when that reading would miss it.
+tagp=$(sed -n 's/.*"tag_prefix"[[:space:]]*:[[:space:]]*"\([A-Za-z0-9._/-]*\)".*/\1/p' .claude/serial-build.json 2>/dev/null | head -n 1)
 
 roadmap=docs/roadmap.md done=docs/done.md plan=docs/plan.md open=docs/open.md
 for f in "$roadmap" "$done" "$plan" "$open"; do
@@ -113,12 +117,12 @@ if git rev-parse -q --verify HEAD >/dev/null 2>&1; then
     sed -n 's/^## //p' "$done" | while IFS= read -r slug; do
       c=$(git log --format=%H --reverse -G"^## $slug\$" -- "$done" 2>/dev/null | head -n 1)
       [ -n "$c" ] || continue
-      r=$(git tag --contains "$c" --list 'v*' --sort=v:refname 2>/dev/null | head -n 1)
+      r=$(git tag --contains "$c" --list "${tagp}v*" --sort=v:refname 2>/dev/null | head -n 1)
       printf '%s\t%s\t%s\n' "$slug" "$r" "$(where_of "$c")"
     done > "$tmp/ship"
   fi
   prev=
-  [ -n "$releases" ] && for t in $(git tag --list 'v*' --sort=v:refname); do
+  [ -n "$releases" ] && for t in $(git tag --list "${tagp}v*" --sort=v:refname); do
     git show "$t:./docs/done.md" 2>/dev/null | sed -n 's/^## //p' > "$tmp/now" || :
     if [ -n "$prev" ]; then git show "$prev:./docs/done.md" 2>/dev/null | sed -n 's/^## //p' > "$tmp/was" || :; else : > "$tmp/was"; fi
     gates=$(grep -vxF -f "$tmp/was" "$tmp/now" 2>/dev/null | tr '\n' ' ' | sed 's/ $//') || gates=

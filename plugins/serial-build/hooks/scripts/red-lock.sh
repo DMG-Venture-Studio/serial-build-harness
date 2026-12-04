@@ -60,7 +60,7 @@ else
   path=$(sb_get "$input" tool_input.file_path) || path=$(sb_get "$input" tool_input.notebook_path) || exit 0
   locked "$(sb_root_of "$path")" || exit 0
 fi
-held="The red lock is held: the red-breaker agent is attacking the project at $SB_ROOT, and any other write into it voids the run. Wait for it to finish, then run red-guard.sh verify (or red-file.sh) from that folder, which releases the lock. If the run hung or a session died holding the lock, release it and void the run with: cd \"$SB_ROOT\" && sh \"$SB_PLUGIN/scripts/red-guard.sh\" abort"
+held="The red lock is held: the red-breaker agent is attacking the project at $SB_ROOT, and any other write into it voids the run. Wait for it to finish, then run red-guard.sh verify (or red-file.sh) from that folder, which releases the lock. If the run hung or a session died holding the lock, release it and void the run with: cd \"$SB_ROOT\" && sh \"$SB_PLUGIN/scripts/red-guard.sh\" abort. To work on another project of this repository meanwhile, do it in a checkout of its own: start a session with claude --worktree <name>. In this checkout even a commit for another project voids the run, since the run checks that this checkout's commit did not move."
 
 if [ "$tool" = Bash ]; then
   cmd=$(sb_get "$input" tool_input.command) || exit 0

@@ -1,17 +1,17 @@
 ---
 name: release
 description: Propose a release of what the owner accepted, check staging, and on their yes tag and promote it to production. Use when gates have shipped since the last release or the owner asks to release.
-argument-hint: Optional previous tag to release from, default the newest v* tag
+argument-hint: Optional previous tag to release from, default the project's newest release tag
 ---
 
-Previous release asked for: "$ARGUMENTS" (empty means the newest `v*` tag, or none).
+Previous release asked for: "$ARGUMENTS" (empty means the project's newest release tag, or none).
 
 Which project: the folder holding `.claude/serial-build.json` that the working folder is in. In
 a session started above it (a monorepo's root), `cd` into that folder first, because the plugin's
 scripts find the project from the working folder; the arguments may name it. When nothing says
 which project and there is more than one, ask the owner.
 
-A release is a `v*` tag; the project's release workflow promotes the tagged commit to production,
+A release is a `v*` tag (`<prefix>v*` where `release.tag_prefix` is set, as in a repository holding several projects); the project's release workflow promotes the tagged commit to production,
 where customers meet it. So the agent proposes and the owner (`owner.name` in
 `.claude/serial-build.json`) decides, every time. Gates are accepted on staging after their code is
 on `main`, so the tip of `main` usually holds a gate still being built; the release is therefore
@@ -19,8 +19,11 @@ the newest commit with no gate in flight, where everything on it was accepted.
 
 ## 1. Propose
 
-From the project root, find the previous release with `git describe --tags --abbrev=0 --match 'v*'`
-(none when there is no tag), then run:
+From the project root, run `sh "${CLAUDE_PLUGIN_ROOT}/scripts/release-prefix.sh"`. It prints the
+pattern of this project's release tags (`tags:`) and the previous release (`previous:`, a tag or
+`none`); use that tag below unless the arguments name one. Exit 3 means the repository holds other
+projects and this one's tags have no prefix yet, so its versions would count on from theirs: put
+its question to the owner, record the answer as it says, commit it, and run it again. Then run:
 
 ```
 sh "${CLAUDE_PLUGIN_ROOT}/scripts/release-check.sh" <previous-tag | none>
