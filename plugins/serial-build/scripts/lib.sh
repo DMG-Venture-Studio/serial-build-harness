@@ -3,6 +3,12 @@
 # The caller sets SB_PLUGIN to the plugin root before sourcing this file.
 
 SB_SCRIPTS="$SB_PLUGIN/scripts"
+# SB_PROJECT, a project folder named by the caller, is made absolute once, so a script this one
+# runs from another folder still finds it.
+if [ -n "${SB_PROJECT:-}" ]; then
+  case "$SB_PROJECT" in /*) ;; *) SB_PROJECT=$(cd "$SB_PROJECT" 2>/dev/null && pwd) || SB_PROJECT="$(pwd)/$SB_PROJECT" ;; esac
+  export SB_PROJECT
+fi
 
 # Flattens JSON on stdin to "path<TAB>value" lines; $1 optionally limits the paths.
 sb_flatten() {
@@ -19,10 +25,116 @@ sb_count() {
   sb_get "$1" "$2.#" || echo 0
 }
 
-# The project the session runs in: CLAUDE_PROJECT_DIR in a hook, else the
-# working directory (a script run by hand from the project root).
+# A project is a folder holding .claude/serial-build.json. A repository may hold several, at any
+# depth (a monorepo), and a session may start above them all, at the repository's root. So the
+# project is found from the path being worked on, never assumed to be where the session started.
+
+# sb_find_root PATH: the project PATH (a file or folder, absolute or relative to the working
+# folder) is in: the nearest folder at or above it holding .claude/serial-build.json, looking no
+# higher than the top of its git checkout (the first folder holding .git). Status 1 for none.
+sb_find_root() {
+  _sb_d=$1
+  case "$_sb_d" in '') return 1 ;; /*) ;; *) _sb_d="$(pwd)/$_sb_d" ;; esac
+  while :; do
+    case "$_sb_d" in */) [ "$_sb_d" = / ] || { _sb_d=${_sb_d%/}; continue; } ;; esac
+    [ -f "$_sb_d/.claude/serial-build.json" ] && { printf '%s\n' "$_sb_d"; return 0; }
+    [ -e "$_sb_d/.git" ] && return 1
+    [ "$_sb_d" = / ] && return 1
+    _sb_d=${_sb_d%/*}; [ -n "$_sb_d" ] || _sb_d=/
+  done
+}
+# sb_checkout_top PATH: the nearest folder at or above PATH holding .git. Status 1 for none.
+sb_checkout_top() {
+  _sb_d=$1
+  until [ -e "$_sb_d/.git" ]; do
+    case "$_sb_d" in /|'') return 1 ;; esac
+    _sb_d=${_sb_d%/*}; [ -n "$_sb_d" ] || _sb_d=/
+  done
+  printf '%s\n' "$_sb_d"
+}
+# sb_root_of PATH: as sb_find_root, except for a file in an agent's worktree
+# (<folder>/.claude/worktrees/<name>/..., where Claude Code puts a subagent's isolated checkout,
+# such as the red-breaker's). That file belongs to the project of the same path in the checkout
+# holding the worktree, so the red fence and the red lock act for that project. A session that
+# itself runs in the worktree (claude --worktree) keeps the worktree's own copy.
+sb_root_of() {
+  _sb_p=$1
+  case "$_sb_p" in '') return 1 ;; /*) ;; *) _sb_p="$(pwd)/$_sb_p" ;; esac
+  case "$_sb_p/" in */.claude/worktrees/*/*)
+    _sb_x=${_sb_p%%/.claude/worktrees/*}
+    _sb_r=${_sb_p#"$_sb_x"/.claude/worktrees/}; _sb_n=${_sb_r%%/*}; _sb_r=${_sb_r#"$_sb_n"}
+    case "${CLAUDE_PROJECT_DIR:-$(pwd)}/" in "$_sb_x/.claude/worktrees/$_sb_n"/*) ;; *)
+      if _sb_t=$(sb_checkout_top "$_sb_x"); then sb_find_root "${_sb_t%/}$_sb_r"; return; fi ;;
+    esac ;;
+  esac
+  sb_find_root "$_sb_p"
+}
+# sb_hook_root [PATH]: the project a hook acts for: the one PATH (the file a tool touches, or a
+# command's working folder) is in; else the one the session started in (CLAUDE_PROJECT_DIR, or
+# a folder below it). Empty, status 1, when neither is in a project: a session started above
+# every project, or in a repository with none.
+sb_hook_root() {
+  [ -n "${1:-}" ] && sb_root_of "$1" && return 0
+  sb_find_root "${CLAUDE_PROJECT_DIR:-$(pwd)}"
+}
+# sb_projects DIR: every project at or below DIR in its git checkout, one absolute path per line;
+# none outside git. Agents' worktrees are not projects of their own.
+sb_projects() {
+  git -C "$1" rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 0
+  (cd "$1" && git -c core.quotePath=false ls-files --cached --others --exclude-standard -- \
+    .claude/serial-build.json '*/.claude/serial-build.json' 2>/dev/null) | grep -v '\.claude/worktrees/' |
+    LC_ALL=C sort -u | while IFS= read -r _sb_f; do
+      _sb_f=${_sb_f%.claude/serial-build.json}; _sb_f=${_sb_f%/}
+      if [ -n "$_sb_f" ]; then printf '%s/%s\n' "${1%/}" "$_sb_f"; else printf '%s\n' "$1"; fi
+    done
+}
+# sb_session_projects: the projects a Stop or SessionStart hook acts for: the one the session
+# started in; or, for a session started above them, every project below its folder.
+sb_session_projects() {
+  _sb_h=${CLAUDE_PROJECT_DIR:-$(pwd)}
+  sb_find_root "$_sb_h" || sb_projects "$_sb_h"
+}
+# sb_label ROOT: the tag a hook's message carries for ROOT: "serial-build:" when the session
+# started in that project, "serial-build [<folder>]:" when it started above it.
+sb_label() {
+  _sb_h=${CLAUDE_PROJECT_DIR:-$(pwd)}
+  case "$1" in "$_sb_h") echo 'serial-build:' ;; "$_sb_h"/*) echo "serial-build [${1#"$_sb_h"/}]:" ;; *)
+    if [ "$(sb_find_root "$_sb_h")" = "$1" ]; then echo 'serial-build:'; else echo "serial-build [$1]:"; fi ;;
+  esac
+}
+
+# The project a script acts for: SB_AT when a hook has resolved it; else SB_PROJECT (a folder the
+# caller names, for a run from above the project); else the project the working folder is in;
+# else the one CLAUDE_PROJECT_DIR is in; else that folder, or the working folder, as it is.
 sb_project_root() {
+  if [ -n "${SB_AT:-}" ]; then printf '%s\n' "$SB_AT"; return 0; fi
+  if [ -n "${SB_PROJECT:-}" ]; then printf '%s\n' "$SB_PROJECT"; return 0; fi
+  sb_find_root "$(pwd)" && return 0
+  [ -n "${CLAUDE_PROJECT_DIR:-}" ] && sb_find_root "$CLAUDE_PROJECT_DIR" && return 0
   if [ -n "${CLAUDE_PROJECT_DIR:-}" ]; then printf '%s\n' "$CLAUDE_PROJECT_DIR"; else pwd; fi
+}
+# sb_below_hint: for a script run above its project, one sentence naming the projects below the
+# working folder and how to pick one; nothing when there are none.
+sb_below_hint() {
+  _sb_l=$(sb_projects "$(pwd)" | awk -v p="$(pwd)/" '{ if (index($0, p) == 1) $0 = substr($0, length(p) + 1); printf "%s%s", (NR > 1 ? ", " : ""), $0 }')
+  [ -n "$_sb_l" ] && printf ' This folder is above the projects %s: cd into one, or name it with SB_PROJECT=<folder>.' "$_sb_l"
+  return 0
+}
+# sb_load_at ROOT: sb_load_config for the project at ROOT, as a hook resolved it. Status 1 for an
+# empty ROOT, so a hook outside every project does nothing.
+sb_load_at() {
+  [ -n "$1" ] || { SB_CONFIG_ERROR=; return 1; }
+  SB_AT=$1
+  sb_load_config
+}
+
+# The branch name for a piece of the project's work kept on a branch of its own (NAME, such as
+# draft-<gate> or tooling-fix): serial-build/NAME for a project at the top of its repository,
+# serial-build/<folder, its slashes as hyphens>/NAME for one in a subfolder, so two projects of
+# one repository never share a branch. Needs SB_ROOT, and git.
+sb_branch() {
+  _sb_x=$(git -C "$SB_ROOT" rev-parse --show-prefix 2>/dev/null); _sb_x=${_sb_x%/}
+  if [ -n "$_sb_x" ]; then printf 'serial-build/%s/%s\n' "$(printf '%s' "$_sb_x" | tr / -)" "$1"; else printf 'serial-build/%s\n' "$1"; fi
 }
 
 # Loads .claude/serial-build.json into SB_CFG. Status 1 when the project is not
@@ -116,6 +228,13 @@ sb_state_dir() {
   _sb_dir="${_sb_dir%/}/serial-build-$(id -u)/$_sb_key"
   mkdir -p "$_sb_dir" 2>/dev/null
   printf '%s\n' "$_sb_dir"
+}
+
+# sb_session_file SESSION: the projects whose inbox the session touched, one folder per line, so
+# the stop hook checks each whichever folder the session started in. Per user, outside every project.
+sb_session_file() {
+  _sb_dir="${TMPDIR:-/tmp}"
+  printf '%s/serial-build-%s/session-%s\n' "${_sb_dir%/}" "$(id -u)" "$1"
 }
 
 # The red lock's marker, for SB_ROOT. It lives in the repository's shared .git

@@ -6,6 +6,11 @@ argument-hint: Optional previous tag to release from, default the newest v* tag
 
 Previous release asked for: "$ARGUMENTS" (empty means the newest `v*` tag, or none).
 
+Which project: the folder holding `.claude/serial-build.json` that the working folder is in. In
+a session started above it (a monorepo's root), `cd` into that folder first, because the plugin's
+scripts find the project from the working folder; the arguments may name it. When nothing says
+which project and there is more than one, ask the owner.
+
 A release is a `v*` tag; the project's release workflow promotes the tagged commit to production,
 where customers meet it. So the agent proposes and the owner (`owner.name` in
 `.claude/serial-build.json`) decides, every time. Gates are accepted on staging after their code is

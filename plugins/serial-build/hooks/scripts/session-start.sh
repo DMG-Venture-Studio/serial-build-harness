@@ -3,94 +3,112 @@
 # gate ledger instead of re-deriving it: the active plan's gate, or the next
 # roadmap gate to plan; the inbox items waiting to be moved home; and a broken
 # config, which otherwise switches every hook off without a word. Stdout becomes
-# session context. No config: exit 0, silent.
+# session context. A session started above every project (a monorepo's root)
+# is told which projects it found, then this for each, tagged with its folder.
+# No project: exit 0, silent.
 set -u
 SB_PLUGIN=$(cd "$(dirname "$0")/../.." && pwd)
 . "$SB_PLUGIN/scripts/lib.sh"
-if ! sb_load_config; then
-  if [ -n "$SB_CONFIG_ERROR" ]; then
-    printf 'serial-build: .claude/serial-build.json is not valid JSON (%s), so every serial-build hook is off until it parses. Check it with: sh "%s/scripts/check-config.sh"\n' "$SB_CONFIG_ERROR" "$SB_PLUGIN"
-  fi
-  exit 0
-fi
-sb_hooks_on || exit 0
 
-# A worktree that holds a plan drafted ahead: its plan is the active gate's, not
-# this session's work.
-case "$(git -C "$SB_ROOT" symbolic-ref -q --short HEAD 2>/dev/null)" in serial-build/draft-*)
-  _g=$(git -C "$SB_ROOT" symbolic-ref -q --short HEAD); _g=${_g#serial-build/draft-}
-  printf 'serial-build: this is the worktree where the plan for %s is drafted ahead, outside the project. Its docs/plan.md is the active gate'"'"'s; the work here is /serial-build:gate --draft %s, nothing else.\n' "$_g" "$_g"
-  exit 0 ;;
-esac
-plan="$SB_ROOT/docs/plan.md"
-roadmap="$SB_ROOT/docs/roadmap.md"
-if [ -f "$plan" ]; then
-  gate=$(awk '/^# /{print substr($0, 3); exit}' "$plan")
-  open=$(grep -c '^- \[ \]' "$plan" 2>/dev/null)
-  printf 'serial-build: the active gate is %s; docs/plan.md holds its tasks (%s unticked). Continue it; findings go through /serial-build:intake, never into the plan.\n' "${gate:-unnamed}" "${open:-0}"
-  if grep -q '^Ask first' "$plan" 2>/dev/null; then
-    printf 'serial-build: docs/plan.md opens with an "Ask first" line; ask the product owner before any other work.\n'
+# report ROOT: where the work stands in the project at ROOT.
+report() (
+  if ! sb_load_at "$1"; then
+    if [ -n "$SB_CONFIG_ERROR" ]; then
+      printf 'serial-build: .claude/serial-build.json is not valid JSON (%s), so every serial-build hook is off until it parses. Check it with: sh "%s/scripts/check-config.sh"\n' "$SB_CONFIG_ERROR" "$SB_PLUGIN"
+    fi
+    exit 0
   fi
-  printf 'serial-build: for the exact next step and whether the owner is needed, run: sh "%s/scripts/next-step.sh"\n' "$SB_PLUGIN"
-elif [ -f "$roadmap" ]; then
-  # Gates end where the tooling fixes begin, and a one-line gate is a bullet of
-  # a stage's "Later:" list: a tooling fix is written as the same kind of bullet.
-  gate=$(awk '/^## Tooling fixes/ { skip = 1; next } /^## / { skip = 0 } !skip && /^### / { print substr($0, 5); exit }' "$roadmap")
-  later=$(awk '/^## Tooling fixes/ { skip = 1; next } /^## / { skip = 0 } skip { next }
-    { t = tolower($0); gsub(/^[ \t*]+/, "", t) }
-    t ~ /^later[ \t]*(\([^)]*\))?[ \t]*:/ { on = 1; next } /^#/ { on = 0 }
-    on && /^- [a-z0-9][a-z0-9-]*: / { sub(/^- /, ""); sub(/:.*/, ""); print; exit }' "$roadmap")
-  if [ -n "$gate" ]; then
-    printf 'serial-build: no active plan. The next roadmap gate is %s; plan it with /serial-build:gate.\n' "$gate"
-  elif [ -n "$later" ]; then
-    printf 'serial-build: no active plan, and no roadmap gate is written out. The next one-line gate is %s; write it out in full with /serial-build:intake, then plan it with /serial-build:gate.\n' "$later"
-  fi
-fi
+  sb_hooks_on || exit 0
 
-# A stop check that failed and has not passed since: the next session must know.
-state=$(sb_state_dir)
-if lock=$(sb_red_lock) && [ -f "$lock" ]; then
-  printf 'serial-build: the red lock is held: a red run is in progress, or a session died holding it. Until it is released only the red-breaker agent may write into the project. If no red run is in progress, release it (this voids that run) with: sh "%s/scripts/red-guard.sh" abort\n' "$SB_PLUGIN"
-fi
-pid=$(sb_proof_running); case $? in
-  0) printf 'serial-build: proofs are running (pid %s), and the stop checks wait until they finish.\n' "$pid" ;;
-  2) printf 'serial-build: a proof run (pid %s) died before it finished, so a proof that changes the tree on purpose may have left its change in it. Check git status and undo what the proof changed, then clear its marker with: sh "%s/scripts/run-proofs.sh" --clear\n' "$pid" "$SB_PLUGIN" ;;
-esac
-for why in "$state"/stop-*.why; do
-  [ -f "$why" ] || continue
-  stamp=${why%.why}
-  case "$(cat "$stamp" 2>/dev/null)" in *:fail)
-    printf 'serial-build: warning: a stop check was failing when the last session ended:\n%s\n' "$(cat "$why")" ;;
+
+  # A worktree that holds a plan drafted ahead: its plan is the active gate's, not
+  # this session's work.
+  case "$(git -C "$SB_ROOT" symbolic-ref -q --short HEAD 2>/dev/null)" in serial-build/draft-*|serial-build/*/draft-*)
+    _g=$(git -C "$SB_ROOT" symbolic-ref -q --short HEAD); _g=${_g##*/draft-}
+    printf 'serial-build: this is the worktree where the plan for %s is drafted ahead, outside the project. Its docs/plan.md is the active gate'"'"'s; the work here is /serial-build:gate --draft %s, nothing else.\n' "$_g" "$_g"
+    exit 0 ;;
   esac
-done
-
-# What the owner approved once, so no session stops to ask it again; and a standing order.
-standing=$(sb_standing)
-if [ -n "$standing" ]; then
-  printf 'serial-build: the owner'"'"'s standing approvals; act on these without asking, and report what you did:\n%s\n' "$standing"
-fi
-billing=$(sb_spend_running)
-if [ -n "$billing" ]; then
-  printf 'serial-build: still billing, recorded by earlier sessions (record a teardown with next-step.sh spend --stopped "<what>"):\n%s\n' "$billing"
-fi
-if sb_order_live; then
-  printf 'serial-build: standing order of %s: build until %s has shipped (%s). The driver approves plan drafts that raise no question for the owner and accepts gates whose plan says Demo by: agent; everything else still stops for the owner.\n' "$SB_ORDER_DATE" "$SB_ORDER_GATE" "$SB_ORDER_WORDS"
-fi
-
-# The project's copy of the item emitter is what its issue-tracker projector runs; one left at an
-# older plugin version mirrors the ledger by the older contract.
-for _s in gate-items release-check; do
-  gi="$SB_ROOT/scripts/serial-build/$_s.sh"
-  if [ -f "$gi" ] && ! cmp -s "$gi" "$SB_PLUGIN/scripts/$_s.sh"; then
-    printf 'serial-build: scripts/serial-build/%s.sh differs from this plugin version'"'"'s, so what runs in GitHub Actions reads the ledger the old way. Refresh it with: sh "%s/scripts/%s.sh" --install "%s", then commit it.\n' "$_s" "$SB_PLUGIN" "$_s" "$SB_ROOT"
+  plan="$SB_ROOT/docs/plan.md"
+  roadmap="$SB_ROOT/docs/roadmap.md"
+  if [ -f "$plan" ]; then
+    gate=$(awk '/^# /{print substr($0, 3); exit}' "$plan")
+    open=$(grep -c '^- \[ \]' "$plan" 2>/dev/null)
+    printf 'serial-build: the active gate is %s; docs/plan.md holds its tasks (%s unticked). Continue it; findings go through /serial-build:intake, never into the plan.\n' "${gate:-unnamed}" "${open:-0}"
+    if grep -q '^Ask first' "$plan" 2>/dev/null; then
+      printf 'serial-build: docs/plan.md opens with an "Ask first" line; ask the product owner before any other work.\n'
+    fi
+    printf 'serial-build: for the exact next step and whether the owner is needed, run: sh "%s/scripts/next-step.sh"\n' "$SB_PLUGIN"
+  elif [ -f "$roadmap" ]; then
+    # Gates end where the tooling fixes begin, and a one-line gate is a bullet of
+    # a stage's "Later:" list: a tooling fix is written as the same kind of bullet.
+    gate=$(awk '/^## Tooling fixes/ { skip = 1; next } /^## / { skip = 0 } !skip && /^### / { print substr($0, 5); exit }' "$roadmap")
+    later=$(awk '/^## Tooling fixes/ { skip = 1; next } /^## / { skip = 0 } skip { next }
+      { t = tolower($0); gsub(/^[ \t*]+/, "", t) }
+      t ~ /^later[ \t]*(\([^)]*\))?[ \t]*:/ { on = 1; next } /^#/ { on = 0 }
+      on && /^- [a-z0-9][a-z0-9-]*: / { sub(/^- /, ""); sub(/:.*/, ""); print; exit }' "$roadmap")
+    if [ -n "$gate" ]; then
+      printf 'serial-build: no active plan. The next roadmap gate is %s; plan it with /serial-build:gate.\n' "$gate"
+    elif [ -n "$later" ]; then
+      printf 'serial-build: no active plan, and no roadmap gate is written out. The next one-line gate is %s; write it out in full with /serial-build:intake, then plan it with /serial-build:gate.\n' "$later"
+    fi
   fi
-done
 
-inbox=$(sb_inbox) || inbox=
-if [ -n "$inbox" ]; then
-  items=$(sb_inbox_items "$inbox")
-  if [ -n "$items" ]; then
-    printf 'serial-build: the %s/ inbox holds items to move to their home or delete:\n%s\n' "$inbox" "$items"
+  # A stop check that failed and has not passed since: the next session must know.
+  state=$(sb_state_dir)
+  if lock=$(sb_red_lock) && [ -f "$lock" ]; then
+    printf 'serial-build: the red lock is held: a red run is in progress, or a session died holding it. Until it is released only the red-breaker agent may write into the project. If no red run is in progress, release it (this voids that run) with: sh "%s/scripts/red-guard.sh" abort\n' "$SB_PLUGIN"
   fi
-fi
+  pid=$(sb_proof_running); case $? in
+    0) printf 'serial-build: proofs are running (pid %s), and the stop checks wait until they finish.\n' "$pid" ;;
+    2) printf 'serial-build: a proof run (pid %s) died before it finished, so a proof that changes the tree on purpose may have left its change in it. Check git status and undo what the proof changed, then clear its marker with: sh "%s/scripts/run-proofs.sh" --clear\n' "$pid" "$SB_PLUGIN" ;;
+  esac
+  for why in "$state"/stop-*.why; do
+    [ -f "$why" ] || continue
+    stamp=${why%.why}
+    case "$(cat "$stamp" 2>/dev/null)" in *:fail)
+      printf 'serial-build: warning: a stop check was failing when the last session ended:\n%s\n' "$(cat "$why")" ;;
+    esac
+  done
+
+  # What the owner approved once, so no session stops to ask it again; and a standing order.
+  standing=$(sb_standing)
+  if [ -n "$standing" ]; then
+    printf 'serial-build: the owner'"'"'s standing approvals; act on these without asking, and report what you did:\n%s\n' "$standing"
+  fi
+  billing=$(sb_spend_running)
+  if [ -n "$billing" ]; then
+    printf 'serial-build: still billing, recorded by earlier sessions (record a teardown with next-step.sh spend --stopped "<what>"):\n%s\n' "$billing"
+  fi
+  if sb_order_live; then
+    printf 'serial-build: standing order of %s: build until %s has shipped (%s). The driver approves plan drafts that raise no question for the owner and accepts gates whose plan says Demo by: agent; everything else still stops for the owner.\n' "$SB_ORDER_DATE" "$SB_ORDER_GATE" "$SB_ORDER_WORDS"
+  fi
+
+  # The project's copy of the item emitter is what its issue-tracker projector runs; one left at an
+  # older plugin version mirrors the ledger by the older contract.
+  for _s in gate-items release-check; do
+    gi="$SB_ROOT/scripts/serial-build/$_s.sh"
+    if [ -f "$gi" ] && ! cmp -s "$gi" "$SB_PLUGIN/scripts/$_s.sh"; then
+      printf 'serial-build: scripts/serial-build/%s.sh differs from this plugin version'"'"'s, so what runs in GitHub Actions reads the ledger the old way. Refresh it with: sh "%s/scripts/%s.sh" --install "%s", then commit it.\n' "$_s" "$SB_PLUGIN" "$_s" "$SB_ROOT"
+    fi
+  done
+
+  inbox=$(sb_inbox) || inbox=
+  if [ -n "$inbox" ]; then
+    items=$(sb_inbox_items "$inbox")
+    if [ -n "$items" ]; then
+      printf 'serial-build: the %s/ inbox holds items to move to their home or delete:\n%s\n' "$inbox" "$items"
+    fi
+  fi
+)
+
+home=${CLAUDE_PROJECT_DIR:-$(pwd)}
+if root=$(sb_find_root "$home"); then report "$root"; exit 0; fi
+roots=$(sb_projects "$home")
+[ -n "$roots" ] || exit 0
+names=$(printf '%s\n' "$roots" | while IFS= read -r r; do sb_label "$r"; done | sed 's/^serial-build \[\(.*\)\]:$/\1/' | awk '{ printf "%s%s", (NR > 1 ? ", " : ""), $0 }')
+printf 'serial-build: this session started above its projects, at %s. It found: %s. The hooks guard each project'"'"'s files wherever the session works. A /serial-build: command or plugin script acts for the project of the working folder: cd into the project'"'"'s folder first (or name it with SB_PROJECT=<folder>), and ask the owner which project when the request does not say.\n' "$home" "$names"
+printf '%s\n' "$roots" | while IFS= read -r r; do
+  label=$(sb_label "$r")
+  report "$r" < /dev/null | sed "s|^serial-build: |$label |"
+done
 exit 0

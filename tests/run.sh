@@ -18,7 +18,9 @@ WORK=$(cd "$WORK" && pwd -P)
 trap '[ -n "${KEEP:-}" ] || rm -rf "$WORK"' EXIT
 export TMPDIR="$WORK/tmp"
 mkdir -p "$TMPDIR"
-unset CLAUDE_PROJECT_DIR CLAUDE_PLUGIN_ROOT
+# Nothing from the caller's shell reaches the scripts: SB_CLAUDE_ARGS would change every
+# headless run the driver logs, and SB_PROJECT would name the project for every script.
+unset CLAUDE_PROJECT_DIR CLAUDE_PLUGIN_ROOT SB_CLAUDE_ARGS SB_PROJECT
 # The snapshot preflight refuses files written in the last two minutes, which is
 # every file here; it is switched back on where it is tested.
 export SB_RED_QUIET_MINUTES=0
@@ -1904,7 +1906,7 @@ check "the red skill runs from a fresh session and has a post-fix delta run (iss
 check "the breaker carries the rules against re-pins (issue 3)" 'grep -q "One finding per test file" "$P/agents/red-breaker.md" && grep -q "at least 5x the measured latency" "$P/agents/red-breaker.md"'
 check "intake folds a cleanup-only finding into the next product gate, stating the cost (issue 5)" 'grep -q "^f. \*\*Cleanup only\*\*" "$P/skills/intake/SKILL.md" && grep -q "blocks that" "$P/skills/intake/SKILL.md"'
 check "intake queues check-tooling cleanup for its own fix pass, never folding it into a product gate (issue 26)" 'grep -q "Cleanup on check tooling is never folded into a product gate" "$P/skills/intake/SKILL.md" && grep -q "## Tooling fixes" "$P/skills/intake/SKILL.md" && grep -q "/serial-build:tooling-fix" "$P/skills/intake/SKILL.md"'
-check "the tooling fix pass works in a worktree, is reviewed, and merges only while no gate is active (issue 26)" 'grep -q "git worktree add -b serial-build/tooling-fix" "$P/skills/tooling-fix/SKILL.md" && grep -q "serial-build:adversarial-reviewer" "$P/skills/tooling-fix/SKILL.md" && grep -q "While \`docs/plan.md\` exists, a gate is active: do not merge" "$P/skills/tooling-fix/SKILL.md" && grep -q "run-proofs.sh" "$P/skills/tooling-fix/SKILL.md" && grep -q "A tooling fix pass" "$P/agents/red-fixer.md"'
+check "the tooling fix pass works in a worktree, is reviewed, and merges only while no gate is active (issue 26)" 'grep -q "git worktree add -b \"\$b\" \"\$wt\" HEAD" "$P/skills/tooling-fix/SKILL.md" && grep -q "serial-build:adversarial-reviewer" "$P/skills/tooling-fix/SKILL.md" && grep -q "While \`docs/plan.md\` exists, a gate is active: do not merge" "$P/skills/tooling-fix/SKILL.md" && grep -q "run-proofs.sh" "$P/skills/tooling-fix/SKILL.md" && grep -q "A tooling fix pass" "$P/agents/red-fixer.md"'
 check "handoff starts the next gate's draft without asking, and never a building session (issue 6)" 'grep -q "start drafting it" "$P/skills/handoff/SKILL.md" && grep -q "without asking" "$P/skills/handoff/SKILL.md" && grep -q "Never launch a background session that builds" "$P/skills/handoff/SKILL.md"'
 check "gate takes a waiting draft through the delta check (issue 4)" 'grep -q "plan-draft.sh delta" "$P/skills/gate/SKILL.md" && grep -q "\-\-draft <gate-slug>" "$P/skills/gate/SKILL.md"'
 check "the red skill chains fix and delta runs through fresh agents, stopping on a second delta with findings (issues 13, 15)" 'grep -q "serial-build:red-fixer" "$P/skills/red/SKILL.md" && grep -q "STOP" "$P/skills/red/SKILL.md" && [ -f "$P/agents/red-fixer.md" ] && grep -q "Never edit a red test" "$P/agents/red-fixer.md" && grep -q "table-driven test" "$P/agents/red-fixer.md"'
@@ -2066,6 +2068,98 @@ printf '# Roadmap\n\n## Stage: one\n\n### trois\n\nBuilds: x.\n\n**Later:**\n- q
 # ship-gate.sh's own function, run alone: it cuts a shipped gate out of the roadmap.
 (eval "$(sed -n '/^remove_section() {/,/^}/p' "$S/ship-gate.sh")"; remove_section "$WORK/rm-later" "###" trois)
 check "shipping a gate that sits just above a bold Later list keeps the list" 'grep -q "^- quatre: d." "$WORK/rm-later" && ! grep -q "^### trois" "$WORK/rm-later"' "$(cat "$WORK/rm-later")"
+
+echo "-- a monorepo: a session started at the repository's root is guarded in every project (issue 56)"
+mono="$WORK/monorepo"
+mkdir -p "$mono"
+(cd "$mono" && git init -q && echo root > README.md)
+for d in apps/a tools/b; do
+  mkdir -p "$mono/$d/.claude" "$mono/$d/src" "$mono/$d/tests" "$mono/$d/docs" "$mono/$d/claude_outputs"
+  cp "$FIX/serial-build.json" "$mono/$d/.claude/serial-build.json"
+  printf 'exit 0\n' > "$mono/$d/tests/check.sh"
+  printf 'x = 1\n' > "$mono/$d/src/app.py"
+  printf '# Roadmap\n\n## Stage 1\n\n### next-gate\n\nWhat it is.\n' > "$mono/$d/docs/roadmap.md"
+  printf '# Inbox\n' > "$mono/$d/claude_outputs/README.md"
+done
+commit "$mono" "two projects" >/dev/null
+root_hook() { # root_hook CWD SCRIPT JSON: a hook in a session started at the monorepo's root
+  (cd "$1" && printf '%s' "$3" | CLAUDE_PROJECT_DIR="$mono" "$SHELL_UNDER_TEST" "$H/$2") > "$WORK/out" 2> "$WORK/err"
+  code=$?; out=$(cat "$WORK/out"); err=$(cat "$WORK/err")
+}
+root_bash() { printf '{"session_id":"m1","tool_name":"Bash","cwd":"%s","tool_input":{"command":"%s"}}' "$1" "$2"; }
+
+root_hook "$mono" guard-generated.sh "$(write_input "$mono/apps/a/src/tally/_version.py")"
+expect "a hand edit to a project's generated file is refused from the root" 2 "Refusing to edit a generated file: src/tally/_version.py"
+root_hook "$mono" guard-generated.sh "$(write_input "$mono/tools/b/docs/done.md")"
+expect "a hand edit to a project's shipped-gates ledger is refused from the root" 2 "Refusing a hand edit to docs/done.md"
+root_hook "$mono" guard-generated.sh "$(write_input "$mono/README.md")"; silent "a file outside every project is left alone"
+root_hook "$mono" guard-generated.sh "$(write_input "$mono/apps/a/src/new/deep/file.py")"; silent "a new file in a new folder of a project passes the guard"
+printf 'FORBIDDEN\n' > "$mono/apps/a/src/app.py"
+root_hook "$mono" edit-checks.sh "$(write_input "$mono/apps/a/src/app.py")"
+expect "lint on edit runs the project's rule from the root, from the project's folder" 2 "no forbidden marker failed after the edit to src/app.py"
+git -C "$mono" checkout -q -- apps/a/src/app.py
+
+root_hook "$mono" red-fence.sh "$(red_input Write "\"file_path\":\"$mono/apps/a/src/app.py\"")"
+expect "the red fence holds the red-breaker to a project's test paths from the root" 2 "src/app.py is not under the test paths"
+root_hook "$mono" red-fence.sh "$(red_input Write "\"file_path\":\"$mono/apps/a/tests/test_red.py\"")"; silent "and lets it write a test there"
+mwt="$mono/.claude/worktrees/agent-m"
+(cd "$mono" && git worktree add -q --detach "$mwt" HEAD)
+root_hook "$mwt" red-fence.sh "$(red_input Write "\"file_path\":\"$mwt/tools/b/tests/test_probe.py\"")"; silent "the red-breaker may write a test in its worktree, which sits under the root"
+root_hook "$mwt" red-fence.sh "$(red_input Write "\"file_path\":\"$mwt/tools/b/src/app.py\"")"
+expect "and may not write that project's code there" 2 "src/app.py is not under the test paths"
+
+lock_a=$(cd "$mono/apps/a" && SB_ROOT=$(pwd) && SB_PLUGIN=$P && . "$S/lib.sh" && sb_red_lock)
+mkdir -p "${lock_a%/*}" && echo held > "$lock_a"
+root_hook "$mono" red-lock.sh "$(write_input "$mono/apps/a/src/app.py")"
+expect "the red lock refuses a write into the attacked project from the root" 2 "The red lock is held"
+root_hook "$mono" red-lock.sh "$(write_input "$mwt/apps/a/src/app.py")"
+expect "and a write into the red-breaker's worktree copy of it" 2 "The red lock is held"
+root_hook "$mono" red-lock.sh "$(write_input "$mono/tools/b/src/app.py")"; silent "another project's gate goes on while one project is under attack"
+root_hook "$mono" red-lock.sh "$(root_bash "$mono" "touch apps/a/src/x")"
+expect "a command run at the root is held to the lock, since it reaches into every project" 2 "is refused while it is held"
+root_hook "$mono/tools/b" red-lock.sh "$(root_bash "$mono/tools/b" "touch src/x")"; silent "a command run in the other project's folder is not"
+root_hook "$mono" red-lock.sh "$(root_bash "$mono" "cd apps/a")"; silent "the root session may step into the attacked project's folder"
+root_hook "$mono" red-lock.sh "$(root_bash "$mono" "cd apps/a && sh $S/red-guard.sh abort")"; silent "and run the red lane's scripts from there"
+rm -f "$lock_a"
+(cd "$mono" && git worktree remove --force "$mwt")
+
+printf 'echo "a failed"; exit 1\n' > "$mono/apps/a/tests/check.sh"
+root_hook "$mono" stop-checks.sh '{"session_id":"m1","stop_hook_active":false}'
+expect "the end-of-turn check runs each changed project's tests from the root, naming the project" 2 "serial-build [apps/a]:"
+check "and only the changed project's" 'case "$err" in *"a failed"*) ;; *) exit 1 ;; esac && ! printf "%s%s" "$out" "$err" | grep -q "tools/b"' "$out $err"
+git -C "$mono" checkout -q -- apps/a/tests/check.sh
+printf 'y = 2\n' >> "$mono/tools/b/src/app.py"
+root_hook "$mono" stop-checks.sh '{"session_id":"m1","stop_hook_active":false}'
+expect "a passing project's check says so under its folder" 0 "tests passed on the uncommitted changes"
+check "under its own name" 'printf "%s" "$out" | grep -qx "serial-build \[tools/b\]:"' "$out"
+git -C "$mono" checkout -q -- tools/b/src/app.py
+
+printf 'a note\n' > "$mono/tools/b/claude_outputs/note.md"
+root_hook "$mono" session-start.sh '{"session_id":"m1","hook_event_name":"SessionStart","source":"startup"}'
+expect "session start at the root lists the projects it found" 0 "It found: apps/a, tools/b."
+check "and each project's state and inbox, under its folder" 'printf "%s" "$out" | grep -q "^serial-build \[apps/a\]: no active plan. The next roadmap gate is next-gate" && printf "%s" "$out" | grep -q "^serial-build \[tools/b\]: the claude_outputs/ inbox holds items" && printf "%s" "$out" | grep -qx "note.md"' "$out"
+root_hook "$mono" inbox-touch.sh "$(root_bash "$mono" "cat tools/b/claude_outputs/note.md")"; silent "touching a project's inbox from the root is noted"
+root_hook "$mono" inbox-stop.sh '{"session_id":"m1","stop_hook_active":false}'
+expect "and the session may not stop while that inbox holds items" 2 "$mono/tools/b/claude_outputs/ still holds items"
+check "only the inbox it touched" '! printf "%s" "$err" | grep -q "apps/a"' "$err"
+root_hook "$mono" inbox-stop.sh '{"session_id":"m1","stop_hook_active":false}'; silent "once per listing"
+rm "$mono/tools/b/claude_outputs/note.md"
+
+script "$mono" check-config.sh
+expect "a script run at the root, above every project, says it is not in one, and names the ones below" 1 "This folder is above the projects apps/a, tools/b: cd into one"
+script "$mono/apps/a" check-config.sh; expect "run from a project's folder it acts for that project" 0
+(cd "$mono" && CLAUDE_PROJECT_DIR="$mono" SB_PROJECT=tools/b "$SHELL_UNDER_TEST" "$S/check-config.sh") > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out")
+expect "SB_PROJECT names the project for a script run from the root" 0
+(cd "$mono/apps/a/src" && CLAUDE_PROJECT_DIR="$mono" "$SHELL_UNDER_TEST" "$S/check-config.sh") > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out")
+expect "and from a folder inside a project, the scripts find the project above it" 0
+
+script "$mono/apps/a" plan-draft.sh start next-gate; expect "one project drafts its next gate" 0 "serial-build/apps-a/draft-next-gate"
+script "$mono/tools/b" plan-draft.sh start next-gate; expect "and another project of the same repository drafts a gate of the same name at once" 0 "serial-build/tools-b/draft-next-gate"
+script "$mono/apps/a" plan-draft.sh status next-gate; expect "each keeps its own draft" 2 "not yet saved"
+script "$mono/apps/a" plan-draft.sh drop next-gate; expect "dropping one" 0 "dropped"
+check "leaves the other's branch alone" 'git -C "$mono" show-ref -q --verify refs/heads/serial-build/tools-b/draft-next-gate && ! git -C "$mono" show-ref -q --verify refs/heads/serial-build/apps-a/draft-next-gate'
+script "$mono/tools/b" plan-draft.sh drop next-gate; expect "and the other drops too" 0 "dropped"
+check "the tooling-fix branch is the project's own in a subfolder, and unchanged at a repository's top" '[ "$(cd "$mono/apps/a" && SB_ROOT=$(pwd) && SB_PLUGIN=$P && . "$S/lib.sh" && sb_branch tooling-fix)" = serial-build/apps-a/tooling-fix ] && [ "$(cd "$proj" && SB_ROOT=$(pwd) && SB_PLUGIN=$P && . "$S/lib.sh" && sb_branch tooling-fix)" = serial-build/tooling-fix ]'
 
 echo "-- the version (an unchanged version is not picked up by /plugin update)"
 pv=$(jget "$P/.claude-plugin/plugin.json" version)

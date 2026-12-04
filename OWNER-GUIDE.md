@@ -11,6 +11,10 @@ and briefed for you; then you run its demo and, if it does what it promised, say
 sentence. Only that sentence ships it. Waiting gates live in `docs/roadmap.md`, the one in flight
 in `docs/plan.md`, shipped ones in `docs/done.md`.
 
+In a repository holding several projects, start sessions at its root: the guards follow whichever
+project's files are being worked on. Name the project when you ask for a command
+(`/serial-build:status for apps/web`); with only one, there is nothing to name.
+
 ## Your two stops per gate
 
 1. **Approve the plan.** You are shown a reviewed plan for the next gate: what it builds, the demo

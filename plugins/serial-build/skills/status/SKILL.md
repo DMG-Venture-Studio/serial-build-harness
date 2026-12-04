@@ -6,6 +6,11 @@ argument-hint: Optional "roadmap update", "product update" (an email draft), or 
 
 Asked for: "$ARGUMENTS" (empty means a plain status for the owner).
 
+Which project: the folder holding `.claude/serial-build.json` that the working folder is in. In
+a session started above it (a monorepo's root), `cd` into that folder first, because the plugin's
+scripts find the project from the working folder; the arguments may name it. When nothing says
+which project and there is more than one, ask the owner.
+
 ## 1. Read it, never recall it
 
 Run `sh "${CLAUDE_PLUGIN_ROOT}/scripts/status.sh"` from the project root. It reads the same item

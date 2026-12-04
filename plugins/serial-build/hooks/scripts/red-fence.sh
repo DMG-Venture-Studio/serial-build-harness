@@ -16,7 +16,9 @@
 #     (status, diff, log, show, stash list, branch --show-current, worktree
 #     list, reflog, and the like); anything else, including aliases, is refused.
 #     Git named inside an argument (grep "git commit") is not a command.
-# With no config there are no test paths, so every write is refused.
+# The project is the one the file is in, its counterpart in the main checkout for a
+# file in the agent's worktree. With no config there are no test paths, so every
+# write is refused.
 set -u
 SB_PLUGIN=$(cd "$(dirname "$0")/../.." && pwd)
 . "$SB_PLUGIN/scripts/lib.sh"
@@ -102,7 +104,7 @@ if [ "$tool" = Bash ]; then
 fi
 
 path=$(sb_get "$input" tool_input.file_path) || path=$(sb_get "$input" tool_input.notebook_path) || exit 0
-if ! sb_load_config; then
+if ! sb_load_at "$(sb_hook_root "$path")"; then
   printf 'The red-breaker agent writes only under the project'"'"'s test paths, and this project has no .claude/serial-build.json naming them ("red.test_paths"), so %s is refused.\n' "$path" >&2
   exit 2
 fi

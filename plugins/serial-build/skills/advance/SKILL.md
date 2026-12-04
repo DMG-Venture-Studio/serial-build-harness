@@ -7,6 +7,11 @@ disable-model-invocation: true
 
 Arguments: "$ARGUMENTS" (empty means run until the owner is needed).
 
+Which project: the folder holding `.claude/serial-build.json` that the working folder is in. In
+a session started above it (a monorepo's root), `cd` into that folder first, because the plugin's
+scripts find the project from the working folder; the arguments may name it. When nothing says
+which project and there is more than one, ask the owner.
+
 **Build until a gate.** When the owner says "until <gate>" or "build until <gate>", first write
 the order brief (below) for every gate from the next one to that gate, put each decision fork it
 finds to the owner now with AskUserQuestion (front-loading what would otherwise stop the run), and

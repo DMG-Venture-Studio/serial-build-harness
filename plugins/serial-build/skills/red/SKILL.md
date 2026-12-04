@@ -6,6 +6,11 @@ argument-hint: Optional gate slug, default the gate in docs/plan.md
 
 Gate asked for: "$ARGUMENTS" (empty means the gate in docs/plan.md).
 
+Which project: the folder holding `.claude/serial-build.json` that the working folder is in. In
+a session started above it (a monorepo's root), `cd` into that folder first, because the plugin's
+scripts find the project from the working folder; the arguments may name it. When nothing says
+which project and there is more than one, ask the owner.
+
 The red lane exists because a gate proven green by the session that built it tends to cover
 only the scenario it was written for. A reviewer whose goal is to make things fail finds what
 the builder's own checks cannot. This skill runs that reviewer and records what it reproduces

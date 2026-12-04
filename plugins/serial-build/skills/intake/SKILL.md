@@ -6,6 +6,11 @@ argument-hint: The finding in a sentence or two, a pasted brief, a packet folder
 
 Finding: $ARGUMENTS
 
+Which project: the folder holding `.claude/serial-build.json` that the working folder is in. In
+a session started above it (a monorepo's root), `cd` into that folder first, because the plugin's
+scripts find the project from the working folder; the arguments may name it. When nothing says
+which project and there is more than one, ask the owner.
+
 Slot the finding into the project without mutating the standing docs ad hoc. The product owner
 is `owner.name` in `.claude/serial-build.json`; they approve from a summary, never a diff.
 
