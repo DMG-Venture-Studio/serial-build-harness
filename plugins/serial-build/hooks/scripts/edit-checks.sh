@@ -4,14 +4,17 @@
 # a violation is reported in the session that wrote it rather than in review.
 # The rule's command runs with sh from the project root, with SB_FILE set to the
 # edited path. Any failure: exit 2 with the output's tail on stderr, which the
-# session reads and acts on. No config: exit 0, silent.
+# session reads and acts on. The project is the one the edited file is in, so a
+# session started at a monorepo's root runs each project's rules on its files.
+# No project: exit 0, silent.
 set -u
 SB_PLUGIN=$(cd "$(dirname "$0")/../.." && pwd)
 . "$SB_PLUGIN/scripts/lib.sh"
-{ sb_load_config && sb_hooks_on; } || exit 0
 
 input=$(sb_read_input "tool_input.file_path tool_input.notebook_path")
 path=$(sb_get "$input" tool_input.file_path) || path=$(sb_get "$input" tool_input.notebook_path) || exit 0
+[ -n "$path" ] || exit 0
+{ sb_load_at "$(sb_hook_root "$path")" && sb_hooks_on; } || exit 0
 rel=$(sb_rel "$path")
 case "$rel" in /*|.claude/worktrees/*) exit 0 ;; esac
 

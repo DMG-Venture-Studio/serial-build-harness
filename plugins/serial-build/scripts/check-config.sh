@@ -13,7 +13,7 @@ err() { printf 'ERROR %s\n' "$1"; errors=$((errors + 1)); }
 warn() { printf 'WARN  %s\n' "$1"; }
 say() { printf '      %s\n' "$1"; }
 
-[ -f "$file" ] || { err "$file does not exist; every serial-build hook is off for this project (run /serial-build:scope)"; exit 1; }
+[ -f "$file" ] || { err "$file does not exist; every serial-build hook is off for this project (run /serial-build:scope).$(sb_below_hint)"; exit 1; }
 if ! cfg=$(sb_flatten < "$file" 2>&1); then
   err "$file is not valid JSON ($cfg); every serial-build hook is off until it parses"
   exit 1

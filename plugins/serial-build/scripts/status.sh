@@ -15,7 +15,7 @@ set -u
 SB_PLUGIN=$(cd "$(dirname "$0")/.." && pwd)
 . "$SB_PLUGIN/scripts/lib.sh"
 if [ -n "${1:-}" ]; then cd "$1" || exit 1; fi
-sb_load_config || { echo "status: not a serial-build project (no .claude/serial-build.json here)" >&2; exit 1; }
+sb_load_config || { printf 'status: not a serial-build project (no .claude/serial-build.json here).%s\n' "$(sb_below_hint)" >&2; exit 1; }
 cd "$SB_ROOT" || exit 1
 prod=$(sb_get "$SB_CFG" release.production 2>/dev/null) || prod=
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/sb-status.XXXXXX")

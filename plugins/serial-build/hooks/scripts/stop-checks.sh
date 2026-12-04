@@ -12,63 +12,87 @@
 # runs nothing: a proof may have the tree half-changed on purpose until it ends.
 # Paths are relative to the project, which may be a subfolder of a larger
 # repository. Needs git to see what changed; without it, does nothing.
-# No config: exit 0, silent.
+# A session started above every project (a monorepo's root) runs this for each
+# project below it, each on its own changed files, its messages tagged with the
+# project's folder. No project: exit 0, silent.
 set -u
 SB_PLUGIN=$(cd "$(dirname "$0")/../.." && pwd)
 . "$SB_PLUGIN/scripts/lib.sh"
-{ sb_load_config && sb_hooks_on; } || exit 0
-
 input=$(sb_read_input "stop_hook_active")
 [ "$(sb_get "$input" stop_hook_active)" = true ] && exit 0
-n=$(sb_count "$SB_CFG" checks.on_stop)
-[ "$n" -gt 0 ] || exit 0
-command -v git >/dev/null 2>&1 || exit 0
-git -C "$SB_ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1 || exit 0
 
-pid=$(sb_proof_running); proofs=$?
-if [ "$proofs" -eq 0 ]; then
-  printf 'serial-build: proofs are running (pid %s) and may have the tree half-changed on purpose, so the stop checks wait for a turn end after they finish.\n' "$pid"
-  exit 0
-fi
+# one ROOT: the checks for the project at ROOT, in a subshell of its own (its own
+# traps and exit). Exit 2 when a check failed for the first time on this tree.
+one() (
+  { sb_load_at "$1" && sb_hooks_on; } || exit 0
+  n=$(sb_count "$SB_CFG" checks.on_stop)
+  [ "$n" -gt 0 ] || exit 0
+  command -v git >/dev/null 2>&1 || exit 0
+  git -C "$SB_ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1 || exit 0
 
-changed=$(sb_changed_files)
-[ -n "$changed" ] || exit 0
+  pid=$(sb_proof_running); proofs=$?
+  if [ "$proofs" -eq 0 ]; then
+    printf 'serial-build: proofs are running (pid %s) and may have the tree half-changed on purpose, so the stop checks wait for a turn end after they finish.\n' "$pid"
+    exit 0
+  fi
 
-state=$(sb_state_dir)
-out=$(mktemp "${TMPDIR:-/tmp}/sb-stop.XXXXXX") || exit 0
-# Held while the rules run, so red-guard.sh snapshot --wait waits for the suite.
-suite=$(sb_suite_marker)
-printf '%s stop-checks.sh\n' "$$" > "$suite"
-trap 'rm -f "$out" "$suite"' EXIT
+  changed=$(sb_changed_files)
+  [ -n "$changed" ] || exit 0
+
+  state=$(sb_state_dir)
+  out=$(mktemp "${TMPDIR:-/tmp}/sb-stop.XXXXXX") || exit 0
+  # Held while the rules run, so red-guard.sh snapshot --wait waits for the suite.
+  suite=$(sb_suite_marker)
+  printf '%s stop-checks.sh\n' "$$" > "$suite"
+  trap 'rm -f "$out" "$suite"' EXIT
+  trap 'exit 1' INT TERM HUP
+  status=0
+  i=0
+  while [ "$i" -lt "$n" ]; do
+    rule="checks.on_stop.$i"
+    stamp="$state/stop-$i"
+    i=$((i + 1))
+    run=$(sb_get "$SB_CFG" "$rule.run") || continue
+    name=$(sb_get "$SB_CFG" "$rule.name") || name=$run
+    matched=$(printf '%s\n' "$changed" | sb_filter "$SB_CFG" "$rule.paths")
+    [ -n "$matched" ] || continue
+    fingerprint=$( { printf '%s\n%s\n' "$run" "$matched"
+      printf '%s\n' "$matched" | (cd "$SB_ROOT" && tr '\n' '\0' | xargs -0 cksum 2>/dev/null); } | sb_hash)
+    last=$(cat "$stamp" 2>/dev/null)
+    if [ "$last" = "$fingerprint:pass" ]; then continue; fi
+    if [ "$last" = "$fingerprint:fail" ]; then
+      printf '%s still fails on these unchanged files; it already said why, so this turn may end.\n' "$name"
+      continue
+    fi
+    if sb_run_rule "$run" "$out"; then
+      printf '%s\n' "$fingerprint:pass" > "$stamp"
+      rm -f "$stamp.why"
+      printf '%s passed on the uncommitted changes.\n' "$name"
+    else
+      printf '%s\n' "$fingerprint:fail" > "$stamp"
+      { printf '%s failed at the last turn end (command: %s):\n' "$name" "$run"; tail -n 10 "$out"; } > "$stamp.why"
+      printf '%s failed on the uncommitted changes (command: %s):\n%s\n' "$name" "$run" "$(tail -n 40 "$out")" >&2
+      [ "$proofs" -eq 2 ] && printf 'A proof run (pid %s) died without finishing, so this may be a temporary change it left in the tree, not yours; see git status.\n' "$pid" >&2
+      status=2
+    fi
+  done
+  exit $status
+)
+
+roots=$(sb_session_projects)
+[ -n "$roots" ] || exit 0
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/sb-stops.XXXXXX") || exit 0
+trap 'rm -rf "$tmp"' EXIT
 trap 'exit 1' INT TERM HUP
-status=0
-i=0
-while [ "$i" -lt "$n" ]; do
-  rule="checks.on_stop.$i"
-  stamp="$state/stop-$i"
-  i=$((i + 1))
-  run=$(sb_get "$SB_CFG" "$rule.run") || continue
-  name=$(sb_get "$SB_CFG" "$rule.name") || name=$run
-  matched=$(printf '%s\n' "$changed" | sb_filter "$SB_CFG" "$rule.paths")
-  [ -n "$matched" ] || continue
-  fingerprint=$( { printf '%s\n%s\n' "$run" "$matched"
-    printf '%s\n' "$matched" | (cd "$SB_ROOT" && tr '\n' '\0' | xargs -0 cksum 2>/dev/null); } | sb_hash)
-  last=$(cat "$stamp" 2>/dev/null)
-  if [ "$last" = "$fingerprint:pass" ]; then continue; fi
-  if [ "$last" = "$fingerprint:fail" ]; then
-    printf '%s still fails on these unchanged files; it already said why, so this turn may end.\n' "$name"
-    continue
-  fi
-  if sb_run_rule "$run" "$out"; then
-    printf '%s\n' "$fingerprint:pass" > "$stamp"
-    rm -f "$stamp.why"
-    printf '%s passed on the uncommitted changes.\n' "$name"
-  else
-    printf '%s\n' "$fingerprint:fail" > "$stamp"
-    { printf '%s failed at the last turn end (command: %s):\n' "$name" "$run"; tail -n 10 "$out"; } > "$stamp.why"
-    printf '%s failed on the uncommitted changes (command: %s):\n%s\n' "$name" "$run" "$(tail -n 40 "$out")" >&2
-    [ "$proofs" -eq 2 ] && printf 'A proof run (pid %s) died without finishing, so this may be a temporary change it left in the tree, not yours; see git status.\n' "$pid" >&2
-    status=2
-  fi
-done
-exit $status
+printf '%s\n' "$roots" > "$tmp/roots"
+worst=0
+while IFS= read -r r; do
+  one "$r" < /dev/null > "$tmp/out" 2> "$tmp/err"; c=$?
+  [ "$c" -gt "$worst" ] && worst=$c
+  # A project below the session's folder is named before its messages.
+  label=$(sb_label "$r")
+  emit() { if [ "$label" = serial-build: ]; then cat "$1"; else echo "$label"; sed 's|^serial-build: ||' "$1"; fi; }
+  [ -s "$tmp/out" ] && emit "$tmp/out"
+  [ -s "$tmp/err" ] && emit "$tmp/err" >&2
+done < "$tmp/roots"
+exit $worst

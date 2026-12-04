@@ -6,6 +6,11 @@ argument-hint: Optional gate slug, default the first gate in docs/roadmap.md
 
 Gate asked for: "$ARGUMENTS" (empty means the first gate in docs/roadmap.md).
 
+Which project: the folder holding `.claude/serial-build.json` that the working folder is in. In
+a session started above it (a monorepo's root), `cd` into that folder first, because the plugin's
+scripts find the project from the working folder; the arguments may name it. When nothing says
+which project and there is more than one, ask the owner.
+
 Draft `docs/plan.md` for one gate, using Claude Code's own plan mode for the reading and the
 approval. The product owner is `owner.name` in `.claude/serial-build.json`; address them by name
 and follow the writing rules in CLAUDE.md. A plan is tasks, the attacks the red lane must try,

@@ -12,32 +12,64 @@
 #   - Edit, Write, MultiEdit, and NotebookEdit under the project are refused,
 #     agent worktrees included; outside the project they pass.
 #   - Bash is refused unless it is the red-guard, red-file, red-pack, or
-#     red-brief script, or every command in it is on a read-only list (ls, cat,
+#     red-brief script (after one "cd <folder> &&" at most), or every command in it is on a read-only list (cd, ls, cat,
 #     grep, find without -exec or -delete, read-only git and gh, ps, kill, and
 #     the like) and every output redirect or tee goes to /dev/null or to an
 #     absolute path outside the project, its repository, and the shared .git.
 #     An allowlist, because guessing whether an arbitrary command writes is a
 #     game a list of refusals loses.
+# Which project's lock: for a file, the project the file is in (its counterpart in
+# the main checkout for a file in an agent's worktree). For Bash, the project its
+# working folder is in and the one the session started in; for a session started
+# above every project (a monorepo's root) with its working folder there too, every
+# project below it, because a command run from the root reaches into all of them.
 # No config, or no lock: exit 0, silent.
 set -u
 SB_PLUGIN=$(cd "$(dirname "$0")/../.." && pwd)
 . "$SB_PLUGIN/scripts/lib.sh"
-sb_load_config || exit 0
-lock=$(sb_red_lock) || exit 0
-[ -f "$lock" ] || exit 0
 
-input=$(sb_read_input "agent_type tool_name tool_input.file_path tool_input.notebook_path tool_input.command")
+input=$(sb_read_input "agent_type tool_name tool_input.file_path tool_input.notebook_path tool_input.command cwd")
 agent=$(sb_get "$input" agent_type) || agent=
 case "$agent" in *red-breaker) exit 0 ;; esac
 tool=$(sb_get "$input" tool_name) || tool=
-held="The red lock is held: the red-breaker agent is attacking this project, and any other write into it voids the run. Wait for it to finish, then run red-guard.sh verify (or red-file.sh), which releases the lock. If the run hung or a session died holding the lock, release it and void the run with: sh \"$SB_PLUGIN/scripts/red-guard.sh\" abort"
+# locked ROOT...: loads the first project among ROOT... whose red lock is held. Status 1 for none.
+locked() {
+  for _r in "$@"; do
+    [ -n "$_r" ] && sb_load_at "$_r" && lock=$(sb_red_lock) && [ -f "$lock" ] && return 0
+  done
+  return 1
+}
+if [ "$tool" = Bash ]; then
+  cwd=$(sb_get "$input" cwd) || cwd=$(pwd)
+  here=$(sb_hook_root "$cwd") || here=
+  start=$(sb_find_root "${CLAUDE_PROJECT_DIR:-$cwd}") || start=
+  if [ -n "$here$start" ]; then locked "$here" "$start" || exit 0
+  else
+    # Above every project: listing them costs a walk of the tree, so only while some lock is held.
+    common=$(cd "${CLAUDE_PROJECT_DIR:-$cwd}" 2>/dev/null && cd "$(git rev-parse --git-common-dir 2>/dev/null)" 2>/dev/null && pwd -P) || exit 0
+    ls "$common/serial-build/" 2>/dev/null | grep -q '^red-lock-' || exit 0
+    found=
+    while IFS= read -r r; do
+      [ -n "$r" ] && locked "$r" && { found=1; break; }
+    done <<EOF
+$(sb_projects "${CLAUDE_PROJECT_DIR:-$cwd}")
+EOF
+    [ -n "$found" ] || exit 0
+  fi
+else
+  path=$(sb_get "$input" tool_input.file_path) || path=$(sb_get "$input" tool_input.notebook_path) || exit 0
+  locked "$(sb_root_of "$path")" || exit 0
+fi
+held="The red lock is held: the red-breaker agent is attacking the project at $SB_ROOT, and any other write into it voids the run. Wait for it to finish, then run red-guard.sh verify (or red-file.sh) from that folder, which releases the lock. If the run hung or a session died holding the lock, release it and void the run with: cd \"$SB_ROOT\" && sh \"$SB_PLUGIN/scripts/red-guard.sh\" abort"
 
 if [ "$tool" = Bash ]; then
   cmd=$(sb_get "$input" tool_input.command) || exit 0
   # The red lane's own scripts, this plugin's copies only, invoked plainly with
-  # simple arguments. The script path is one word: quoted whole, or no space.
-  if printf '%s\n' "$cmd" | grep -Eq '^[[:space:]]*(sh[[:space:]]+)?("[^"$`;&|<>()]*/scripts/red-(guard|file|pack|brief)\.sh"|[^[:space:]"$`;&|<>()'"'"']*/scripts/red-(guard|file|pack|brief)\.sh|"?\$\{?CLAUDE_PLUGIN_ROOT\}?/scripts/red-(guard|file|pack|brief)\.sh"?)([[:space:]]+("[^"$`]*"|[^[:space:];&|<>`()$"'"'"']+))*[[:space:]]*$'; then
-    script=$(printf '%s\n' "$cmd" | sed 's/^[[:space:]]*//; s/^sh[[:space:]][[:space:]]*//; s/^"\([^"]*\)".*/\1/; s/^\([^[:space:]]*\).*/\1/')
+  # simple arguments, from the working folder or after one "cd <folder> &&" (a
+  # session at a monorepo's root runs them from the project's folder). The script
+  # path is one word: quoted whole, or no space.
+  if printf '%s\n' "$cmd" | grep -Eq '^[[:space:]]*(cd[[:space:]]+("[^"$`;&|<>()]*"|[^[:space:]"$`;&|<>()'"'"']+)[[:space:]]*&&[[:space:]]*)?(sh[[:space:]]+)?("[^"$`;&|<>()]*/scripts/red-(guard|file|pack|brief)\.sh"|[^[:space:]"$`;&|<>()'"'"']*/scripts/red-(guard|file|pack|brief)\.sh|"?\$\{?CLAUDE_PLUGIN_ROOT\}?/scripts/red-(guard|file|pack|brief)\.sh"?)([[:space:]]+("[^"$`]*"|[^[:space:];&|<>`()$"'"'"']+))*[[:space:]]*$'; then
+    script=$(printf '%s\n' "$cmd" | sed 's/^[[:space:]]*//; s/^cd[[:space:]][^&]*&&[[:space:]]*//; s/^sh[[:space:]][[:space:]]*//; s/^"\([^"]*\)".*/\1/; s/^\([^[:space:]]*\).*/\1/')
     case "$script" in
       '${CLAUDE_PLUGIN_ROOT}'/scripts/*|'$CLAUDE_PLUGIN_ROOT'/scripts/*) exit 0 ;;
     esac
@@ -51,7 +83,7 @@ if [ "$tool" = Bash ]; then
       # Nothing here writes a file. Commands that can, only with certain
       # options or operands (sort, uniq, date, rg), are checked below; less,
       # file, sed, and awk are left off altogether.
-      split("ls cat head tail grep egrep fgrep wc stat pwd echo printf true false test [ which type sleep du df ps pgrep kill pkill jobs wait basename dirname realpath readlink cut tr cmp jq md5sum shasum sha1sum sha256sum cksum id whoami uname hostname printenv nl tac rev column", a, " ")
+      split("cd ls cat head tail grep egrep fgrep wc stat pwd echo printf true false test [ which type sleep du df ps pgrep kill pkill jobs wait basename dirname realpath readlink cut tr cmp jq md5sum shasum sha1sum sha256sum cksum id whoami uname hostname printenv nl tac rev column", a, " ")
       for (i in a) ok[a[i]] = 1
       split("status log diff show rev-parse ls-files ls-tree blame grep hash-object cat-file describe shortlog show-ref rev-list merge-base check-ignore version whatchanged count-objects name-rev for-each-ref", g, " ")
       for (i in g) gitok[g[i]] = 1
@@ -150,7 +182,5 @@ if [ "$tool" = Bash ]; then
   exit 0
 fi
 
-path=$(sb_get "$input" tool_input.file_path) || path=$(sb_get "$input" tool_input.notebook_path) || exit 0
-case "$path" in "$SB_ROOT"|"$SB_ROOT"/*) ;; *) exit 0 ;; esac
 printf '%s\nA write to %s is refused while it is held.\n' "$held" "$(sb_rel "$path")" >&2
 exit 2

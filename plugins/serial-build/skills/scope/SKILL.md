@@ -7,6 +7,11 @@ disable-model-invocation: true
 
 Pitch, if given: $ARGUMENTS
 
+Which project: the folder the project lives in, where `.claude/serial-build.json` will be written.
+In a session started above it (a monorepo's root), `cd` into that folder first, making it when the
+project is new, because the plugin's scripts work on the working folder. When nothing says which
+folder, ask the owner.
+
 Turn the product owner's intent into a scaffolded project: a vision they recognise, a first gate
 they can run, a layout with one job per folder, and the config that switches the plugin's hooks
 on. The owner approves from what they can read, a proposed tree and a short summary, never from

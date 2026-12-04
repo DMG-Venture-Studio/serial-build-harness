@@ -6,6 +6,11 @@ argument-hint: Optional gate slug, default the gate in docs/plan.md
 
 Gate asked for: "$ARGUMENTS" (empty means the gate in docs/plan.md, else the first roadmap gate).
 
+Which project: the folder holding `.claude/serial-build.json` that the working folder is in. In
+a session started above it (a monorepo's root), `cd` into that folder first, because the plugin's
+scripts find the project from the working folder; the arguments may name it. When nothing says
+which project and there is more than one, ask the owner.
+
 The product owner (`owner.name` in `.claude/serial-build.json`) judges every gate; the agent never
 does. A brief that tells them the wrong thing to expect is worse than no brief, so every fact in
 it (a URL, a command, an input, an expected output, a count) comes from running something or

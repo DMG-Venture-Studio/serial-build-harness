@@ -50,7 +50,7 @@ From a local clone (before it is pushed, or to try a change):
 The same commands work from a shell as `claude plugin marketplace add ...` and
 `claude plugin install ...`. Add `--scope project` to install for one repository only.
 
-Installing it user-wide is safe for other repositories. In any project without a
+Installing it user-wide is safe for other repositories. For any file outside a folder holding a
 `.claude/serial-build.json` file (the per-project config, described below), every hook exits at
 once and silently. The one exception is the fence around the plugin's own red-breaker agent,
 which acts on nothing else.
@@ -207,6 +207,21 @@ Each hook is a POSIX shell script. Each reads `.claude/serial-build.json` on eve
 config change takes effect on the next tool call with no restart. Each exits 0 silently when that
 file is absent. The project may be the whole repository or a subfolder of a larger one.
 
+**Several projects in one repository (a monorepo).** A session may start at the repository's root,
+above every project, with the plugin enabled once there. The hooks find the project from the path
+being worked on: the nearest folder above the edited file that holds `.claude/serial-build.json`
+(for a shell command, its working folder), so each project's guards apply to that project's files
+and nothing fires for files outside every project. At the end of a turn, each project with
+uncommitted changes runs its own `checks.on_stop` rules, its messages under its folder's name
+(`serial-build [apps/web]:`); at session start, the session is told which projects it found and
+where each one's work stands, inbox included. The skills and scripts act for the project of the
+working folder, so `cd` into the project's folder first, or name it with `SB_PROJECT=<folder>`.
+Two projects' gates may be in flight at once: each project has its own red lock, state, draft
+branches (`serial-build/<folder>/draft-<gate>`) and tooling-fix branch. What is not covered: a
+project's own `.claude/settings.json` hooks and `.claude/rules/` load only for a session started
+in its folder (that is Claude Code's behaviour, not this plugin's), and release tags (`v*`) are
+the repository's, shared by every project in it.
+
 | Hook | When | What it does | What breaks without it |
 |---|---|---|---|
 | `guard-generated` | Before any edit or write | Refuses an edit to a file listed under `generated` and names the command that regenerates it. Also refuses Edit and Write calls on `docs/done.md`, which only the ship-gate script writes (a shell write is not seen here; the checksum on each entry catches it). Exit 2, so the session sees the reason. | A hand edit to a generated file is silently lost on the next regeneration, and "done" could be declared by whichever session holds the pen. |
@@ -223,7 +238,8 @@ the tests.
 
 ### Scripts the skills call
 
-All live in the plugin's `scripts/` folder and run from the project root with `sh`.
+All live in the plugin's `scripts/` folder and run with `sh` from the project root, or any
+folder inside the project. Run from above it, they act for the project `SB_PROJECT` names.
 
 | Script | What it does |
 |---|---|

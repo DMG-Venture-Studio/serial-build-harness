@@ -2,7 +2,9 @@
 # Drafts the next gate's plan while the current gate is still in red, demo, or
 # handoff, so planning leaves the critical path. There is still only ever one
 # active plan (docs/plan.md); a draft is not one. It lives on its own branch,
-# serial-build/draft-<gate>, in a worktree outside the project, so nothing the
+# serial-build/draft-<gate> (serial-build/<folder>/draft-<gate> for a project in
+# a subfolder of its repository, so two projects' drafts never share a branch),
+# in a worktree outside the project, so nothing the
 # draft session writes reaches the project, the red guard, or the red lock. The
 # owner approves it, as any plan, when /serial-build:gate takes it.
 #
@@ -47,12 +49,18 @@ SB_ROOT=$(pwd -P)
 prefix=$(git rev-parse --show-prefix)
 meta="$(cd "$(git rev-parse --git-common-dir)" && pwd -P)/serial-build"
 case "$(git symbolic-ref -q --short HEAD 2>/dev/null)" in
-  serial-build/draft-*)
+  serial-build/draft-*|serial-build/*/draft-*)
     _b=$(git symbolic-ref -q --short HEAD)
-    SB_ROOT=$(cat "$meta/draft-${_b#serial-build/draft-}.from" 2>/dev/null) || refuse "this draft worktree does not record which checkout it was cut from"
+    SB_ROOT=$(cat "$meta/${_b#serial-build/}.from" 2>/dev/null) || refuse "this draft worktree does not record which checkout it was cut from"
     cd "$SB_ROOT" || exit 1 ;;
 esac
-branch="serial-build/draft-$gate"
+branch=$(sb_branch "draft-$gate")
+# A draft a subfolder project started before its branch carried the folder keeps its old name.
+if [ "$branch" != "serial-build/draft-$gate" ] && ! git show-ref -q --verify "refs/heads/$branch" &&
+    git show-ref -q --verify "refs/heads/serial-build/draft-$gate" && [ "$(cat "$meta/draft-$gate.from" 2>/dev/null)" = "$SB_ROOT" ]; then
+  branch="serial-build/draft-$gate"
+fi
+from="$meta/${branch#serial-build/}.from"
 wt="$(sb_state_dir)/draft-$gate"
 draftpath="${prefix}docs/plan.md"
 has_branch() { git show-ref -q --verify "refs/heads/$branch"; }
@@ -66,7 +74,7 @@ case "$mode" in
     has_branch && refuse "a draft of $gate already exists (plan-draft.sh status $gate); drop it first to start over"
     git worktree prune 2>/dev/null
     git worktree add -q -b "$branch" "$wt" HEAD || refuse "could not make the draft worktree"
-    mkdir -p "$meta" && pwd -P > "$meta/draft-$gate.from"
+    mkdir -p "${from%/*}" && pwd -P > "$from"
     there="$wt/${prefix%/}"; there=${there%/}
     printf 'plan-draft: the draft of %s will be written in %s, on the branch %s, cut at %s.\nLaunch the draft session there:\n  cd "%s" && claude --bg --name "draft plan: %s" "/serial-build:gate --draft %s"\n' "$gate" "$there" "$branch" "$(git rev-parse --short HEAD)" "$there" "$gate" "$gate"
     ;;
@@ -122,7 +130,7 @@ Draft-base: $base" -- "$draftpath" || refuse "could not commit the draft"
     git worktree prune 2>/dev/null
     if has_branch; then
       git branch -D -q "$branch" || refuse "could not delete the branch $branch; the draft is not dropped"
-      rm -f "$meta/draft-$gate.from"
+      rm -f "$from"
     fi
     echo "plan-draft: the draft of $gate is dropped."
     ;;

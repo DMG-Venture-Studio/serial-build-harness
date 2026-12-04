@@ -6,15 +6,17 @@
 # shipped gates: only scripts/ship-gate.sh writes it, after the red lane is clear,
 # every proof passes, and the owner's acceptance words are given, so "done" is
 # decided by code, not by whichever session holds the pen. Exit 2 blocks the call
-# and shows stderr to the session. No config: exit 0, silent.
+# and shows stderr to the session. The project is the one the file is in (the
+# nearest folder above it holding .claude/serial-build.json), so a session started
+# at a monorepo's root is guarded in every project. No project: exit 0, silent.
 set -u
 SB_PLUGIN=$(cd "$(dirname "$0")/../.." && pwd)
 . "$SB_PLUGIN/scripts/lib.sh"
-{ sb_load_config && sb_hooks_on; } || exit 0
 
 input=$(sb_read_input "tool_input.file_path tool_input.notebook_path")
 path=$(sb_get "$input" tool_input.file_path) || path=$(sb_get "$input" tool_input.notebook_path) || exit 0
 [ -n "$path" ] || exit 0
+{ sb_load_at "$(sb_hook_root "$path")" && sb_hooks_on; } || exit 0
 rel=$(sb_rel_project "$path")
 
 if [ "$rel" = docs/done.md ]; then
