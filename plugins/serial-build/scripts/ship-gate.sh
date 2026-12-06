@@ -232,6 +232,14 @@ accepted=$3
 [ -f "$plan" ] || refuse "no docs/plan.md, so no gate in flight"
 active=$(awk '/^# /{print substr($0, 3); exit}' "$plan")
 [ "$active" = "$slug" ] || refuse "docs/plan.md is the plan for $active, not $slug"
+# A build changed what only the owner decides and nobody has said the owner read it: the driver
+# lets the red lane and the demo go on meanwhile, but nothing ships unread.
+hold=$(sb_review_hold)
+if [ -f "$hold" ]; then
+  refuse "$slug does not ship yet: a build session changed what only the owner decides, and nobody has said the owner read it:
+$(awk -F '\t' '{ print $NF }' "$hold")
+Once the owner has read the change (git diff and git log on docs/) and said so, clear the hold, running nothing else: sh \"$SB_PLUGIN/scripts/advance.sh\" --reviewed --max-steps 0"
+fi
 
 if ! red=$(sh "$SB_PLUGIN/scripts/red-status.sh" --fresh "$SB_ROOT"); then
   printf '%s\n' "$red" >&2
