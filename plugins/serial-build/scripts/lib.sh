@@ -249,6 +249,15 @@ sb_red_lock() {
   printf '%s/serial-build/red-lock-%s\n' "$_sb_c" "$_sb_k"
 }
 
+# sb_review_hold: the file advance.sh writes when a build session changed what only the owner
+# decides, naming each change; while it stands nothing ships (ship-gate.sh refuses), and only
+# advance.sh --reviewed, on the owner's word, removes it. Beside the red lock where there is a
+# repository (shared by every worktree, kept across reboots), else in the temp folder.
+sb_review_hold() {
+  if _sb_l=$(sb_red_lock); then printf '%s/advance-unreviewed-%s\n' "${_sb_l%/*}" "${_sb_l##*/red-lock-}"
+  else printf '%s/advance-unreviewed\n' "$(sb_state_dir)"; fi
+}
+
 # sb_standing: the owner's standing approvals in the loaded config (SB_CFG), one "- <approval>" line
 # each, then the spend allowance when standing.spend_usd is set. Empty when there are none.
 sb_standing() {

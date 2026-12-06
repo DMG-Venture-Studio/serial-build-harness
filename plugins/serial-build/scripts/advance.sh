@@ -57,13 +57,30 @@
 # whether or not the session ended well. If it changed the approved plan beyond
 # ticking tasks and parking a question (a task, the acceptance, the proof, the
 # attack list, a recorded answer), the red lane's record, a decision record, an
-# open question, the glossary, the design, or the roadmap, the driver stops for
-# the owner and names each one, before the red lane spends anything on the
-# result. It then refuses to run anything until it is started with --reviewed,
-# which says the owner has read the change. That refusal is recorded beside the
-# red lock in the repository's shared .git folder, keyed by the project's
-# physical path, so it survives a reboot and is the same whichever path the
-# project is reached by; only a real run with --reviewed clears it, never a dry run. A choice the session made only in
+# open question, the glossary, the design, or the roadmap, the driver records a
+# hold naming each one, and tells the owner. What the hold stops depends on what
+# changed:
+#   - the approved plan or the red lane's record (what the red lane attacks, and what
+#     it found), or anything under a project's own step command (whose step names do
+#     not say which step ships): everything stops, before the red lane spends
+#     anything on the result, and nothing runs until --reviewed;
+#   - otherwise (a decision record, an open question, the glossary, the design, the
+#     roadmap): only acceptance waits, as for a task marked (owner). The steps that
+#     ship nothing (build, commit, the red lane and its fixer, the demo brief, the
+#     agent demo) go on while the owner is away, and the driver stops for them at
+#     the first step that is not one of those. ship-gate.sh refuses to ship while
+#     the hold stands, so nothing ships unread. If the owner's review changes the
+#     code, the demo marks go stale and the red verdict is recomputed by the rules
+#     that already hold; a change to the docs alone leaves them standing.
+# The owner reads first the changes the approved plan did not order: a new decision
+# record whose slug the plan's top block names, and open questions removed whole
+# from docs/open.md that the plan's top block names, are listed apart as ordered by
+# the plan. That split only orders the reading; both lists hold acceptance.
+# --reviewed says the owner has read the change. The hold is recorded beside the
+# red lock in the repository's shared .git folder (lib.sh sb_review_hold), keyed by
+# the project's physical path, so it survives a reboot and is the same whichever
+# path the project is reached by; only a real run with --reviewed clears it, never a
+# dry run (--reviewed --max-steps 0 clears it and runs nothing). A choice the session made only in
 # code is not seen by this check; the demo brief lists those for the owner (see
 # /serial-build:demo-brief).
 #
@@ -185,9 +202,10 @@ standing=$(sb_standing 2>/dev/null)
 claude=${SB_CLAUDE:-claude}
 statedir=$(sb_state_dir)
 logs="$statedir/advance"
-# The refusal to run after an unreviewed change: beside the red lock where there
-# is a repository (shared by every worktree, kept across reboots), else in the temp folder.
-if _l=$(sb_red_lock); then hold="${_l%/*}/advance-unreviewed-${_l##*/red-lock-}"; else hold="$statedir/advance-unreviewed"; fi
+# The hold after an unreviewed change: one line per change, "planned<TAB>name" when the
+# approved plan ordered it, else "unplanned<TAB>name" (a bare name, as 0.16.0 wrote it,
+# counts as unplanned).
+hold=$(sb_review_hold)
 stamp=$(date +%Y%m%d-%H%M%S)
 TAB=$(printf '\t')
 gate=- step=- log=
@@ -240,6 +258,55 @@ owner_changes() {
     $1 == "B" { b[$2] = $3 } $1 == "A" { a[$2] = $3 }
     END { for (k in b) if (!(k in a) || a[k] != b[k]) print k; for (k in a) if (!(k in b)) print k }' | LC_ALL=C sort -u
 }
+# hard_hold: the hold stops every step, not only acceptance: it names the approved plan or
+# the red lane's record, or the project names its own steps, so which of them ships is unknown.
+hard_hold() {
+  [ -f "$hold" ] || return 1
+  [ -z "$SB_NEXT" ] || return 0
+  awk -F '\t' '$NF ~ /^docs\/plan\.md \(/ { f = 1 } END { exit !f }' "$hold"
+}
+# hold_lists: the held changes, those the approved plan did not order first.
+hold_lists() {
+  awk -F '\t' '{ if (NF > 1 && $1 == "planned") p = p $NF "\n"; else u = u $NF "\n" }
+    END { if (u != "") printf "Not in the approved plan (read these first):\n%s", u
+          if (p != "") printf "Ordered by the approved plan:\n%s", p }' "$hold"
+}
+# hold_line: the same on one line, for SB_NOTIFY.
+hold_line() { hold_lists | tr '\n' ';' | sed 's/:;/: /g; s/;$//; s/;/; /g'; }
+# names_slug TEXT SLUG: TEXT names SLUG as a whole word. A slug is lower case, digits and dashes.
+names_slug() {
+  T=$1 S=$2 awk 'BEGIN { s = ENVIRON["S"]; exit !(s ~ /^[a-z0-9][a-z0-9-]*$/ && ENVIRON["T"] ~ ("(^|[^a-z0-9-])" s "([^a-z0-9-]|$)")) }'
+}
+# ordered NAME: the approved plan ordered this change of the step that just ran: a decision
+# record new in it whose slug (its file name less the date in front) the plan's top block names,
+# or docs/open.md changed only by removing whole questions the plan's top block names. Reads
+# what the step started from: before (owner_state) and open_before (docs/open.md).
+ordered() {
+  _top=$(awk '/^## / { exit } { print }' docs/plan.md 2>/dev/null)
+  case "$1" in
+    docs/decisions/*/*) return 1 ;;
+    docs/decisions/*.md)
+      [ -f "$1" ] || return 1
+      printf '%s\n' "$before" | grep -q "^$1$TAB" && return 1
+      _s=${1##*/}; _s=$(printf '%s' "${_s%.md}" | sed 's/^[0-9]\{4\}-[0-9]\{2\}-[0-9]\{2\}-//')
+      names_slug "$_top" "$_s" ;;
+    docs/open.md)
+      [ -f docs/open.md ] && [ -n "$open_before" ] || return 1
+      OB=$open_before T=$_top awk '
+        function named(s) { return s ~ /^[a-z0-9][a-z0-9-]*$/ && ENVIRON["T"] ~ ("(^|[^a-z0-9-])" s "([^a-z0-9-]|$)") }
+        { a[++na] = $0; if ($0 ~ /^## /) now[substr($0, 4)] = 1 }
+        END {
+          nb = split(ENVIRON["OB"], b, "\n")
+          for (i = 1; i <= nb; i++) if (b[i] ~ /^## /) { s = substr(b[i], 4); if (!(s in now)) { if (!named(s)) exit 1; gone[s] = 1; n++ } }
+          if (!n) exit 1
+          # What was there less the questions removed must be what is there now, blank lines aside.
+          for (i = 1; i <= nb; i++) { if (b[i] ~ /^## /) skip = (substr(b[i], 4) in gone); if (!skip && b[i] ~ /[^ \t]/) x = x b[i] "\n" }
+          for (i = 1; i <= na; i++) if (a[i] ~ /[^ \t]/) y = y a[i] "\n"
+          exit !(x == y)
+        }' docs/open.md ;;
+    *) return 1 ;;
+  esac
+}
 # progress: the commit checked out and the plan's open tasks, so a step's progress can be told.
 progress() { printf '%s %s' "$(git rev-parse -q --verify HEAD 2>/dev/null)" "$([ -f docs/plan.md ] && sb_unticked < docs/plan.md | grep -c .)"; }
 # run_step DIR PROMPT: one headless session in DIR; its output goes to a log. The session is
@@ -269,15 +336,27 @@ with_standing() {
   fi
 }
 
+# held: a hold this run honours. A dry run with --reviewed shows what would run once it is
+# cleared, and clears nothing.
+held=
 if [ -f "$hold" ]; then
   if [ -n "$reviewed" ]; then
     [ -n "$dry" ] || rm -f "$hold"
-  else
-    printf 'advance: nothing runs yet: a build session changed what only the owner decides, and nobody has said the owner read it:\n%s\nWhen they have, start the driver again with --reviewed.\n' "$(cat "$hold")"
-    notify "A build changed what only you decide, and the driver waits until you have read it: $(tr '\n' ';' < "$hold")"
+  elif hard_hold; then
+    printf 'advance: nothing runs yet: a build session changed what only the owner decides, and nobody has said the owner read it:\n%s\nWhen they have, start the driver again with --reviewed.\n' "$(hold_lists)"
+    notify "A build changed what only you decide, and the driver waits until you have read it: $(hold_line)"
     exit 2
+  else
+    held=1
+    # The owner was told when the hold began; this run says it again only where it stops.
+    printf 'advance: acceptance waits until the owner has read what a build changed of what only they decide; the steps that ship nothing run meanwhile:\n%s\n' "$(hold_lists)"
   fi
 fi
+# The steps a hold on the docs alone lets run: none of them ships, and each is redone or
+# re-pinned by the existing rules if the owner's review changes the code.
+held_runs() { case "$1" in build|commit|red|demo-brief|agent-demo) return 0 ;; esac; return 1; }
+# held_tail: what a stop for the owner adds while a hold stands.
+held_tail() { [ -z "$held" ] || printf '\nBefore anything ships, the owner also reads what a build changed of what only they decide (git diff and git log on docs/), then --reviewed clears the hold:\n%s\n' "$(hold_lists)"; }
 
 n=0 seen='|'
 # An order the run starts with, or one whose gate is already gone: the loop's first check
@@ -305,8 +384,8 @@ while :; do
   gate=$(field gate) step=$(field step) why=$(field why) ask=$(field ask)
   case $code in
     0) ;;
-    2) printf 'advance: stopped for the owner at %s (%s): %s\n%s\nHow: %s\n' "$step" "$gate" "$why" "$ask" "$(field run)"
-       notify "$ask"; exit 2 ;;
+    2) printf 'advance: stopped for the owner at %s (%s): %s\n%s\nHow: %s\n%s' "$step" "$gate" "$why" "$ask" "$(field run)" "$(held_tail)"
+       notify "$ask${held:+ Before it ships, read what a build changed of what only you decide, then clear the hold with --reviewed: $(hold_line)}"; exit 2 ;;
     3) if [ "$step" = wait ]; then
          # A draft this run did not start (the handoff and the red lane start one
          # in the background): nothing to run, and not a failure.
@@ -319,6 +398,10 @@ while :; do
     printf 'advance: stopped: %s already ran for %s in this run without moving anything (no new commit, no task ticked), and the ledger calls for it again (%s). A step that made no progress is not paid for twice in one run; read the logs in %s\n' "$step" "$gate" "$why" "$logs"
     notify "The $step step for $gate ran and the ledger calls for it again: $why"; exit 1 ;;
   esac
+  if [ -n "$held" ] && ! held_runs "${SB_NEXT:+own}$step"; then
+    printf 'advance: stopped for the owner: %s for %s (%s) waits until the owner has read what a build changed of what only they decide:\n%s\nSee the change with git diff and git log on docs/. When the owner has read it, start the driver again with --reviewed.\n' "$step" "$gate" "$why" "$(hold_lists)"
+    notify "$step for $gate waits until you have read what a build changed of what only you decide: $(hold_line). Then start the driver with --reviewed."; exit 2
+  fi
   if [ -n "$budget" ] && [ -z "$dry" ] && awk -v s="$(total)" -v b="$budget" 'BEGIN { exit !(s + 0 >= b + 0) }'; then
     printf 'advance: stopped at the budget: $%s of third-party spend (services, infrastructure, paid APIs) recorded, of $%s; the next would be %s for %s.%s\n' "$(total)" "$budget" "$step" "$gate" "$(billing)"
     notify "The driver reached its budget for third-party spend (\$$(total) recorded of \$$budget) before $step for $gate.$(billing)"; exit 1
@@ -348,10 +431,10 @@ while :; do
     exit 0
   fi
   printf 'advance: step %s: %s for %s (%s)\n' "$n" "$step" "$gate" "$why"
-  before= top_before= order_before=
+  before= top_before= order_before= open_before=
   case "${SB_NEXT:+own}$step" in
     # Under the project's own command the step names are its own: every session is checked.
-    own*|build|commit) before=$(owner_state) ;;
+    own*|build|commit) before=$(owner_state); open_before=$(cat docs/open.md 2>/dev/null) ;;
     # These sessions may write the plan's lower sections, never its top block.
     draft|approve|accept) ;;
     *) top_before=$(owner_state | grep '^docs/plan.md (a task') ;;
@@ -381,11 +464,24 @@ while :; do
     decided=$(owner_changes "$before" "$(owner_state)")
     if [ -n "$decided" ]; then
       mkdir -p "${hold%/*}" 2>/dev/null
-      printf '%s\n' "$decided" > "$hold"
-      printf 'advance: stopped for the owner: the %s session changed what only the owner decides, so nothing more runs until they have read it:\n%s\n' "$step" "$decided"
-      [ "$rc" -eq 0 ] || printf 'advance: that session also exited with an error; its output is in %s\n' "$log"
-      printf 'See the change with git diff and git status on docs/. When the owner has read it, start the driver again with --reviewed.\n'
-      notify "The $step session for $gate changed what only you decide: $(printf '%s' "$decided" | tr '\n' ';')"; exit 2
+      # Added to any hold already standing; a change the plan did not order, this time or an
+      # earlier one, stays listed as such.
+      { [ -f "$hold" ] && cat "$hold"
+        printf '%s\n' "$decided" | while IFS= read -r _n; do
+          if ordered "$_n"; then printf 'planned\t%s\n' "$_n"; else printf 'unplanned\t%s\n' "$_n"; fi
+        done
+      } | awk -F '\t' '{ k = NF > 1 ? $1 : "unplanned" }
+          !($NF in kind) { at[++c] = $NF; kind[$NF] = k } k == "unplanned" { kind[$NF] = k }
+          END { for (i = 1; i <= c; i++) printf "%s\t%s\n", kind[at[i]], at[i] }' > "$hold.sb-tmp" && mv "$hold.sb-tmp" "$hold"
+      held=1
+      if hard_hold; then
+        printf 'advance: stopped for the owner: the %s session changed what only the owner decides, so nothing more runs until they have read it:\n%s\n' "$step" "$(hold_lists)"
+        [ "$rc" -eq 0 ] || printf 'advance: that session also exited with an error; its output is in %s\n' "$log"
+        printf 'See the change with git diff and git status on docs/. When the owner has read it, start the driver again with --reviewed.\n'
+        notify "The $step session for $gate changed what only you decide, and nothing runs until you have read it: $(hold_line)"; exit 2
+      fi
+      printf 'advance: held for the owner: the %s session changed what only the owner decides. Nothing ships until they have read it; the steps that ship nothing go on meanwhile:\n%s\nSee the change with git diff and git log on docs/; when the owner has read it, --reviewed clears the hold.\n' "$step" "$(hold_lists)"
+      notify "The $step session for $gate changed what only you decide: $(hold_line). Nothing ships until you have read it and started the driver with --reviewed; the red lane and the demo go on meanwhile."
     fi
   fi
   if [ -n "$timed_out" ]; then

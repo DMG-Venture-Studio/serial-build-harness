@@ -90,7 +90,9 @@ marked) takes the same path: `/serial-build:demo-brief`, then ship.
   ```
 
   The script decides, not you: it refuses unless the red record is clear and every proof in the
-  plan passes now. On success it writes the done entry (date, proof commands plus each red
+  plan passes now, and while the driver holds a build's change to what only the owner decides
+  that nobody has said they read (it lists them; show the owner, and only on their word that
+  they read it run the `advance.sh --reviewed --max-steps 0` it names, then ship). On success it writes the done entry (date, proof commands plus each red
   finding's reproduce command, what the red lane tried, the owner's words), removes the gate from
   the roadmap, lists unticked tasks, files the plan verbatim as the decision source
   `plan-<gate-slug>-<date>` (so a shipped gate's tasks, demo brief and red record stay readable),

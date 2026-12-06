@@ -109,11 +109,15 @@ It stops when:
   through the red lane and the demo brief and holds only acceptance), or a demo to run. Its last lines hold the question. Put it to the
   owner as it is written, consequence first;
 - **a build changed what only the owner decides** (also exit 2): the approved plan beyond
-  ticking and parking a question, the red lane's record, a decision record, an open question,
-  the glossary, the design, or the roadmap. It names each one. Show the owner the change (`git
-  diff` and `git status` on `docs/`) and let them say what to keep. The driver then runs nothing
-  until it is started with `--reviewed`; pass that only when the owner has said they read it,
-  never on your own reading that the change looks fine;
+  ticking and parking a question, or the red lane's record, stops everything at once. A decision
+  record, an open question, the glossary, the design, or the roadmap holds only acceptance: the
+  red lane, the demo brief and the agent demo go on, and the driver stops at the first step that
+  is not one of those, with the held changes under its question. Either way it names each change,
+  those the approved plan did not order first. Show the owner the change (`git diff` and `git log`
+  on `docs/`), the unordered list first, and let them say what to keep. Nothing ships until the
+  driver is started with `--reviewed` (`--reviewed --max-steps 0` clears the hold and runs
+  nothing); pass that only when the owner has said they read it, never on your own reading that
+  the change looks fine;
 - **nothing is left to run** (exit 0), or a plan draft that another session started (the handoff
   and the red lane start one in the background) is still being written: its line says so, and
   names the command that drops a draft whose session died;
