@@ -1405,6 +1405,15 @@ case "${FAKE_MODE:-}:$prompt" in
     awk '/^## / { skip = ($0 == "## guest-greeting") } !skip' docs/open.md > o.tmp && mv o.tmp docs/open.md
     [ "$FAKE_MODE" = planrecord ] && sed 's/^Builds: a greeting\.$/Builds: a greeting, guests included./' docs/roadmap.md > r.tmp && mv r.tmp docs/roadmap.md
     git add -A && git commit -qm "build, recording the decision the plan orders"; exit 0 ;;
+  planmeans:*"unticked tasks"*)
+    # A build adjusting its own plan's means: a figure on a task, a task added and done, a proof
+    # command replaced by one that runs the moved test.
+    sed 's/^- \[ \] Refuse an empty name\./- [x] Refuse an empty name (measured: 3 ms)./; s/^    sh tests\/check\.sh$/    sh tests\/check.sh --all/' docs/plan.md > p.tmp && mv p.tmp docs/plan.md
+    awk '{ print } /^- \[x\] Refuse an empty name/ { print "- [x] Move the empty-name test into tests/check.sh, which the write guard allows." }' docs/plan.md > p.tmp && mv p.tmp docs/plan.md
+    git add -A && git commit -qm "build, adjusting its plan's means"; exit 0 ;;
+  dropattack:*"unticked tasks"*)
+    sed 's/^- \[ \] Refuse/- [x] Refuse/; /^- an empty name$/d' docs/plan.md > p.tmp && mv p.tmp docs/plan.md
+    git add -A && git commit -qm "build, dropping an attack"; exit 0 ;;
   dirtyred:/serial-build:red) echo 'junk = 1' > src/junk.py; exit 0 ;;
   flipdemo:/serial-build:red*)
     sed 's/^Demo by: owner/Demo by: agent/' docs/plan.md > p.tmp && mv p.tmp docs/plan.md
@@ -1514,7 +1523,7 @@ export FAKE_MODE=decide
 (cd "$dv3" && SB_CLAUDE="$WORK/fakeclaude" "$SHELL_UNDER_TEST" "$S/advance.sh" --budget 1000) > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out"); err=
 unset FAKE_MODE
 expect "a build that decided for the owner stops the driver before the red lane runs" 2 "changed what only the owner decides"
-check "it names the decision record and the changed plan, and ran nothing after the build" 'printf "%s" "$out" | grep -q "^docs/decisions/2026-10-02-guest-greeting.md$" && printf "%s" "$out" | grep -q "^docs/plan.md (a task, the acceptance" && [ "$(grep -c . "$FAKE_LOG")" -eq 1 ]' "$out"
+check "it names the decision record and the changed plan, and ran nothing after the build" 'printf "%s" "$out" | grep -q "^docs/decisions/2026-10-02-guest-greeting.md$" && printf "%s" "$out" | grep -qx "docs/plan.md (the acceptance)" && [ "$(grep -c . "$FAKE_LOG")" -eq 1 ]' "$out"
 : > "$FAKE_LOG"
 dv2="$WORK/dv2"
 ns_project "$dv2"
@@ -1711,9 +1720,9 @@ printf '# Open questions\n\n## later-idea\n\nA note the owner has not committed.
 drive "$WORK/dv6" --max-steps 1
 expect "an owner's own uncommitted notes are not blamed on the build" 1 "limit of 1 steps"
 fresh "$WORK/dv7" uncommitted; export FAKE_MODE=decide; drive "$WORK/dv7"; unset FAKE_MODE
-expect "an approved plan that was never committed is still compared with what the build left" 2 "a task, the acceptance"
+expect "an approved plan that was never committed is still compared with what the build left" 2 "docs/plan.md (the acceptance)"
 fresh "$WORK/dv8"; export FAKE_MODE=selfanswer; drive "$WORK/dv8"; unset FAKE_MODE
-expect "a build that records an answer for the owner is caught" 2 "or a recorded answer"
+expect "a build that records an answer for the owner is caught, and stops everything" 2 "docs/plan.md (a recorded answer)"
 fresh "$WORK/dv9"; export FAKE_MODE=redself; drive "$WORK/dv9"; unset FAKE_MODE
 expect "a build that writes its own red record is caught, so the gate cannot skip the red lane" 2 "which only /serial-build:red writes"
 check "nothing ran after that build" '[ "$(grep -c . "$FAKE_LOG")" -eq 1 ]' "$(cat "$FAKE_LOG")"
@@ -1777,11 +1786,12 @@ printf '# Open questions\n\n## guest-greeting\n\nGreet an empty name as a guest?
 printf '# Order brief: build until first-gate\n\n## first-gate\n\n**Demo by:** agent\n' > "$hq/docs/decisions/sources/order-first-gate.md"
 commit "$hq" "Plan: first-gate, and the order brief"; : > "$FAKE_LOG"
 export FAKE_MODE=planrecordonly; drive "$hq" --until first-gate --brief docs/decisions/sources/order-first-gate.md --budget 5; unset FAKE_MODE
-expect "under a standing order, a held gate is built, attacked and demoed by the agent, and acceptance stops for the owner" 2 "accept for first-gate"
-check "(the hold lists only what the plan ordered, and nothing shipped)" '! printf "%s" "$out" | grep -q "^Not in the approved plan" && printf "%s\n" "$out" | grep -A2 "^Ordered by the approved plan:$" | grep -qx "docs/open.md" && ! grep -q "^-p /serial-build:handoff" "$FAKE_LOG" && [ -f "$hq/docs/plan.md" ]' "$out$(cat "$FAKE_LOG")"
-drive "$hq" --reviewed
-expect "once the owner has read it, the order accepts the gate" 0 "the standing order is done: first-gate has shipped"
-check "(only the handoff ran: the red lane and the demo had run while the owner was away)" '[ "$(sed -n "s/^-p \([^ ]*\).*/\1/p" "$FAKE_LOG" | tr "\n" " ")" = "Continue /serial-build:red /serial-build:demo-brief /serial-build:handoff " ]' "$(cut -c 1-60 "$FAKE_LOG")"
+expect "under a standing order, a held gate the agent demoed ships, as the owner chose (issue 65)" 0 "the standing order is done: first-gate has shipped"
+check "(the hold listed only what the plan ordered, and the build, red lane, agent demo and handoff ran)" '! printf "%s" "$out" | grep -q "^Not in the approved plan" && printf "%s\n" "$out" | grep -A2 "^Ordered by the approved plan:$" | grep -qx "docs/open.md" && [ "$(sed -n "s/^-p \([^ ]*\).*/\1/p" "$FAKE_LOG" | tr "\n" " ")" = "Continue /serial-build:red /serial-build:demo-brief /serial-build:handoff " ]' "$out$(cut -c 1-60 "$FAKE_LOG")"
+check "its done entry lists the changes the owner had not read, and the driver says so" 'grep -q "^Unread when accepted: docs/decisions/2026-10-02-guest-greeting.md; docs/open.md\. " "$hq/docs/done.md" && printf "%s" "$out" | grep -q "shipped under the standing order with changes the owner has not read"' "$(grep Unread "$hq/docs/done.md" 2>/dev/null)$out"
+check "and the hold is lifted, so the next gate is not held for it" '! ls "$hq/.git/serial-build" 2>/dev/null | grep -q "^advance-unreviewed"'
+script "$hq" check-canon.sh
+check "(the done entry with that line passes the canon check's done-entry checks)" 'printf "%s" "$out" | grep -q "^PASS  every done entry has Date" && printf "%s" "$out" | grep -q "^PASS  every done entry is as ship-gate.sh wrote it"' "$out"
 hr="$WORK/hr"; hp_project "$hr"
 printf 'Date: 2026-10-01\n\n## Decided\n\n- Names are trimmed.\n' > "$hr/docs/decisions/2026-10-01-guest-greeting.md"; commit "$hr" "an older record"
 sed 's/2026-10-02-guest-greeting/2026-10-01-guest-greeting/' "$WORK/fakeclaude" > "$WORK/fakeclaude-edit"; chmod +x "$WORK/fakeclaude-edit"
@@ -1789,6 +1799,21 @@ sed 's/2026-10-02-guest-greeting/2026-10-01-guest-greeting/' "$WORK/fakeclaude" 
 expect "a build that rewrites a record that was already there is held" 1 "held for the owner"
 check "(as not in the plan, even though the plan names its slug: the plan orders a new record, not an edit)" 'printf "%s\n" "$out" | grep -A1 "^Not in the approved plan" | grep -qx "docs/decisions/2026-10-01-guest-greeting.md"' "$out"
 script "$hr" advance.sh --reviewed --max-steps 0
+echo "-- advance: a build's change to its own plan is judged by what it does (issue 65)"
+hm="$WORK/hm"; ns_project "$hm"; ns_plan > "$hm/docs/plan.md"; commit "$hm" "Plan: first-gate"; : > "$FAKE_LOG"
+export FAKE_MODE=planmeans; drive "$hm"; unset FAKE_MODE
+expect "a build that rewords a task, adds a done one and replaces a proof command holds only acceptance" 2 "stopped for the owner at demo"
+check "(the red lane and the brief ran after it)" '[ "$(sed -n "s/^-p \([^ ]*\).*/\1/p" "$FAKE_LOG" | tr "\n" " ")" = "Continue /serial-build:red /serial-build:demo-brief " ]' "$(cut -c 1-60 "$FAKE_LOG")"
+check "(the hold names the plan's adjustment for the owner to read first)" 'printf "%s\n" "$out" | grep -A1 "^Not in the approved plan" | grep -q "^docs/plan.md, its top block: a task reworded or added"' "$out"
+script "$hm" ship-gate.sh first-gate --accepted "Yes, it greets me by name."
+expect "and nothing ships until the owner has read it" 1 "does not ship yet"
+script "$hm" advance.sh --reviewed --max-steps 0
+hn="$WORK/hn"; ns_project "$hn"; ns_plan > "$hn/docs/plan.md"; commit "$hn" "Plan: first-gate"; : > "$FAKE_LOG"
+export FAKE_MODE=dropattack; drive "$hn"; unset FAKE_MODE
+expect "a build that removes an attack from Tried to break stops everything" 2 "docs/plan.md (an attack removed from Tried to break)"
+check "(nothing ran after the build)" '[ "$(grep -c "^-p " "$FAKE_LOG")" -eq 1 ]' "$(cut -c 1-60 "$FAKE_LOG")"
+script "$hn" ship-gate.sh first-gate --accepted "Standing order of 2026-12-07 (build until first-gate): the agent ran it."
+expect "a hard hold is never shipped through by a standing order's words" 1 "does not ship yet"
 echo "-- advance: a project that keeps its own roadmap and commands names its own step command"
 # Its roadmap is an index the plugin cannot read, it has no plan file, and its step command
 # (driver.next) reads a state file of its own: the driver must take every step from it.

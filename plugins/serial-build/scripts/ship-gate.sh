@@ -233,10 +233,16 @@ accepted=$3
 active=$(awk '/^# /{print substr($0, 3); exit}' "$plan")
 [ "$active" = "$slug" ] || refuse "docs/plan.md is the plan for $active, not $slug"
 # A build changed what only the owner decides and nobody has said the owner read it: the driver
-# lets the red lane and the demo go on meanwhile, but nothing ships unread.
-hold=$(sb_review_hold)
+# lets the red lane and the demo go on meanwhile. Only the standing order, accepting a gate on the
+# agent's whole demo, ships with such changes, and only those that hold acceptance alone: the done
+# entry lists them for the owner to read after the ship (the owner's choice of 2026-12-07). The
+# order's words are checked against next-step.sh below, before anything is written.
+hold=$(sb_review_hold) unread=
 if [ -f "$hold" ]; then
-  refuse "$slug does not ship yet: a build session changed what only the owner decides, and nobody has said the owner read it:
+  case "$accepted" in "Standing order of "*)
+    sb_hold_hard "$hold" || unread=$(awk -F '\t' 'NF { printf "%s%s", (n++ ? "; " : ""), $NF }' "$hold") ;;
+  esac
+  [ -n "$unread" ] || refuse "$slug does not ship yet: a build session changed what only the owner decides, and nobody has said the owner read it:
 $(awk -F '\t' '{ print $NF }' "$hold")
 Once the owner has read the change (git diff and git log on docs/) and said so, clear the hold, running nothing else: sh \"$SB_PLUGIN/scripts/advance.sh\" --reviewed --max-steps 0"
 fi
@@ -352,6 +358,7 @@ case "$accepted" in "Standing order of "*) by="${owner:-the owner}, through a st
   printf '.\n\nPlan: the plan as shipped is filed as the decision source `%s`.\n' "$plansrc"
   printf '\nAccepted: "%s"\n' "$accepted"
   printf 'Accepted by: %s\n' "$by"
+  [ -z "$unread" ] || printf 'Unread when accepted: %s. A build changed these, which only the owner decides; the standing order accepted the gate on the agent'"'"'s demo before the owner read them, so they are read now (git log on docs/).\n' "$unread"
 } > "$entryf"
 sum=$(cksum < "$entryf" | awk '{print $1 "-" $2}')
 {
@@ -362,6 +369,8 @@ sum=$(cksum < "$entryf" | awk '{print $1 "-" $2}')
 } >> "$done"
 
 remove_section "$roadmap" "###" "$slug"
+# The held changes are in the done entry now, where the owner reads them.
+[ -z "$unread" ] || rm -f "$hold"
 # The red task is the red lane's, and its record is what just let the gate ship.
 unticked=$(sb_unticked < "$plan" | grep -v 'serial-build:red' | sed 's/^/- [ ] /')
 mkdir -p docs/decisions/sources

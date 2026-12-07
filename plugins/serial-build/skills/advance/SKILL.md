@@ -108,11 +108,16 @@ It stops when:
   red lane leaves to them, a task the plan marks `(owner)` (only a person can do it, so it waits
   through the red lane and the demo brief and holds only acceptance), or a demo to run. Its last lines hold the question. Put it to the
   owner as it is written, consequence first;
-- **a build changed what only the owner decides** (also exit 2): the approved plan beyond
-  ticking and parking a question, or the red lane's record, stops everything at once. A decision
-  record, an open question, the glossary, the design, or the roadmap holds only acceptance: the
+- **a build changed what only the owner decides** (also exit 2): what the approved plan decides
+  (its acceptance sentence, `Demo by:` line or a recorded answer changed; an attack, a proof, a
+  task or an `(owner)` task fewer), or the red lane's record, stops everything at once. A decision
+  record, an open question, the glossary, the design, the roadmap, or a build's other adjustment
+  of its own plan (a task reworded or added, a figure, a proof command replaced) holds only
+  acceptance: the
   red lane, the demo brief and the agent demo go on, and the driver stops at the first step that
-  is not one of those, with the held changes under its question. Either way it names each change,
+  is not one of those, with the held changes under its question. Under a standing order a gate
+  accepted on the agent's whole demo still ships; its done entry lists the held changes under
+  "Unread when accepted", and the driver's last lines say so: tell the owner to read them. Either way it names each change,
   those the approved plan did not order first. Show the owner the change (`git diff` and `git log`
   on `docs/`), the unordered list first, and let them say what to keep. Nothing ships until the
   driver is started with `--reviewed` (`--reviewed --max-steps 0` clears the hold and runs

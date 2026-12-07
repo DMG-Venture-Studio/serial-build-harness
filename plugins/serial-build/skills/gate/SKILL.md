@@ -62,13 +62,25 @@ N's demo or right after, or through their standing order (below).
 **Approving under a standing order (`--by-order`).** The driver runs this when the owner has
 told it to build until a later gate and `next-step.sh` shows the step `approve`: a saved draft
 that names no blocking open question, no new open question, and no "Ask first" line. Take the
-draft as above, including the one review pass on a delta. If that pass finds a question only the
-owner can answer, or the delta changed what the plan decides, do not approve: park it with
-`sh "${CLAUDE_PLUGIN_ROOT}/scripts/next-step.sh" park "<the question>"` after writing the plan,
-so the driver stops on it. Otherwise skip plan mode and ExitPlanMode, write the draft verbatim to
-`docs/plan.md`, run the canon check, drop the draft, and commit it as
-"Plan: <gate-slug>, <what it builds> (approved under the owner's standing order)". Keep the
-draft's `Demo by:` line as reviewed; never change it to keep the order moving.
+draft as above, including the one review pass on a delta. When that pass finds the delta changed
+what the plan decides (a decision the draft took no longer fits the code or records it was drafted
+against), judge the change by its effect, not by where it is:
+
+- **Park it** when taking it changes what the product's users get (what they see, are told, or
+  can rely on), needs third-party spend beyond the standing allowance, crosses a floor (a hard
+  rule in the project's CLAUDE.md), or changes the `Demo by:` line; and whenever the pass finds a
+  question only the owner can answer. Write the plan, then
+  `sh "${CLAUDE_PLUGIN_ROOT}/scripts/next-step.sh" park "<the question, its options, and what happens on each>"`,
+  so the driver stops on it.
+- **Otherwise decide it** by the review's recommendation, and record each such decision in the
+  plan's top block under a `Decided at approval` paragraph (add one if the draft has none): what
+  was decided, what it changes and for whom, what it costs, and what was not taken. The owner
+  reads it at acceptance, where the done entry keeps the plan.
+
+Then skip plan mode and ExitPlanMode, write the plan to `docs/plan.md` (the draft verbatim but
+for those recorded decisions and the edits they make), run the canon check, drop the draft, and
+commit it as "Plan: <gate-slug>, <what it builds> (approved under the owner's standing order)".
+Keep the draft's `Demo by:` line as reviewed; never change it to keep the order moving.
 
 ## 2. Read mechanically, in plan mode
 
