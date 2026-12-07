@@ -257,6 +257,10 @@ sb_review_hold() {
   if _sb_l=$(sb_red_lock); then printf '%s/advance-unreviewed-%s\n' "${_sb_l%/*}" "${_sb_l##*/red-lock-}"
   else printf '%s/advance-unreviewed\n' "$(sb_state_dir)"; fi
 }
+# sb_hold_hard FILE: the hold names a change that stops everything, not only acceptance: one
+# advance.sh marked hard, or (as 0.16.0 and 0.17.0 wrote it) any line naming docs/plan.md's
+# top block or the red lane's record.
+sb_hold_hard() { awk -F '\t' '$1 == "hard" || $NF ~ /^docs\/plan\.md \(/ { f = 1 } END { exit !f }' "$1"; }
 
 # sb_standing: the owner's standing approvals in the loaded config (SB_CFG), one "- <approval>" line
 # each, then the spend allowance when standing.spend_usd is set. Empty when there are none.

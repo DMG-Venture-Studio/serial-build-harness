@@ -1,6 +1,6 @@
 {
   "name": "serial-build",
-  "version": "0.17.0",
+  "version": "0.18.0",
   "description": "Build a product one demonstrable gate at a time: an interview that scaffolds the project, a gate ledger (roadmap, plan, done with proof), plan-mode gate planning with an adversarial reviewer, intake that never edits the docs ad hoc, a red lane that tries to break every gate before it ships, and a handoff that re-runs every proof. Hooks guard generated files, lint on edit, test at stop, and keep an inbox empty, each acts for the project the file being worked on is in (so a session at a monorepo's root is guarded in every project), and all of them do nothing outside a folder holding .claude/serial-build.json.",
   "author": {
     "name": "DMG Venture Studio"

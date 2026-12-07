@@ -59,17 +59,25 @@
 # attack list, a recorded answer), the red lane's record, a decision record, an
 # open question, the glossary, the design, or the roadmap, the driver records a
 # hold naming each one, and tells the owner. What the hold stops depends on what
-# changed:
-#   - the approved plan or the red lane's record (what the red lane attacks, and what
-#     it found), or anything under a project's own step command (whose step names do
-#     not say which step ships): everything stops, before the red lane spends
-#     anything on the result, and nothing runs until --reviewed;
+# the change does, not only where it is:
+#   - what the approved plan decides (its acceptance sentence, its Demo by line, a
+#     recorded answer, changed at all; an attack, a proof, a task or an (owner) task
+#     fewer), the red lane's record (what it found), any change to the plan's top
+#     block by a session that is not a build or commit, or anything under a project's
+#     own step command (whose step names do not say which step ships): everything
+#     stops, before the red lane spends anything on the result, and nothing runs
+#     until --reviewed;
 #   - otherwise (a decision record, an open question, the glossary, the design, the
-#     roadmap): only acceptance waits, as for a task marked (owner). The steps that
+#     roadmap, or a build adjusting its own plan's means: a task reworded or added, a
+#     figure recorded, a proof command replaced, a note): only acceptance waits, as
+#     for a task marked (owner). The steps that
 #     ship nothing (build, commit, the red lane and its fixer, the demo brief, the
 #     agent demo) go on while the owner is away, and the driver stops for them at
-#     the first step that is not one of those. ship-gate.sh refuses to ship while
-#     the hold stands, so nothing ships unread. If the owner's review changes the
+#     the first step that is not one of those. ship-gate.sh refuses the owner's own
+#     acceptance while the hold stands. The one exception is the owner's choice of
+#     2026-12-07: a standing order accepting a gate on the agent's whole demo (step
+#     accept) ships it, and the done entry lists the held changes under "Unread when
+#     accepted" for the owner to read after the ship; that lifts the hold. If the owner's review changes the
 #     code, the demo marks go stale and the red verdict is recomputed by the rules
 #     that already hold; a change to the docs alone leaves them standing.
 # The owner reads first the changes the approved plan did not order: a new decision
@@ -242,7 +250,7 @@ owner_state() {
     for _f in docs/open.md docs/glossary.md docs/design.md docs/roadmap.md; do [ -f "$_f" ] && printf '%s\n' "$_f"; done
   } | LC_ALL=C sort | while IFS= read -r _f; do printf '%s\t%s\n' "$_f" "$(sb_sum "$_f")"; done
   if [ -f docs/plan.md ]; then
-    printf 'docs/plan.md (a task, the acceptance, the proof, the attack list, or a recorded answer; ticking and parking a question are not changes)\t%s\n' "$(plan_scope < docs/plan.md | sb_hash)"
+    printf '%s\t%s\n' "$PLAN_TOP" "$(plan_scope < docs/plan.md | sb_hash)"
     printf 'docs/plan.md (the red lane'"'"'s record, which only /serial-build:red writes)\t%s\n' "$(LC_ALL=C awk -f "$SB_SCRIPTS/red-record.awk" docs/plan.md | grep -v "^TRIED$TAB" | sb_hash)"
   else
     printf 'docs/plan.md (the plan itself)\tgone\n'
@@ -252,18 +260,68 @@ owner_state() {
   # plugin cannot read, say); a command that does not answer adds nothing.
   [ -z "$SB_NEXT" ] || sh -c "$SB_NEXT"' "$@"' sb owner-state 2>/dev/null | grep "$TAB"
 }
+# The plan's top block as owner_state names it, and the two names a build's change to it is
+# held under: what a build may adjust in its own approved plan (held for acceptance), and what it
+# may not (stops everything).
+PLAN_TOP='docs/plan.md (a task, the acceptance, the proof, the attack list, or a recorded answer; ticking and parking a question are not changes)'
+PLAN_SOFT='docs/plan.md, its top block: a task reworded or added, a figure, a note, a proof replaced (the acceptance, Demo by, every attack, proof, task and recorded answer kept)'
+# plan_top: the top block of docs/plan.md as it stands, raw.
+plan_top() { awk '/^## / { exit } { print }' docs/plan.md 2>/dev/null; }
+# plan_hard BEFORE AFTER: what a change between two top blocks did that only the owner decides,
+# whatever a build meant by it, comma-separated; nothing when it only adjusted the plan's means.
+# The acceptance sentence, the Demo by line and a recorded answer may not change at all; an
+# attack may not leave the Tried to break list; the proof commands (with Manual: lines), the
+# tasks, and the tasks marked (owner) may not grow fewer.
+plan_hard() {
+  B=$1 A=$2 SB_TASK_RE=$SB_TASK_RE awk '
+    # read TEXT SIDE: one top block into the arrays, keyed by SIDE ("b" before, "a" after). An
+    # attack is a bullet of the Tried to break list with its indented continuation lines.
+    function keep(side) { if (cur != "") att[side, cur] = 1; cur = "" }
+    function read(text, side,   n, i, l, t, r, on) {
+      n = split(text, line, "\n"); on = ""; cur = ""
+      for (i = 1; i <= n; i++) {
+        l = line[i]; sub(/[ \t]+$/, "", l); t = tolower(l); gsub(/^[ \t*]+/, "", t)
+        if (l == "") continue
+        if (on == "try" && l ~ /^[-*+][ \t]/) { keep(side); cur = l; sub(/^[-*+][ \t]+/, "", cur); continue }
+        if (on == "try" && l ~ /^[ \t]/ && cur != "") { sub(/^[ \t]+/, "", l); cur = cur " " l; continue }
+        if (on == "proof" && l ~ /^(    |\t)/) { proofs[side]++; continue }
+        keep(side); on = ""
+        if (l ~ /^Tried to break/) { on = "try"; continue }
+        if (l ~ /^Proof/) { on = "proof"; continue }
+        if (l ~ /^Manual:/) proofs[side]++
+        if (l ~ /^Acceptance:/) acc[side] = acc[side] l "\n"
+        if (t ~ /^demo by[*]*:/) demo[side] = demo[side] t "\n"
+        if (t ~ /^answered:/) ans[side] = ans[side] l "\n"
+        if (match(l, ENVIRON["SB_TASK_RE"])) { tasks[side]++; r = substr(l, RLENGTH + 1); sub(/^[ \t]+/, "", r); if (r ~ /^\(owner\)/) owner[side]++ }
+      }
+      keep(side)
+    }
+    BEGIN {
+      read(ENVIRON["B"], "b"); read(ENVIRON["A"], "a")
+      if (acc["b"] != acc["a"]) why = why ", the acceptance"
+      if (demo["b"] != demo["a"]) why = why ", the Demo by line"
+      if (ans["b"] != ans["a"]) why = why ", a recorded answer"
+      for (k in att) { split(k, p, SUBSEP); if (p[1] == "b" && !(("a", p[2]) in att)) gone = 1 }
+      if (gone) why = why ", an attack removed from Tried to break"
+      if (proofs["a"] + 0 < proofs["b"] + 0) why = why ", a proof removed"
+      if (tasks["a"] + 0 < tasks["b"] + 0) why = why ", a task removed"
+      if (owner["a"] + 0 < owner["b"] + 0) why = why ", an (owner) task made the builder'"'"'s"
+      if (why != "") print substr(why, 3)
+    }'
+}
 # owner_changes BEFORE AFTER: the names whose line differs, was added, or is gone.
 owner_changes() {
   { printf '%s\n' "$1" | sed '/^$/d' | sed "s/^/B$TAB/"; printf '%s\n' "$2" | sed '/^$/d' | sed "s/^/A$TAB/"; } | awk -F '\t' '
     $1 == "B" { b[$2] = $3 } $1 == "A" { a[$2] = $3 }
     END { for (k in b) if (!(k in a) || a[k] != b[k]) print k; for (k in a) if (!(k in b)) print k }' | LC_ALL=C sort -u
 }
-# hard_hold: the hold stops every step, not only acceptance: it names the approved plan or
-# the red lane's record, or the project names its own steps, so which of them ships is unknown.
+# hard_hold: the hold stops every step, not only acceptance: it names what the approved plan
+# decides (its acceptance, Demo by, an attack, a proof, a task or a recorded answer) or the red
+# lane's record, or the project names its own steps, so which of them ships is unknown.
 hard_hold() {
   [ -f "$hold" ] || return 1
   [ -z "$SB_NEXT" ] || return 0
-  awk -F '\t' '$NF ~ /^docs\/plan\.md \(/ { f = 1 } END { exit !f }' "$hold"
+  sb_hold_hard "$hold"
 }
 # hold_lists: the held changes, those the approved plan did not order first.
 hold_lists() {
@@ -354,7 +412,9 @@ if [ -f "$hold" ]; then
 fi
 # The steps a hold on the docs alone lets run: none of them ships, and each is redone or
 # re-pinned by the existing rules if the owner's review changes the code.
-held_runs() { case "$1" in build|commit|red|demo-brief|agent-demo) return 0 ;; esac; return 1; }
+# accept is the standing order accepting a gate on the agent's whole demo, which the owner
+# chose to let ship with the held changes listed in its done entry, read after the ship.
+held_runs() { case "$1" in build|commit|red|demo-brief|agent-demo|accept) return 0 ;; esac; return 1; }
 # held_tail: what a stop for the owner adds while a hold stands.
 held_tail() { [ -z "$held" ] || printf '\nBefore anything ships, the owner also reads what a build changed of what only they decide (git diff and git log on docs/), then --reviewed clears the hold:\n%s\n' "$(hold_lists)"; }
 
@@ -431,13 +491,13 @@ while :; do
     exit 0
   fi
   printf 'advance: step %s: %s for %s (%s)\n' "$n" "$step" "$gate" "$why"
-  before= top_before= order_before= open_before=
+  before= top_before= order_before= open_before= plan_before=
   case "${SB_NEXT:+own}$step" in
     # Under the project's own command the step names are its own: every session is checked.
-    own*|build|commit) before=$(owner_state); open_before=$(cat docs/open.md 2>/dev/null) ;;
+    own*|build|commit) before=$(owner_state); open_before=$(cat docs/open.md 2>/dev/null); plan_before=$(plan_top) ;;
     # These sessions may write the plan's lower sections, never its top block.
     draft|approve|accept) ;;
-    *) top_before=$(owner_state | grep '^docs/plan.md (a task') ;;
+    *) top_before=$(owner_state | grep -F "$PLAN_TOP") ;;
   esac
   # No session changes the standing order: only the owner gives, raises or withdraws it.
   [ -f "$order" ] && order_before=$(grep -v '^spent=' "$order" | sb_hash)
@@ -457,21 +517,29 @@ while :; do
     notify "The $step session for $gate changed the standing order; it is withdrawn until you give it again."; exit 2
   fi
   if [ -n "$top_before" ]; then
-    top_after=$(owner_state | grep '^docs/plan.md (a task')
+    top_after=$(owner_state | grep -F "$PLAN_TOP")
     [ "$top_after" = "$top_before" ] || before=$top_before
   fi
   if [ -n "$before" ]; then
     decided=$(owner_changes "$before" "$(owner_state)")
     if [ -n "$decided" ]; then
       mkdir -p "${hold%/*}" 2>/dev/null
-      # Added to any hold already standing; a change the plan did not order, this time or an
-      # earlier one, stays listed as such.
+      # Each change is held as one of three kinds: hard (stops everything), unplanned, or planned
+      # (both hold only acceptance). A build's or commit's change to the plan's top block is judged
+      # by what it did: only what plan_hard names is hard. Added to any hold already standing,
+      # where the stronger kind of a change wins.
+      plan_after=$(plan_top)
       { [ -f "$hold" ] && cat "$hold"
         printf '%s\n' "$decided" | while IFS= read -r _n; do
-          if ordered "$_n"; then printf 'planned\t%s\n' "$_n"; else printf 'unplanned\t%s\n' "$_n"; fi
+          if [ "$_n" = "$PLAN_TOP" ] && [ -n "$plan_before" ] && [ -z "$SB_NEXT" ]; then
+            _w=$(plan_hard "$plan_before" "$plan_after")
+            if [ -n "$_w" ]; then printf 'hard\tdocs/plan.md (%s)\n' "$_w"; else printf 'unplanned\t%s\n' "$PLAN_SOFT"; fi
+          elif ordered "$_n"; then printf 'planned\t%s\n' "$_n"
+          else printf 'unplanned\t%s\n' "$_n"; fi
         done
-      } | awk -F '\t' '{ k = NF > 1 ? $1 : "unplanned" }
-          !($NF in kind) { at[++c] = $NF; kind[$NF] = k } k == "unplanned" { kind[$NF] = k }
+      } | awk -F '\t' 'function rank(k) { return k == "hard" ? 3 : k == "planned" ? 1 : 2 }
+          { k = NF > 1 ? $1 : "unplanned" }
+          !($NF in kind) { at[++c] = $NF; kind[$NF] = k } rank(k) > rank(kind[$NF]) { kind[$NF] = k }
           END { for (i = 1; i <= c; i++) printf "%s\t%s\n", kind[at[i]], at[i] }' > "$hold.sb-tmp" && mv "$hold.sb-tmp" "$hold"
       held=1
       if hard_hold; then
@@ -492,6 +560,13 @@ while :; do
     printf 'advance: stopped: the %s session exited with an error. Its output is in %s\n' "$step" "$log"
     tail -n 5 "$log" 2>/dev/null | sed 's/^/  /'
     notify "The $step step for $gate exited with an error."; exit 1
+  fi
+  # The order accepted a held gate: ship-gate.sh wrote the held changes into its done entry and
+  # lifted the hold, so the owner hears what to read now, after the ship.
+  if [ -n "$held" ] && [ "$step" = accept ] && [ ! -f "$hold" ]; then
+    held=
+    printf 'advance: %s shipped under the standing order with changes the owner has not read; its done entry lists them under "Unread when accepted".\n' "$gate"
+    notify "$gate shipped under your standing order with changes you have not read yet; its entry in docs/done.md lists them under \"Unread when accepted\"."
   fi
   # A gate just shipped: everything accepted so far can be released. The owner decides releases,
   # so this is a proposal they hear about, never a stop and never a tag.
