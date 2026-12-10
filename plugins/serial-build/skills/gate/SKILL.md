@@ -61,8 +61,19 @@ N's demo or right after, or through their standing order (below).
 
 **Approving under a standing order (`--by-order`).** The driver runs this when the owner has
 told it to build until a later gate and `next-step.sh` shows the step `approve`: a saved draft
-that names no blocking open question, no new open question, and no "Ask first" line. Take the
-draft as above, including the one review pass on a delta. When that pass finds the delta changed
+with no "Ask first" line whose blocking and new open questions are none, or each carry a
+recommendation and no `Owner only` marker (the step's `why:` line names those). Take the
+draft as above, including the one review pass on a delta.
+
+Each question the step names is taken on its recommendation: write the plan so it builds what
+the recommendation says (a task that waited on the question now says what to build), and still
+add each new open question to `docs/open.md` under its slug, as on any approval, ending its
+entry, and the entry of a blocking question that was taken, with the line "Taken at approval of
+<gate-slug> under the standing order of <the order's date>, on its recommendation; the owner
+has not answered it." The question stays in `docs/open.md` until the owner confirms or overrules
+it through `/serial-build:intake`. Do not write the plan's `Taken:` lines or touch its
+`Blocking open questions:` line: the driver writes both from the draft once this session ends,
+in a commit of its own, so the record of what was taken is made by code. When that pass finds the delta changed
 what the plan decides (a decision the draft took no longer fits the code or records it was drafted
 against), judge the change by its effect, not by where it is:
 
@@ -134,8 +145,19 @@ Tried to break (the red lane attempts at least these):
 Blocking open questions: <slugs, each with what it is> | none
 
 New open questions (written to docs/open.md on approval):
-- <slug>: <the question, why it matters, a recommendation> | none
+- <slug>: <the question, why it matters>. Recommendation: <what to do, and why> | none
 ```
+
+A question's recommendation is written after the word `Recommendation:`, in its bullet here and
+in its `docs/open.md` section, because a script reads it: under the owner's standing order a
+draft whose every question carries one is approved without them, each taken as recommended and
+recorded as taken. Leave the word out only when there is honestly nothing to recommend; that
+question stops the driver for the owner. Mark a question no recommendation may settle with
+`Owner only (<spend | destructive | floor>): <why>` in the same bullet or section: its answer
+spends third-party money beyond the standing allowance or the order's budget, deletes or
+overwrites something that cannot be put back, or touches a floor (a hard rule in the project's
+CLAUDE.md, or a safety, privacy or legal line). It stops for the owner whatever it recommends.
+When unsure whether a question is one of those, mark it.
 
 `Demo by:` proposes who runs the whole demo; the owner decides by approving the plan, and may
 flip it. Propose `agent` only when nothing in the demo needs a person's judgement: no screen or
@@ -151,7 +173,7 @@ that needs a setup it excludes. The red lane must attempt every listed attack, s
 one buys a run that can only end in an intake item.
 
 Tasks only. Plan mode cannot write files, so a design question that comes up is drafted in the
-"New open questions" list (what it is, why it matters, a recommendation) and referenced from the
+"New open questions" list (what it is, why it matters, `Recommendation:` and what you recommend) and referenced from the
 task by its slug instead of being resolved inline; step 5 writes it to `docs/open.md`.
 
 Steps 2 to 4 never call AskUserQuestion; the owner reads the plan once, at step 5. A "Decide by
@@ -184,6 +206,10 @@ section, the decision records and open questions it names, the source files the 
 three to five attack questions specific to this gate (what would make it fail its own QA, what
 contradicts a record, what would not build). Tell it it may copy the repository into a scratch
 folder and try the risky parts, and must measure rather than assume.
+
+Ask the reviewer, too, whether any question on the draft's lists should carry `Owner only` and
+does not (spend beyond the allowance, something destroyed or not undoable, a floor): under a
+standing order that marker is all that keeps such a question in front of the owner.
 
 Ask the reviewer one more question for every item the gate builds: does the demo or the
 acceptance sentence need this item? An item neither needs (supporting tooling: a consistency

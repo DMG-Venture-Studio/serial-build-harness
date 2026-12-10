@@ -34,7 +34,7 @@ a person (a measurement in an app, a token you share). Each comes with a recomme
 | When | Command |
 |---|---|
 | Once, to set a project up | `/serial-build:scope` |
-| To let the agents work | `/serial-build:advance` (runs every step that needs no one, stops when you are needed). `advance advise` says what it could drive alone; `advance until <gate>` lets it run to that gate, approving clean plans and agent-run demos on the way, within a budget you give |
+| To let the agents work | `/serial-build:advance` (runs every step that needs no one, stops when you are needed). `advance advise` says what it could drive alone; `advance until <gate>` lets it run to that gate, approving clean plans and agent-run demos on the way, within a budget you give. A plan question that carries a recommendation is taken as recommended and recorded; `advance.sh --taken` lists each, and you overrule one through intake |
 | When something new turns up (a bug, an idea, a brief) | `/serial-build:intake <it>` |
 | After you said a gate's acceptance sentence | `/serial-build:handoff` |
 

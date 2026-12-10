@@ -468,6 +468,88 @@ sb_task_shapes() {
     /^[ \t]*([-*+]|[0-9]+[.)])?[ \t]*\[[ \txX]*\]/ && !match($0, re) { print NR "\t" $0 }'
 }
 
+# sb_plan_questions [OPENFILE]: the questions a plan or a plan draft (stdin) puts to the owner in
+# its top block, as tab-separated rows, so the script that decides whether a standing order may
+# approve a draft (next-step.sh) and the one that records what was taken (advance.sh) read them
+# the same way. OPENFILE is the project's docs/open.md, where a blocking question's text lives.
+#
+#   LIST  blocking|new                        the list is there ("Blocking open questions:",
+#                                             "New open questions ...")
+#   ASK                                       an "Ask first" line
+#   Q     blocking|new  <slug or ->  take|stop  <why it stops, or ->  <its recommendation, or ->
+#
+# A question is "take" only on positive proof: its slug can be read, its text (the bullet for a
+# new question, its docs/open.md section for a blocking one) carries "Recommendation:" followed
+# by words, and nowhere says "Owner only (" or "Owner only:", the marker for a question no
+# recommendation settles (spend beyond the budget, something destroyed or not undoable, a floor).
+# A list that is there but says neither "none" nor a question that can be read is a "stop" row.
+sb_plan_questions() {
+  awk -v openf="${1:-}" '
+    function asked(s) { s = tolower(s); gsub(/^[ \t*]+/, "", s); return s ~ /^ask first([:*]|$)/ }
+    function clean(s) { gsub(/[*`]/, "", s); gsub(/\t/, " ", s); sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
+    function isnone(v) { return tolower(v) ~ /^none([^a-z0-9-]|$)/ }
+    # rec TEXT: the recommendation TEXT carries, to the end of its paragraph; empty for none.
+    function rec(s,   r, i) {
+      if (!match(tolower(s), /recommendation:/)) return ""
+      r = substr(s, RSTART + RLENGTH); i = index(r, "\n\n"); if (i) r = substr(r, 1, i - 1)
+      gsub(/\n/, " ", r); sub(/^[ \t]+/, "", r); sub(/[ \t]+$/, "", r); return r
+    }
+    function row(kind, slug, text,   r, why) {
+      r = rec(text)
+      if (tolower(text) ~ /owner only[ \t]*[(:]/) why = "it is marked Owner only"
+      else if (r == "") why = "it carries no recommendation"
+      else if (slug == "-") why = "its slug cannot be read"
+      printf "Q\t%s\t%s\t%s\t%s\t%s\n", kind, slug, (why == "" ? "take" : "stop"), (why == "" ? "-" : why), (r == "" ? "-" : r)
+    }
+    function flush(   slug) {
+      if (cur == "") return
+      slug = "-"; if (match(cur, /^[a-z0-9][a-z0-9-]*:/)) slug = substr(cur, 1, RLENGTH - 1)
+      row("new", slug, cur); cur = ""; read = 1
+    }
+    BEGIN {
+      if (openf != "") while ((getline l < openf) > 0) {
+        if (l ~ /^## /) { s = substr(l, 4); isopen[s] = 1; continue }
+        if (s != "") { gsub(/[*`\t]/, " ", l); sub(/[ \t]+$/, "", l); otext[s] = otext[s] l "\n" }
+      }
+    }
+    /^## / { body = 1 }
+    body { next }
+    { t = clean($0) }
+    innew && !NF { next }
+    innew && /^[ \t]*[-+*][ \t]+/ { flush(); cur = $0; sub(/^[ \t]*[-+*][ \t]+/, "", cur); cur = clean(cur); if (isnone(cur)) { cur = ""; read = 1 } next }
+    innew && /^[ \t]/ && cur != "" { cur = cur " " t; next }
+    innew { flush(); innew = 0 }
+    inblk && /^[ \t]+[^ \t]/ { blk = blk " " t; next }
+    inblk { inblk = 0 }
+    t ~ /^Blocking open questions:/ { haveb = 1; blk = t; sub(/^[^:]*:[ \t]*/, "", blk); inblk = 1; next }
+    t ~ /^New open questions/ {
+      haven = 1; innew = 1; v = t
+      if (v ~ /:/) sub(/^[^:]*:[ \t]*/, "", v); else v = ""
+      if (isnone(v)) read = 1; else if (v != "") { cur = v; flush() }
+      next
+    }
+    asked($0) { ask = 1 }
+    END {
+      flush()
+      if (haveb) {
+        print "LIST\tblocking"
+        if (!isnone(blk)) {
+          n = split(blk, item, /[,;]/)
+          for (i = 1; i <= n; i++) {
+            x = item[i]; sub(/^[ \t]+/, "", x)
+            if (match(x, /^[a-z0-9][a-z0-9-]*/)) { x = substr(x, 1, RLENGTH); if (x in isopen) { found++; row("blocking", x, otext[x]) } }
+          }
+          if (!found) print "Q\tblocking\t-\tstop\tit names no question that is open in docs/open.md\t-"
+        }
+      }
+      if (haven) {
+        print "LIST\tnew"
+        if (!read) print "Q\tnew\t-\tstop\tthe list says neither none nor a question that can be read\t-"
+      }
+      if (ask) print "ASK"
+    }'
+}
+
 # sb_hash: a short checksum of stdin.
 sb_hash() {
   cksum | awk '{print $1 "-" $2}'
@@ -494,7 +576,8 @@ sb_run_rule() {
 # subfolder of a larger repository and in a repository with no commits yet.
 # Names with a newline in them are not supported.
 # Agents' worktrees (.claude/worktrees/) and Claude Code's per-user permission
-# file (.claude/settings.local.json) are never part of the project's changes.
+# file (.claude/settings.local.json) are never part of the project's changes, and neither
+# is a new file the driver left untracked by rule (sb_drop_aside).
 sb_changed_files() {
   (
     cd "$SB_ROOT" || exit 0
@@ -505,7 +588,29 @@ sb_changed_files() {
       git -c core.quotePath=false diff --no-renames --name-only -z --relative -- . "$SB_NOT_WORKTREES" "$SB_NOT_LOCAL"
     fi
     git -c core.quotePath=false ls-files -z --others --exclude-standard -- . "$SB_NOT_WORKTREES" "$SB_NOT_LOCAL"
-  ) 2>/dev/null | tr '\0' '\n' | sed '/^$/d' | sb_drop_local | LC_ALL=C sort -u
+  ) 2>/dev/null | tr '\0' '\n' | sed '/^$/d' | sb_drop_local | sb_drop_aside | LC_ALL=C sort -u
+}
+# The new files the driver left untracked by rule, for SB_ROOT, beside the red lock for the same
+# reasons as the order: one path from the project root per line. A commit session of advance.sh
+# was shown the file and did not commit it (it is not the gate's work: a tool's or a demo's own
+# output, a scratch file), or it is in the inbox; so it stays where it is, is never deleted or
+# ignored, and stops counting as the project's uncommitted work.
+sb_aside_file() {
+  if _sb_o=$(sb_red_lock); then printf '%s/left-untracked-%s\n' "${_sb_o%/*}" "${_sb_o##*/red-lock-}"; else printf '%s/left-untracked\n' "$(sb_state_dir)"; fi
+}
+# sb_drop_aside: drops from a path list (stdin, relative to SB_ROOT) each file that is recorded
+# as left alone and is still untracked, whatever its content now (a tool's output is rewritten by
+# every run). One that git now tracks, because someone added it, counts again.
+sb_drop_aside() {
+  _sb_a=$(sb_aside_file)
+  if [ ! -s "$_sb_a" ]; then cat; return 0; fi
+  # Only a path the record names is looked at, so thousands of other new files cost nothing.
+  _sb_in=$(cat)
+  _sb_drop=$(printf '%s\n' "$_sb_in" | grep -xF -f "$_sb_a" | while IFS= read -r _sb_p; do
+    git -C "$SB_ROOT" ls-files --error-unmatch -- "$_sb_p" >/dev/null 2>&1 || printf '%s\n' "$_sb_p"
+  done)
+  if [ -z "$_sb_drop" ]; then printf '%s\n' "$_sb_in"; else printf '%s\n' "$_sb_in" | grep -vxF -e "$_sb_drop"; fi | sed '/^$/d'
+  return 0
 }
 # Drops agent worktrees and the per-user permissions file from a path list; git
 # pathspec exclusions miss a folder it has collapsed into one entry.

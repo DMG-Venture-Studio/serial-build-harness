@@ -80,7 +80,7 @@ report() (
     printf 'serial-build: still billing, recorded by earlier sessions (record a teardown with next-step.sh spend --stopped "<what>"):\n%s\n' "$billing"
   fi
   if sb_order_live; then
-    printf 'serial-build: standing order of %s: build until %s has shipped (%s). The driver approves plan drafts that raise no question for the owner and accepts gates whose plan says Demo by: agent; everything else still stops for the owner.\n' "$SB_ORDER_DATE" "$SB_ORDER_GATE" "$SB_ORDER_WORDS"
+    printf 'serial-build: standing order of %s: build until %s has shipped (%s). The driver approves plan drafts that raise no question for the owner, or only questions that each carry a recommendation (taken, and listed by advance.sh --taken), and accepts gates whose plan says Demo by: agent; everything else still stops for the owner.\n' "$SB_ORDER_DATE" "$SB_ORDER_GATE" "$SB_ORDER_WORDS"
   fi
 
   # The project's copy of the item emitter is what its issue-tracker projector runs; one left at an

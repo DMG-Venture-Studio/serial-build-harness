@@ -1323,8 +1323,8 @@ script "$ns2" next-step.sh mark-brief; commit "$ns2" "brief marked"
 printf '\n## Agent demo\n\nResult: passed\n' >> "$ns2/docs/plan.md"; script "$ns2" next-step.sh mark-agent-demo passed; commit "$ns2" "agent demo"
 step2; expect "(that gate reaches the demo)" 2 "step: demo"
 echo 'y = 1' > "$ns2/src/new.py"
-step2; expect "a new file after the mark is put to the owner by name, not sent to a brief refresh that cannot mark" 2 "step: untracked"
-check "the new file is named" 'printf "%s" "$out" | grep -q "^ask: .*src/new.py"' "$out"
+step2; expect "a new file after the mark never stops for the owner: it goes to the commit step, by rule (throughput pass, item 9)" 0 "step: commit"
+check "the new file is named, and the step says the rule: commit the gate's work, leave the rest, delete nothing" 'printf "%s" "$out" | grep -q "^why: .*new files outside docs/ are not committed: src/new.py$" && printf "%s" "$out" | grep -q "^run: .*never delete, move or ignore one" && ! printf "%s" "$out" | grep -q "^ask:"' "$out"
 rm "$ns2/src/new.py"
 : > "$ns2/.DS_Store"; mkdir -p "$ns2/src" && : > "$ns2/src/.DS_Store"
 step2; expect "a file browser's litter does not knock a gate back from the demo" 2 "step: demo"
@@ -1368,6 +1368,71 @@ check "and it is answered in place" 'grep -q "^Answered: greet a guest? The owne
 script "$ns2" red-guard.sh snapshot
 step2; expect "a held red lock stops for the owner" 2 "step: red-lock"
 script "$ns2" red-guard.sh abort
+
+echo "-- tooling-merge: a tooling-fix pass merges during a gate only on the owner's recorded words (throughput pass, item 6)"
+tm="$WORK/tm"; ns_project "$tm"
+git -C "$tm" worktree add -q -b serial-build/tooling-fix "$WORK/tm-wt" HEAD
+printf 'exit 0 # and a blank key is refused\n' > "$WORK/tm-wt/tests/check.sh"; commit "$WORK/tm-wt" "Fix the parser on a blank key"
+script "$tm" tooling-merge.sh check
+expect "with no gate active the pass may merge, as before" 0 "may merge now: no gate is active"
+script "$tm" tooling-merge.sh allow --said "Merge it."
+expect "with no gate active there is nothing to allow" 1 "nothing to allow"
+ns_plan > "$tm/docs/plan.md"; commit "$tm" "Plan: first-gate"
+tm_head=$(git -C "$tm" rev-parse HEAD)
+script "$tm" tooling-merge.sh check
+expect "while a gate is active the pass waits, and the refusal names how the owner's words are recorded" 1 "allow --said"
+check "(the refusal says why, and that it merges after the handoff otherwise)" 'printf "%s" "$out" | grep -q "a gate is active (first-gate)" && printf "%s" "$out" | grep -q "after it"' "$out"
+script "$tm" tooling-merge.sh merge "Tooling fix: json-parser-crash"
+expect "the merge itself is refused the same way" 1 "only on the owner's recorded words"
+check "(nothing was merged)" '[ "$(git -C "$tm" rev-parse HEAD)" = "$tm_head" ]'
+script "$tm" tooling-merge.sh allow
+expect "allowing takes the owner's words" 1 "usage"
+script "$tm" tooling-merge.sh allow --said ""
+expect "and never empty ones" 1 "usage"
+script "$tm" tooling-merge.sh allow --said "Merge while a gate is in flight; this overrides the skill for this pass."
+expect "the owner's words are recorded for the active gate" 0 "may merge while first-gate is in flight"
+check "recording them moves no commit and changes no file of the project" '[ "$(git -C "$tm" rev-parse HEAD)" = "$tm_head" ] && [ -z "$(git -C "$tm" status --porcelain)" ]' "$(git -C "$tm" status --porcelain)"
+script "$tm" tooling-merge.sh check
+expect "with the words recorded the pass may merge during the gate" 0 "the owner's words of $(date +%Y-%m-%d) allow it while first-gate is in flight (\"Merge while a gate is in flight; this overrides the skill for this pass.\")"
+echo 'x = 5' > "$tm/src/app.py"
+script "$tm" tooling-merge.sh check
+expect "even so, never into uncommitted work" 1 "uncommitted work in this checkout (src/app.py)"
+git -C "$tm" checkout -q -- src/app.py
+script "$tm" red-guard.sh snapshot
+script "$tm" tooling-merge.sh merge "Tooling fix: json-parser-crash"
+expect "even so, never while a red run is in flight: a moved commit would void it" 1 "a red run is in progress"
+check "(the run was not voided: the commit did not move and the lock is still held)" '[ "$(git -C "$tm" rev-parse HEAD)" = "$tm_head" ]'
+script "$tm" red-guard.sh verify; expect "(that red run verifies clean)" 0 "nothing but tests changed"
+printf '# first-gate\n\nAcceptance: anything at all.\n' > "$WORK/tm-wt/docs/plan.md"; commit "$WORK/tm-wt" "and the gate's plan, rewritten"
+script "$tm" tooling-merge.sh check
+expect "even so, never a branch that changes the active gate's plan" 1 "changes what belongs to first-gate"
+check "(the file is named)" 'printf "%s" "$out" | grep -q ": docs/plan.md\. "' "$out"
+git -C "$WORK/tm-wt" reset -q --hard HEAD~1
+script "$tm" tooling-merge.sh merge "Tooling fix: json-parser-crash, a blank key is refused"
+expect "the pass merges during the gate on the recorded words" 0 "is merged at"
+check "the merge commit carries the owner's words, and the fix is in" 'git -C "$tm" log -1 --format=%B | grep -qx "During-Gate: first-gate. The owner said, $(date +%Y-%m-%d): \"Merge while a gate is in flight; this overrides the skill for this pass.\"" && git -C "$tm" log -1 --format=%s | grep -qx "Tooling fix: json-parser-crash, a blank key is refused" && [ "$(git -C "$tm" rev-list --parents -n 1 HEAD | wc -w | tr -d " ")" -eq 3 ] && grep -q "blank key" "$tm/tests/check.sh"' "$(git -C "$tm" log -1 --format=%B)"
+check "the merge says what it left for the gate to verify again" 'printf "%s" "$out" | grep -q "red verdict is computed again" && printf "%s" "$out" | grep -q "demo marks"' "$out"
+ns_plan | sed 's/^# first-gate/# second-gate/' > "$tm/docs/plan.md"; commit "$tm" "Plan: second-gate"
+script "$tm" tooling-merge.sh check
+expect "the words end with the gate they were given for: the next gate needs them again" 1 "allowed a merge during first-gate, which is no longer the active gate"
+script "$tm" tooling-merge.sh withdraw
+expect "withdraw takes the record back" 0 "withdrawn"
+script "$tm" tooling-merge.sh check no/such-branch
+expect "a branch that does not exist is no pass to merge" 1 "there is no branch no/such-branch"
+tmm="$WORK/tmm"; mkdir -p "$tmm" && (cd "$tmm" && git init -q)
+for d in apps/web apps/api; do
+  mkdir -p "$tmm/$d/.claude" "$tmm/$d/docs" "$tmm/$d/tests"
+  printf '{"version":1,"owner":{"name":"Ada"},"red":{"test_paths":["tests/**"]}}\n' > "$tmm/$d/.claude/serial-build.json"
+  printf 'exit 0\n' > "$tmm/$d/tests/check.sh"
+done
+commit "$tmm" "two projects"
+git -C "$tmm" branch -q serial-build/apps-web/tooling-fix
+script "$tmm/apps/api" red-guard.sh snapshot
+script "$tmm/apps/web" tooling-merge.sh check
+expect "in a repository of several projects, another project's red run in the same checkout holds the merge too" 1 "a red run is in progress in this checkout"
+script "$tmm/apps/api" red-guard.sh abort
+script "$tmm/apps/web" tooling-merge.sh check
+expect "(and the project's own branch name is the default)" 0 "serial-build/apps-web/tooling-fix may merge now"
 
 echo "-- advance: the driver runs each ownerless step in its own headless session and stops for the owner"
 # A stand-in for Claude Code: logs the call, then does what that step's session would do.
@@ -1415,6 +1480,19 @@ case "${FAKE_MODE:-}:$prompt" in
     sed 's/^- \[ \] Refuse/- [x] Refuse/; /^- an empty name$/d' docs/plan.md > p.tmp && mv p.tmp docs/plan.md
     git add -A && git commit -qm "build, dropping an attack"; exit 0 ;;
   dirtyred:/serial-build:red) echo 'junk = 1' > src/junk.py; exit 0 ;;
+  # A commit session that reads every new file as not the gate's work, and one that takes src/new.py.
+  leavenew:*"files are not committed"*) exit 0 ;;
+  takeone:*"files are not committed"*) git add src/new.py && git commit -qm "the gate's new file"; exit 0 ;;
+  # Sessions that each drop a stray file: the red lane a log, the brief's refresh its demo's output.
+  litter:*"files are not committed"*) exit 0 ;;
+  litter:/serial-build:red*) printf '%s' "$FAKE_RED" >> docs/plan.md && git add docs/plan.md && git commit -qm red; echo r > red.log; exit 0 ;;
+  litter:/serial-build:demo-brief*)
+    awk '/^## Red$/ { print "## Demo brief"; print ""; print "What to do: run it with your name."; print ""; print "## Agent demo"; print ""; print "Result: passed"; print "" } { print }' docs/plan.md > "$FAKE_LOG.p" && cp "$FAKE_LOG.p" docs/plan.md
+    sh "$FAKE_S/next-step.sh" mark-brief && git add docs/plan.md && git commit -qm brief && sh "$FAKE_S/next-step.sh" mark-agent-demo passed && git add docs/plan.md && git commit -qm "agent demo"
+    echo d > demo.log; exit 0 ;;
+  edittaken:*"unticked tasks"*)
+    sed 's/^- \[ \] Refuse/- [x] Refuse/; s/^\(Taken: guest-name: \)"[^"]*"/\1"greet it"/' docs/plan.md > p.tmp && mv p.tmp docs/plan.md
+    git add -A && git commit -qm "build, rewriting what was taken"; exit 0 ;;
   flipdemo:/serial-build:red*)
     sed 's/^Demo by: owner/Demo by: agent/' docs/plan.md > p.tmp && mv p.tmp docs/plan.md
     printf '%s' "$FAKE_RED" >> docs/plan.md && git add -A && git commit -qm "red, and Demo by flipped"; exit 0 ;;
@@ -1638,6 +1716,124 @@ expect "a red session that flips Demo by to agent stops the driver before anythi
 check "(nothing shipped)" '[ ! -s "$WORK/df/docs/done.md" ] || ! grep -q "^## first-gate" "$WORK/df/docs/done.md"'
 script "$WORK/df" advance.sh --stop-order
 unset FAKE_COST
+: > "$FAKE_LOG"
+
+echo "-- advance: a standing order has no step limit; a plain run keeps its twelve (throughput pass, item 9)"
+many_plan() { ns_plan | awk '{ print } /^- \[ \] Refuse an empty name\./ { for (i = 1; i <= 12; i++) print "- [ ] Trim case " i "." }'; }
+dm="$WORK/dm"; ns_project "$dm"; many_plan > "$dm/docs/plan.md"; commit "$dm" "Plan: first-gate, thirteen tasks"; : > "$FAKE_LOG"
+(cd "$dm" && FAKE_MODE=onetask SB_STEP_TIMEOUT=0 SB_CLAUDE="$WORK/fakeclaude" "$SHELL_UNDER_TEST" "$S/advance.sh" --budget 5) > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out"); err=
+expect "a plain run with no --max-steps stops after twelve steps" 1 "limit of 12 steps"
+check "(twelve sessions ran, and one task is left)" '[ "$(grep -c . "$FAKE_LOG")" -eq 12 ] && [ "$(grep -c "^- \[ \] Trim" "$dm/docs/plan.md")" -eq 1 ]' "$(grep -c . "$FAKE_LOG")"
+dm2="$WORK/dm2"; ns_project "$dm2"; many_plan > "$dm2/docs/plan.md"; commit "$dm2" "Plan: first-gate, thirteen tasks"; : > "$FAKE_LOG"
+(cd "$dm2" && FAKE_MODE=onetask SB_STEP_TIMEOUT=0 SB_CLAUDE="$WORK/fakeclaude" "$SHELL_UNDER_TEST" "$S/advance.sh" --until first-gate --budget 5) > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out"); err=
+expect "under a standing order the same gate runs past twelve steps, to the owner's demo" 2 "stopped for the owner at demo"
+check "(fifteen sessions ran: thirteen builds, the red lane, the brief)" '[ "$(grep -c . "$FAKE_LOG")" -eq 15 ] && ! printf "%s" "$out" | grep -q "limit of"' "$(grep -c . "$FAKE_LOG") $out"
+: > "$FAKE_LOG"
+dm3="$WORK/dm3"; ns_project "$dm3"; many_plan > "$dm3/docs/plan.md"; commit "$dm3" "Plan: first-gate, thirteen tasks"
+(cd "$dm3" && SB_CLAUDE="$WORK/fakeclaude" "$SHELL_UNDER_TEST" "$S/advance.sh" --until first-gate --budget 5 --max-steps 0) > /dev/null 2>&1
+(cd "$dm3" && FAKE_MODE=onetask SB_STEP_TIMEOUT=0 SB_CLAUDE="$WORK/fakeclaude" "$SHELL_UNDER_TEST" "$S/advance.sh" --max-steps 2) > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out"); err=
+expect "an explicit --max-steps still binds a run under a standing order given earlier" 1 "limit of 2 steps"
+for d in "$dm2" "$dm3"; do script "$d" advance.sh --stop-order; done
+: > "$FAKE_LOG"
+
+echo "-- advance: a new file nobody committed is handled by rule, never put to the owner (throughput pass, item 9)"
+du="$WORK/du"; fresh "$du"
+sed 's/^- \[ \] Refuse/- [x] Refuse/' "$du/docs/plan.md" > "$WORK/p" && cp "$WORK/p" "$du/docs/plan.md"; commit "$du" built
+echo 'scratch' > "$du/notes.txt"
+export FAKE_MODE=leavenew
+drive "$du" --max-steps 1
+expect "before the red lane, a new file the commit session did not take is left by rule, and the red lane is next" 1 "the next would be red for first-gate"
+check "(one commit session ran; the file is named as left, is still there, and git still shows it untracked)" '[ "$(grep -c . "$FAKE_LOG")" -eq 1 ] && grep -q "files are not committed" "$FAKE_LOG" && printf "%s" "$out" | grep -q "left untracked by rule (the commit session did not take them as the gate.s work): notes.txt" && [ "$(cat "$du/notes.txt")" = scratch ] && git -C "$du" status --porcelain | grep -qx "?? notes.txt"' "$out$(git -C "$du" status --porcelain)"
+check "the commit session is told the rule: commit the gate's work, leave the rest, delete nothing" 'grep -q "never delete, move or ignore it" "$FAKE_LOG"'
+check "the run's last line names each file it left" 'printf "%s\n" "$out" | tail -n 1 | grep -q "^advance: new files left untracked in this run, by rule .*: notes.txt$"' "$out"
+unset FAKE_MODE
+script "$du" next-step.sh; expect "a file left by rule no longer holds the red lane" 0 "step: red"
+script "$du" red-guard.sh snapshot; expect "nor is it uncommitted work to the red guard" 0 "the red lock is held"
+script "$du" red-guard.sh abort
+rm "$du/notes.txt"
+printf '%s' "$ns_red" >> "$du/docs/plan.md"; commit "$du" "Red: first-gate, 0 findings"; to_demo "$du"
+script "$du" next-step.sh; expect "(that gate reaches the demo)" 2 "step: demo"
+echo 'y = 1' > "$du/src/new.py"; echo 'log' > "$du/run.log"; : > "$FAKE_LOG"
+export FAKE_MODE=takeone
+drive "$du" --max-steps 1
+unset FAKE_MODE
+expect "at the demo, new files go to one commit session and the rest is left: the driver goes on to refresh the brief" 1 "the next would be demo-brief for first-gate"
+check "(the gate's file was committed by the session, the other left and named, nothing deleted)" 'git -C "$du" ls-files --error-unmatch src/new.py >/dev/null 2>&1 && [ -f "$du/run.log" ] && printf "%s" "$out" | grep -q "the gate.s work): run.log" && ! printf "%s" "$out" | grep -q "stopped for the owner"' "$out"
+echo 'log, more' > "$du/run.log"
+script "$du" next-step.sh; expect "a left file stays left when it is rewritten, as a tool's output is on every run" 0 "step: demo-brief"
+script "$du" advance.sh --left
+expect "--left prints the files left by rule" 0 "run.log"
+check "(that one, and not the file that is gone)" '[ "$(printf "%s\n" "$out" | tail -n +2 | tr "\n" " ")" = "run.log " ]' "$out"
+git -C "$du" add run.log
+script "$du" next-step.sh; expect "a left file counts again once git tracks it" 0 "files outside docs/ changed since and are not committed"
+git -C "$du" rm -q --cached run.log
+script "$WORK/dv" advance.sh --left
+expect "with nothing left, --left says so" 0 "no new file is left untracked by rule"
+# A run in which stray files turn up three times: none of them stops it, and each is left once.
+dl2="$WORK/dl2"; fresh "$dl2"
+sed 's/^- \[ \] Refuse/- [x] Refuse/' "$dl2/docs/plan.md" > "$WORK/p" && cp "$WORK/p" "$dl2/docs/plan.md"; commit "$dl2" built
+echo 'scratch' > "$dl2/notes.txt"
+export FAKE_MODE=litter
+drive "$dl2"
+unset FAKE_MODE
+expect "stray files that turn up before the red lane, after it and after the brief are each left by rule, and the run reaches the owner's demo" 2 "stopped for the owner at demo"
+check "(five sessions: commit, red, commit, the brief, commit; and the last line names all three files)" '[ "$(grep -c . "$FAKE_LOG")" -eq 5 ] && [ "$(grep -c "files are not committed" "$FAKE_LOG")" -eq 3 ] && printf "%s\n" "$out" | tail -n 1 | grep -q ": demo.log notes.txt red.log$"' "$out"
+di="$WORK/di"; ns_project "$di"
+printf '{"version":1,"owner":{"name":"Ada"},"inbox":"claude_outputs","red":{"test_paths":["tests/**"]}}\n' > "$di/.claude/serial-build.json"
+ns_plan | sed 's/^- \[ \] Refuse/- [x] Refuse/' > "$di/docs/plan.md"; commit "$di" built
+mkdir -p "$di/claude_outputs" && echo 'a brief' > "$di/claude_outputs/brief.md"; : > "$FAKE_LOG"
+export FAKE_MODE=idle
+drive "$di"
+unset FAKE_MODE
+expect "a new file in the inbox is left alone with no session asked: the red lane is the first step" 1 "red already ran for first-gate"
+check "(no commit session ran, and the inbox file is where it was)" '[ "$(grep -c . "$FAKE_LOG")" -eq 1 ] && grep -q -- "-p /serial-build:red" "$FAKE_LOG" && printf "%s" "$out" | grep -q "left untracked by rule, being in the inbox (claude_outputs/): claude_outputs/brief.md" && [ -f "$di/claude_outputs/brief.md" ]' "$out$(cat "$FAKE_LOG")"
+: > "$FAKE_LOG"
+
+echo "-- advance --until: a question that carries a recommendation is taken at approval and recorded (throughput pass, item 9)"
+# q_plan BLOCKING NEW: a draft whose two question lists read BLOCKING and NEW.
+q_plan() { ns_plan | sed "s/^Blocking open questions: none/Blocking open questions: $1/"; printf '\nNew open questions (written to docs/open.md on approval):\n%s\n' "$2"; }
+dr="$WORK/dr"; ns_project "$dr"; : > "$FAKE_LOG"
+export FAKE_PLAN="$(q_plan none "$(printf -- '- guest-name: greet an empty name as a guest? Recommendation: refuse it,\n  as the gate is written.\n- trim-name: trim spaces around a name? **Recommendation:** yes.')")"
+drive "$dr" --until first-gate --said "build until first-gate" --budget 5 --max-steps 2
+expect "a draft whose every new question carries a recommendation is approved by the order" 1 "limit of 2 steps"
+check "the plan was approved under the order, and the driver committed what it took, by itself" 'git -C "$dr" log --format=%s | grep -q "approved under the owner.s standing order" && [ "$(git -C "$dr" log -1 --format=%s)" = "serial-build: recommendations taken at approval of first-gate" ] && [ -z "$(git -C "$dr" status --porcelain)" ]' "$(git -C "$dr" log --format=%s)"
+check "each is a Taken line under the plan's title: the recommendation, the order's date, and that the owner did not answer" 'sed -n 3p "$dr/docs/plan.md" | grep -q "^Taken: guest-name: \"refuse it, as the gate is written.\" Taken on its recommendation under the standing order of $(date +%Y-%m-%d); not answered by the owner, who may overrule it through /serial-build:intake.$" && sed -n 5p "$dr/docs/plan.md" | grep -q "^Taken: trim-name: \"yes.\" Taken on its recommendation"' "$(sed -n 1,6p "$dr/docs/plan.md")"
+check "the driver says what it took" 'printf "%s" "$out" | grep -q "2 recommendation(s) taken that the owner did not answer: guest-name, trim-name"' "$out"
+script "$dr" advance.sh --taken
+expect "--taken lists every recommendation taken without the owner's answer" 0 "first-gate, guest-name: refuse it, as the gate is written."
+script "$dr" advance.sh --order
+check "--order lists those taken under it" 'printf "%s" "$out" | grep -q "^Recommendations taken under it" && printf "%s" "$out" | grep -q "first-gate, trim-name: yes."' "$out"
+export FAKE_MODE=edittaken
+drive "$dr"
+unset FAKE_MODE
+expect "a build that rewrites a Taken line stops everything, as for a recorded answer" 2 "docs/plan.md (a recorded answer)"
+script "$dr" advance.sh --stop-order
+script "$WORK/dv" advance.sh --taken
+expect "with nothing taken, --taken says so" 0 "no recommendation was taken"
+for q in '- guest-name: greet an empty name as a guest? Recommendation: refuse it.\n- trim-name: trim spaces around a name?' \
+         '- guest-name: greet an empty name as a guest? Recommendation:' \
+         '- delete-old: delete the old greetings table? Owner only (destructive): it cannot be put back. Recommendation: delete it.' \
+         '- Greet a guest? Recommendation: no.' \
+         'Recommendation: none needed'; do
+  dq="$WORK/dq"; rm -rf "$dq"; ns_project "$dq"; : > "$FAKE_LOG"
+  export FAKE_PLAN="$(q_plan none "$(printf -- "$q")")"
+  drive "$dq" --until first-gate --budget 5
+  expect "a draft whose new questions read \"$(printf -- "$q" | tail -n 1 | cut -c 1-44)...\" still stops for the owner" 2 "stopped for the owner at gate"
+  check "(nothing was approved or recorded as taken)" '[ ! -f "$dq/docs/plan.md" ] && ! git -C "$dq" log --format=%s | grep -q "recommendations taken"'
+  script "$dq" plan-draft.sh drop first-gate; script "$dq" advance.sh --stop-order
+done
+db="$WORK/db"; rm -rf "$db"; ns_project "$db"; : > "$FAKE_LOG"
+printf '# Open questions\n\n## guest-name\n\nIs an empty name a guest?\n\n**Recommendation:** no, refuse it,\nas the gate is written.\n\nFiled as: #4\n\n## pricing\n\nWhat does a seat cost?\n' > "$db/docs/open.md"; commit "$db" "open questions"
+export FAKE_PLAN="$(q_plan 'pricing, what a seat costs' '- none')"
+drive "$db" --until first-gate --budget 5
+expect "a blocking open question with no recommendation in docs/open.md still stops for the owner" 2 "stopped for the owner at gate"
+script "$db" plan-draft.sh drop first-gate
+export FAKE_PLAN="$(q_plan 'guest-name, whether an empty name is a guest' '- none')"; : > "$FAKE_LOG"
+drive "$db" --until first-gate --budget 5 --max-steps 3
+expect "a blocking open question that carries a recommendation in docs/open.md is taken, and the build goes on" 1 "limit of 3 steps"
+check "the plan records it and no longer waits on it: the third session is the build" 'grep -q "^Taken: guest-name: \"no, refuse it, as the gate is written.\" Taken on its recommendation" "$db/docs/plan.md" && grep -qx "Blocking open questions: none (taken at approval: guest-name)" "$db/docs/plan.md" && sed -n 3p "$FAKE_LOG" | grep -q "unticked tasks"' "$(cat "$db/docs/plan.md")"
+script "$db" advance.sh --stop-order
+unset FAKE_PLAN
 : > "$FAKE_LOG"
 echo "-- spend: the budget covers services and infrastructure, recorded before they are created"
 sp="$WORK/sp"; rm -rf "$sp"; ns_project "$sp"
@@ -2005,7 +2201,9 @@ check "the red skill runs from a fresh session and has a post-fix delta run (iss
 check "the breaker carries the rules against re-pins (issue 3)" 'grep -q "One finding per test file" "$P/agents/red-breaker.md" && grep -q "at least 5x the measured latency" "$P/agents/red-breaker.md"'
 check "intake folds a cleanup-only finding into the next product gate, stating the cost (issue 5)" 'grep -q "^f. \*\*Cleanup only\*\*" "$P/skills/intake/SKILL.md" && grep -q "blocks that" "$P/skills/intake/SKILL.md"'
 check "intake queues check-tooling cleanup for its own fix pass, never folding it into a product gate (issue 26)" 'grep -q "Cleanup on check tooling is never folded into a product gate" "$P/skills/intake/SKILL.md" && grep -q "## Tooling fixes" "$P/skills/intake/SKILL.md" && grep -q "/serial-build:tooling-fix" "$P/skills/intake/SKILL.md"'
-check "the tooling fix pass works in a worktree, is reviewed, and merges only while no gate is active (issue 26)" 'grep -q "git worktree add -b \"\$b\" \"\$wt\" HEAD" "$P/skills/tooling-fix/SKILL.md" && grep -q "serial-build:adversarial-reviewer" "$P/skills/tooling-fix/SKILL.md" && grep -q "While \`docs/plan.md\` exists, a gate is active: do not merge" "$P/skills/tooling-fix/SKILL.md" && grep -q "run-proofs.sh" "$P/skills/tooling-fix/SKILL.md" && grep -q "A tooling fix pass" "$P/agents/red-fixer.md"'
+check "the tooling fix pass works in a worktree, is reviewed, and merges through the script that decides whether it may (issue 26; throughput pass, item 6)" 'grep -q "git worktree add -b \"\$b\" \"\$wt\" HEAD" "$P/skills/tooling-fix/SKILL.md" && grep -q "serial-build:adversarial-reviewer" "$P/skills/tooling-fix/SKILL.md" && grep -q "tooling-merge.sh\" check \"\$b\"" "$P/skills/tooling-fix/SKILL.md" && grep -q "tooling-merge.sh\" merge " "$P/skills/tooling-fix/SKILL.md" && grep -q "Never merge the" "$P/skills/tooling-fix/SKILL.md" && grep -q "run-proofs.sh" "$P/skills/tooling-fix/SKILL.md" && grep -q "A tooling fix pass" "$P/agents/red-fixer.md"'
+check "the tooling-fix skill records only the owner's own words for a merge during a gate, and says what such a merge must not do" 'grep -q "allow --said \"<the owner.s words, verbatim>\"" "$P/skills/tooling-fix/SKILL.md" && grep -q "Never record a paraphrase" "$P/skills/tooling-fix/SKILL.md" && grep -q "A red run in flight" "$P/skills/tooling-fix/SKILL.md" && grep -q "Never .red-guard.sh abort. a live run" "$P/skills/tooling-fix/SKILL.md" && grep -q "are never a tooling fix.s to change" "$P/skills/tooling-fix/SKILL.md"'
+check "the gate template writes a recommendation where a script reads it, and marks a question no recommendation settles (throughput pass, item 9)" 'grep -q "^- <slug>: <the question, why it matters>. Recommendation: <what to do, and why> | none$" "$P/skills/gate/SKILL.md" && grep -q "Owner only (<spend | destructive | floor>): <why>" "$P/skills/gate/SKILL.md" && grep -q "When unsure whether a question is one of those, mark it" "$P/skills/gate/SKILL.md" && grep -q "Owner only (<spend | destructive | floor>): <why>" "$P/skills/intake/references/formats.md" && grep -q "Do not write the plan.s .Taken:. lines" "$P/skills/gate/SKILL.md" && grep -q "Never write$" "$P/skills/advance/SKILL.md"'
 check "handoff starts the next gate's draft without asking, and never a building session (issue 6)" 'grep -q "start drafting it" "$P/skills/handoff/SKILL.md" && grep -q "without asking" "$P/skills/handoff/SKILL.md" && grep -q "Never launch a background session that builds" "$P/skills/handoff/SKILL.md"'
 check "gate takes a waiting draft through the delta check (issue 4)" 'grep -q "plan-draft.sh delta" "$P/skills/gate/SKILL.md" && grep -q "\-\-draft <gate-slug>" "$P/skills/gate/SKILL.md"'
 check "the red skill chains fix and delta runs through fresh agents, stopping on a second delta with findings (issues 13, 15)" 'grep -q "serial-build:red-fixer" "$P/skills/red/SKILL.md" && grep -q "STOP" "$P/skills/red/SKILL.md" && [ -f "$P/agents/red-fixer.md" ] && grep -q "Never edit a red test" "$P/agents/red-fixer.md" && grep -q "table-driven test" "$P/agents/red-fixer.md"'

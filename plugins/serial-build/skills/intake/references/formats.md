@@ -45,7 +45,13 @@ writes a Later gate out in full, as above, before it is planned (class e).
 ## An open question
 
 A `## <slug>` section in `docs/open.md`: the question, why it matters (what breaks or waits
-without an answer), and a recommendation where there is one.
+without an answer), and a recommendation where there is one, written after the word
+`Recommendation:` at the start of its own paragraph. A script reads that word: under the owner's
+standing order, a plan blocked only on questions that each carry one is approved without them,
+each taken as recommended and recorded as taken. A question no recommendation may settle says
+`Owner only (<spend | destructive | floor>): <why>` in its section (it spends beyond the standing
+allowance, destroys something or cannot be undone, or touches a floor), and always waits for the
+owner.
 
 ## A decision record
 
