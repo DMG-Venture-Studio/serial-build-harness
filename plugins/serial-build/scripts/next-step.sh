@@ -7,7 +7,7 @@
 #     Prints the step as "field: value" lines:
 #       gate:  the gate the step is for, or "-"
 #       step:  scope | intake | draft | gate | ask | blocked | build | commit |
-#              red | red-commit | red-stop | red-lock | demo-brief |
+#              red | red-commit | red-stop | demo-brief |
 #              agent-demo | agent-demo-failed | owner-task | demo | approve | accept |
 #              tooling-fix | wait | none
 #       owner: yes when only the product owner can take the step, else no
@@ -259,13 +259,6 @@ say() {
   [ "$2" = yes ] && exit 2
   exit 0
 }
-
-if lock=$(sb_red_lock) && [ -f "$lock" ]; then
-  [ -f "$plan" ] && gate=$(awk '/^# /{print substr($0, 3); exit}' "$plan")
-  say red-lock yes "the red lock is held: a red run is in progress, or a session died holding it" \
-    "wait for the run; if none is live, release the lock (this voids that run): sh \"$SB_PLUGIN/scripts/red-guard.sh\" abort" \
-    "Is a red run still going? If not, the lock it left has to be released before anything else can write."
-fi
 
 if [ -f "$plan" ]; then
   gate=$(awk '/^# /{print substr($0, 3); exit}' "$plan")

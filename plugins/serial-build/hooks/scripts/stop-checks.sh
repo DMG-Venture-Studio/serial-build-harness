@@ -41,7 +41,7 @@ one() (
 
   state=$(sb_state_dir)
   out=$(mktemp "${TMPDIR:-/tmp}/sb-stop.XXXXXX") || exit 0
-  # Held while the rules run, so red-guard.sh snapshot --wait waits for the suite.
+  # Held while the rules run, so another script can tell the suite is still running.
   suite=$(sb_suite_marker)
   printf '%s stop-checks.sh\n' "$$" > "$suite"
   trap 'rm -f "$out" "$suite"' EXIT

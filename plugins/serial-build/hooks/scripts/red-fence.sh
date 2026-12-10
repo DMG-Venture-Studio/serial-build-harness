@@ -3,22 +3,25 @@
 # around the red-breaker agent, the subagent that tries to break a gate. Its only
 # admissible output is a failing test; if it could edit the code under test, a
 # "finding" could be a bug it planted. The guarantee is elsewhere: the agent works
-# in its own git worktree, red-import.sh copies back only its tests, and
-# red-guard.sh voids the run if anything else changed. This hook stops the obvious
-# attempts early, so the run is not wasted.
+# in a clone outside the project (red-guard.sh clone), red-import.sh copies back
+# only its tests, and red-file.sh re-runs each finding in the project, where
+# nothing else the agent did exists. This hook stops the obvious attempts early,
+# so the run is not wasted.
 #
 # Acts only when the hook input's agent_type names the red-breaker agent (Claude
 # Code sends "serial-build:red-breaker"); every other caller, in any repository,
 # passes untouched. For that agent:
-#   - a file write must match "red.test_paths" in .claude/serial-build.json,
-#     measured from the project's place in whichever worktree it writes to;
+#   - a file write must land in a clone red-guard.sh cut (never in the project
+#     itself, where a test would be left behind unimported) and match
+#     "red.test_paths" in .claude/serial-build.json, measured from the project's
+#     place in that clone;
 #   - git, where it is the command being run, may run only read-only forms
 #     (status, diff, log, show, stash list, branch --show-current, worktree
 #     list, reflog, and the like); anything else, including aliases, is refused.
 #     Git named inside an argument (grep "git commit") is not a command.
-# The project is the one the file is in, its counterpart in the main checkout for a
-# file in the agent's worktree. With no config there are no test paths, so every
-# write is refused.
+# The project is the one the file is in: the clone's own copy of it, whose config
+# the clone carries. With no config there are no test paths, so every write is
+# refused.
 set -u
 SB_PLUGIN=$(cd "$(dirname "$0")/../.." && pwd)
 . "$SB_PLUGIN/scripts/lib.sh"
@@ -38,7 +41,7 @@ if [ "$tool" = Bash ]; then
   # runs with -c (or a flag cluster holding c, such as -lc); and after find's
   # -exec. Git named inside an argument (grep "git commit") is not a command.
   # This is advisory: an alias, a script file, or a variable holding "git" gets
-  # past it, and red-guard.sh and red-import.sh catch what that changes.
+  # past it; whatever that changes stays in the agent's clone.
   bad=$(printf '%s\n' "$cmd" | tr -d '"\\'"'" | tr ';&|()`$<>{}' '\n\n\n\n\n\n\n\n\n\n\n' | LC_ALL=C awk '
     BEGIN {
       split("status diff log show ls-files ls-tree rev-parse blame grep hash-object cat-file describe shortlog show-ref for-each-ref rev-list name-rev merge-base check-ignore var version help whatchanged count-objects", a, " ")
@@ -109,8 +112,12 @@ if ! sb_load_at "$(sb_hook_root "$path")"; then
   exit 2
 fi
 rel=$(sb_rel_project "$path")
+if ! sb_red_clone "$path" >/dev/null; then
+  printf 'The red-breaker agent writes only in its clone, the workspace its brief names, and %s is not in one: a test written into the project itself is never imported or checked. Write it under the test paths of your workspace instead.\n' "$path" >&2
+  exit 2
+fi
 case "$rel" in /*) ;; *)
   if [ "$(sb_count "$SB_CFG" red.test_paths)" -gt 0 ] && sb_match_any "$rel" "$SB_CFG" red.test_paths; then exit 0; fi ;;
 esac
-printf 'The red-breaker agent writes tests only, and %s is not under the test paths in .claude/serial-build.json ("red.test_paths"). Its output is a failing test or "nothing found"; it never edits the code under test. To try something destructive, copy the worktree with Bash (cp -R into a mktemp -d folder) and work there.\n' "$rel" >&2
+printf 'The red-breaker agent writes tests only, and %s is not under the test paths in .claude/serial-build.json ("red.test_paths"). Its output is a failing test or "nothing found"; it never edits the code under test. To try something destructive, copy your workspace with Bash (cp -R into a mktemp -d folder) and work there.\n' "$rel" >&2
 exit 2

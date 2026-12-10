@@ -46,8 +46,8 @@ While gate N is in red, demo, or handoff, draft gate N+1, the next written-out r
 the active one:
 
 1. From the project, `plan-draft.sh start <gate-slug>` cuts a branch and a worktree outside the
-   project and prints the command that launches the draft session there in the background. A
-   session outside the project folder cannot void a red run or hit the red lock.
+   project and prints the command that launches the draft session there in the background, so
+   the draft touches no file of the gate in flight.
 2. In that session ("$ARGUMENTS" is `--draft <gate-slug>`): skip the rest of step 1 entirely
    (the plan there is gate N's, and the draft's status reads "in progress" because this session
    is the one making it). Run steps 2 to 4 for the named gate without plan mode (nobody is

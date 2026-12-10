@@ -17,6 +17,8 @@ path=$(sb_get "$input" tool_input.file_path) || path=$(sb_get "$input" tool_inpu
 { sb_load_at "$(sb_hook_root "$path")" && sb_hooks_on; } || exit 0
 rel=$(sb_rel "$path")
 case "$rel" in /*|.claude/worktrees/*) exit 0 ;; esac
+# A red-breaker agent's clone: its tests meet these rules when red-import.sh brings them home.
+sb_red_clone "$path" >/dev/null && exit 0
 
 # An edit to the code after the demo was verified (the brief marked, the agent's run recorded)
 # leaves those marks behind the code. Say so once per mark, as it happens, so a fix made during

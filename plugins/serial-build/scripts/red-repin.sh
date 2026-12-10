@@ -2,7 +2,9 @@
 # Re-records a red finding's test after a fix had to change the test itself (an
 # import that moved, a renamed function). Without this, the changed test no longer
 # matches the fingerprint the red lane recorded, and the finding can only stay open
-# or be demoted, which drops its proof from done.
+# or be demoted, which drops its proof from done. This is only for the gate in
+# flight: a red test is pinned until its gate ships, and a shipped gate's red test
+# is an ordinary test that needs no re-pin (red-pins.sh check says which a file is).
 #
 # Refuses unless the changed test still catches the bug: it checks out the commit
 # that recorded the finding (from before the fix) into a temporary worktree, puts

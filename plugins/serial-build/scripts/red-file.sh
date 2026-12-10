@@ -5,38 +5,47 @@
 #
 #   1. Reads every response. A line in a Findings section that names a red
 #      finding but is not in the agent's output form stops everything, with
-#      nothing done: a finding it could not read must not vanish.
-#   2. Refuses, with nothing done, while an agent worktree holds changes but was
-#      not passed with --worktree, since its tests would be lost.
-#   3. red-guard.sh verify: nothing but tests changed in the project. This
-#      releases the red lock.
-#   4. red-import.sh WORKTREE... --remove: only tests come home, and two lanes
-#      did not write the same test file.
-#   5. Refuses, recording nothing, when a finding's test is not in the project.
-#   6. Re-runs each finding's Reproduce command from the project root, renaming a
+#      nothing done: a finding it could not read must not vanish. Items under
+#      "## For intake, not findings" (how a failure is worded, a setup outside
+#      the threat model, anything outside the gate) are read apart: they are
+#      listed for /serial-build:intake and never filed as findings.
+#   2. red-guard.sh verify: where the project stands against the commit the run
+#      was cut from. Nothing here voids the run. Tracked files of the project,
+#      outside docs/ and the test paths, that differ from that commit are code
+#      the run did not attack: the run line names them, and a first run is then
+#      filed as a partial run, so by the rule partial runs already follow it
+#      meets the plan's list only together with the run after it, which is
+#      briefed to attack everything changed since. A delta run stays a delta
+#      run, so the count that stops a third fix round still sees it.
+#   3. red-import.sh --remove, on every clone cut for this run: only tests come
+#      home, two lanes did not write the same test file, and the clones are
+#      deleted. A tracked file an agent changed outside the test paths stays in
+#      its clone and is listed.
+#   4. Refuses, recording nothing, when a finding's test is not in the project.
+#   5. Re-runs each finding's Reproduce command from the project root, renaming a
 #      finding whose slug is taken. One whose command passes now is recorded as an
-#      attempt that found nothing, saying why. A command that changes any file
-#      outside the test paths stops it, recording nothing.
-#   7. Files the responses verbatim as one decision source,
+#      attempt that found nothing, saying why. A command that changes any tracked
+#      file outside the test paths stops it, recording nothing.
+#   6. Files the responses verbatim as one decision source,
 #      docs/decisions/sources/red-<gate>-<date>[-n].md, one section per lane.
-#   8. Appends the Red run to docs/plan.md's "## Red" section: the run line (with
-#      the lanes --skipped and --cost, if given), each finding with its test's
-#      git blob hash, and the fruitless attempts. Runs voided since the last
-#      filing are recorded above it as "Voided red run:" lines, so the done
-#      entry states the true cost.
+#   7. Appends the Red run to docs/plan.md's "## Red" section: the run line (with
+#      the lanes --skipped, the commit it was cut from, and --cost, if given),
+#      each finding with its test's git blob hash (the pin: the test may not
+#      change until the gate ships), and the fruitless attempts. Runs voided
+#      since the last filing are recorded above it as "Voided red run:" lines,
+#      so the done entry states the true cost.
 #
-# A void (3 or 4) records nothing in the project, remembers the void for the
-# next filing, and prints the command that salvages the agents' tests. After a
-# refusal in 5 or 6, run it again once fixed: verify passes again while only
-# tests changed.
+# Only two lanes writing the same test file, or an on-edit rule that changes
+# other files during the import, void a run now (3): that records nothing in the
+# project, remembers the void for the next filing, and prints the command that
+# salvages the agents' tests. After a refusal in 4 or 5, run it again once fixed.
 # Nothing is committed: judge the drafted section against the raw output (a
 # finding counts only if it fails for the reason the agent gave), check it with
 # red-status.sh --record, then commit.
 #
-# Usage: red-file.sh --output FILE [--output FILE]... [--worktree DIR]... [--skipped "<lane>: <why>"]... [--cost "<text>"]
+# Usage: red-file.sh --output FILE [--output FILE]... [--skipped "<lane>: <why>"]... [--cost "<text>"] [--delta | --partial]
 #   --output    a file holding one red-breaker agent's response, verbatim; one per lane
 #               that ran, which may be fewer than red.lanes names
-#   --worktree  an agent's worktree, when its result named one (it changed something)
 #   --skipped   a lane of red.lanes this run did not brief, and why; the run line
 #               names it and the filed source says why, so a skip is never silent
 #   --cost      what the run cost, as the harness reported it ("26 min, 1.4M tokens")
@@ -44,16 +53,15 @@ set -u
 SB_PLUGIN=$(cd "$(dirname "$0")/.." && pwd)
 . "$SB_PLUGIN/scripts/lib.sh"
 refuse() { printf 'red-file: %s\n' "$1" >&2; exit 1; }
-outputs= wts= cost= runkind= skipped=
-usage='usage: red-file.sh --output FILE [--output FILE]... [--worktree DIR]... [--skipped "<lane>: <why>"]... [--cost "<text>"] [--delta | --partial]'
+outputs= cost= runkind= skipped=
+usage='usage: red-file.sh --output FILE [--output FILE]... [--skipped "<lane>: <why>"]... [--cost "<text>"] [--delta | --partial]'
 while [ $# -gt 0 ]; do
   case "$1" in
     --delta) runkind=" Delta run." ;;
     --partial) runkind=" Partial run." ;;
     --output) [ -f "${2:-}" ] || refuse "--output needs a file holding the agent's response"; outputs="$outputs$2
 "; shift ;;
-    --worktree) [ -d "${2:-}" ] || refuse "--worktree needs the agent's worktree folder"; wts="$wts$2
-"; shift ;;
+    --worktree) refuse "--worktree is gone: the agents work in clones red-guard.sh cut, and every clone of this run is imported without being named. $usage" ;;
     --skipped) case "${2:-}" in *:*[![:space:]]*) ;; *) refuse "--skipped needs \"<lane>: <why>\", the lane and why this run did not brief it" ;; esac
       skipped="$skipped$2
 "; shift ;;
@@ -71,6 +79,8 @@ gate=$(awk '/^# /{print substr($0, 3); exit}' "$plan")
 today=$(date +%Y-%m-%d)
 state=$(sb_state_dir)
 voids="$state/red-voids"
+[ -f "$state/red-snapshot" ] || refuse "no red run is out (no snapshot): run red-guard.sh snapshot, brief the agents with red-brief.sh, and file their responses when they return"
+wts=$(sh "$SB_SCRIPTS/red-guard.sh" clones 2>/dev/null)
 TAB=$(printf '\t')
 
 # A skipped lane must be one the config names, or the record would claim a skip
@@ -97,9 +107,9 @@ void() { # void REASON
   if [ -n "$wts" ]; then
     printf 'red-file: the run is void and nothing was recorded. Salvage its tests for the next run with:\n  sh "%s/scripts/red-import.sh"' "$SB_PLUGIN" >&2
     printf '%s' "$wts" | while IFS= read -r w; do printf ' "%s"' "$w" >&2; done
-    printf ' --quarantine "$(mktemp -d)" --remove\n' >&2
+    printf ' --quarantine "$(mktemp -d)" --remove\nThen drop the run: sh "%s/scripts/red-guard.sh" abort\n' "$SB_PLUGIN" >&2
   else
-    echo "red-file: the run is void and nothing was recorded." >&2
+    printf 'red-file: the run is void and nothing was recorded. Drop it before the next: sh "%s/scripts/red-guard.sh" abort\n' "$SB_PLUGIN" >&2
   fi
   exit 1
 }
@@ -108,6 +118,9 @@ void() { # void REASON
 # everything before anything is checked, moved, or recorded. Rows:
 # F<TAB>slug<TAB>what<TAB>test<TAB>command<TAB>kind, A<TAB>attempt,
 # I<TAB>an item for intake, U<TAB>a line that looks like a finding but is not one.
+# Which section a line is in is decided by its heading, intake before attempts
+# before findings: "## For intake, not findings" is the intake section, and a
+# bullet there is never filed as a finding, whatever it is called.
 all=$(mktemp "${TMPDIR:-/tmp}/sb-file-all.XXXXXX") || exit 1
 while IFS= read -r o; do [ -n "$o" ] && cat "$o" && printf '\n## End\n'; done > "$all" <<EOF
 $outputs
@@ -126,52 +139,45 @@ rows=$(LC_ALL=C awk '
     } else { a = cur; sub(/^([-*]|[0-9]+[.)]) +/, "", a); printf "%s\t%s\n", kind, a }
     cur = ""
   }
-  /^#+ / { flush(); sec = tolower($0); if (sec !~ /attempt|intake/ && $0 ~ /[Rr][Ee][Dd]-[A-Za-z0-9_.-]+:/) printf "U\t%s\n", trim($0); next }
+  # A heading is read for intake first, so "For intake, not findings" is never a Findings section.
+  /^#+ / { flush(); sec = tolower($0); ks = (sec ~ /intake/ ? "I" : (sec ~ /attempt/ ? "A" : (sec ~ /finding/ ? "F" : ""))); if (ks != "A" && ks != "I" && $0 ~ /[Rr][Ee][Dd]-[A-Za-z0-9_.-]+:/) printf "U\t%s\n", trim($0); next }
   cur != "" && /^[ \t]+[^ \t]/ { cur = cur " " trim($0); next }
   { flush() }
-  sec ~ /finding/ && /^([-*]|[0-9]+[.)]) +[Rr][Ee][Dd]-[A-Za-z0-9_.-]+:/ { kind = "F"; cur = trim($0); next }
-  sec ~ /finding/ && /[Rr][Ee][Dd]-[A-Za-z0-9]/ { printf "U\t%s\n", trim($0); next }
-  sec ~ /attempt/ && /^([-*]|[0-9]+[.)]) / && !/^- none\.?$/ { kind = "A"; cur = trim($0); next }
-  sec ~ /intake/ && /^([-*]|[0-9]+[.)]) / && !/^- none\.?$/ { kind = "I"; cur = trim($0); next }
-  sec !~ /attempt|intake/ && /Reproduce: `/ { printf "U\t%s\n", trim($0); next }
+  ks == "F" && /^([-*]|[0-9]+[.)]) +[Rr][Ee][Dd]-[A-Za-z0-9_.-]+:/ { kind = "F"; cur = trim($0); next }
+  ks == "F" && /[Rr][Ee][Dd]-[A-Za-z0-9]/ { printf "U\t%s\n", trim($0); next }
+  ks == "A" && /^([-*]|[0-9]+[.)]) / && !/^- none\.?$/ { kind = "A"; cur = trim($0); next }
+  ks == "I" && /^([-*]|[0-9]+[.)]) / && !/^- none\.?$/ { kind = "I"; cur = trim($0); next }
+  ks != "A" && ks != "I" && /Reproduce: `/ { printf "U\t%s\n", trim($0); next }
   END { flush() }' "$all")
 rm -f "$all"
 unread=$(printf '%s\n' "$rows" | awk -F '\t' '$1 == "U" { print "  " $2 }')
 if [ -n "$unread" ]; then
-  printf 'red-file: these lines look like findings (a heading or line naming red-<slug>, or a Reproduce: command) but are not in the form "- red-<slug>: <what>. Kind: <class>. Test: <path>. Reproduce: `<command>`." directly under "## Findings", so nothing was done (the red lock is still held):\n%s\nAsk the agent to restate its findings in the form agents/red-breaker.md gives, save that response, and run red-file.sh again with it.\n' "$unread" >&2
+  printf 'red-file: these lines look like findings (a heading or line naming red-<slug>, or a Reproduce: command) but are not in the form "- red-<slug>: <what>. Kind: <class>. Test: <path>. Reproduce: `<command>`." directly under "## Findings", so nothing was done (the run is still out, its clones kept):\n%s\nAsk the agent to restate its findings in the form agents/red-breaker.md gives, save that response, and run red-file.sh again with it.\n' "$unread" >&2
   exit 1
 fi
 
-# A worktree an agent changed that is not passed in would be dropped unseen.
-named=$(printf '%s' "$wts" | while IFS= read -r w; do [ -n "$w" ] && (cd "$w" && pwd -P); done)
-prefix=$(git rev-parse --show-prefix)
-left=$(for d in .claude/worktrees/*; do
-  [ -e "$d/.git" ] || continue
-  d=$(cd "$d" && pwd -P)
-  printf '%s\n' "$named" | grep -qxF -- "$d" && continue
-  home=$SB_ROOT; SB_ROOT="$d/${prefix%/}"; SB_ROOT=${SB_ROOT%/}
-  [ -n "$(sb_changed_files)" ] && printf '  %s\n' "$d"
-  SB_ROOT=$home
-done)
-if [ -n "$left" ]; then
-  printf 'red-file: these agent worktrees hold changes but were not passed with --worktree, so their tests would be lost; nothing was done (the red lock is still held):\n%s\nPass each with --worktree (every lane'"'"'s), or remove one that is not this run'"'"'s.\n' "$left" >&2
-  exit 1
-fi
-
-# 1 and 2: the run is clean.
-v=$(sh "$SB_SCRIPTS/red-guard.sh" verify 2>&1) || void "$v"
+# 2: where the project stands against the commit the run attacked. Never a void.
+v=$(sh "$SB_SCRIPTS/red-guard.sh" verify 2>&1) || refuse "${v#red-guard: }"
+cut=$(head -n 1 "$state/red-snapshot")
+moved=$(printf '%s\n' "$v" | sed -n '/^moved:$/,$p' | sed '1d; /^$/d')
+# 3: only tests come home.
+im=
 if [ -n "$wts" ]; then
   set --
   while IFS= read -r w; do [ -n "$w" ] && set -- "$@" "$w"; done <<EOF
 $wts
 EOF
-  im=$(sh "$SB_SCRIPTS/red-import.sh" "$@" --remove 2>&1) || void "$im"
-  printf '%s\n' "$im"
+  im=$(sh "$SB_SCRIPTS/red-import.sh" "$@" --remove 2>&1); imcode=$?
+  case $imcode in
+    0) printf '%s\n' "$im" ;;
+    3) printf '%s\nred-file: nothing was recorded; the run is still out. Run red-file.sh again once that is settled.\n' "$im" >&2; exit 1 ;;
+    *) void "$im" ;;
+  esac
 fi
 
 # Tests came back but the report names no finding: a report the script could
 # not read is never filed as a clean run.
-imported=$(printf '%s\n' "${im:-}" | sed -n '/^imported:$/,$p' | sed '1d; /^red-import:/d; /^$/d')
+imported=$(printf '%s\n' "$im" | sed -n '/^imported:$/,$p' | sed '1d; /^red-import:/d; /^$/d')
 # A test named only by an item outside Findings (under For intake, or under
 # Attempts) would be left behind, failing and unrecorded.
 stray=$(printf '%s\n' "$imported" | while IFS= read -r t; do
@@ -184,7 +190,7 @@ if [ -n "$stray" ]; then
   exit 1
 fi
 if [ -n "$imported" ] && ! printf '%s\n' "$rows" | grep -q '^F'; then
-  printf 'red-file: the agents brought back these test files, but their reports hold no finding in the form "- red-<slug>: ..." under "## Findings", so nothing was recorded:\n%s\nThe tests are in the project, uncommitted. Ask the agent to restate its findings in the form agents/red-breaker.md gives, save that response, and run red-file.sh again with it (verify passes again while only tests changed).\n' "$(printf '%s\n' "$imported" | sed 's/^/  /')" >&2
+  printf 'red-file: the agents brought back these test files, but their reports hold no finding in the form "- red-<slug>: ..." under "## Findings", so nothing was recorded:\n%s\nThe tests are in the project, uncommitted. Ask the agent to restate its findings in the form agents/red-breaker.md gives, save that response, and run red-file.sh again with it.\n' "$(printf '%s\n' "$imported" | sed 's/^/  /')" >&2
   exit 1
 fi
 
@@ -194,17 +200,17 @@ missing=$(printf '%s\n' "$rows" | awk -F '\t' '$1 == "F" && $5 != "-" { print $4
   t=${t%%::*}; [ "$t" != - ] && [ -f "$t" ] || printf '  %s\n' "$t"
 done)
 if [ -n "$missing" ]; then
-  printf 'red-file: these findings'"'"' tests are not in the project, so nothing was recorded:\n%s\nIf a worktree was not passed, bring its tests home with red-import.sh; if the agent named a wrong path, ask it to restate. Then run red-file.sh again (verify passes again while only tests changed).\n' "$missing" >&2
+  printf 'red-file: these findings'"'"' tests are not in the project, so nothing was recorded:\n%s\nIf the agent wrote the test outside its clone or named a wrong path, ask it to restate, and put the test where the finding says. Then run red-file.sh again.\n' "$missing" >&2
   exit 1
 fi
 
-# 4: re-run each finding, watching that no command changes anything but tests.
+# 5: re-run each finding, watching that no command changes a tracked file that is not a test.
 taken=$(LC_ALL=C awk -f "$SB_SCRIPTS/red-record.awk" "$plan" | awk -F '\t' '$1 == "FIND" { print $3 }')
 out=$(mktemp "${TMPDIR:-/tmp}/sb-file.XXXXXX") || exit 1
 trap 'rm -f "$out" "$out.find" "$out.att" "$plan.sb-add" "$plan.sb-tmp"' EXIT
 : > "$out.find"; : > "$out.att"
-nontest() { # each changed file outside the test paths, with its checksum
-  _all=$(sb_changed_files)
+nontest() { # each tracked file changed outside the test paths, with its checksum
+  _all=$(sb_tracked_changes)
   _t=$(printf '%s\n' "$_all" | sb_filter "$SB_CFG" red.test_paths)
   printf '%s\n' "$_all" | while IFS= read -r f; do
     [ -n "$f" ] || continue
@@ -238,7 +244,7 @@ if [ "$before" != "$after" ]; then
   exit 1
 fi
 
-# 3: the raw output, verbatim.
+# 6: the raw output, verbatim.
 mkdir -p docs/decisions/sources
 src="red-$gate-$today" k=1
 while [ -e "docs/decisions/sources/$src.md" ]; do k=$((k + 1)); src="red-$gate-$today-$k"; done
@@ -262,13 +268,19 @@ $outputs
 EOF
 } > "docs/decisions/sources/$src.md"
 
-# 5: the Red run, appended to the plan's Red section.
+# 7: the Red run, appended to the plan's Red section. A first run the code moved under is a
+# partial run: it covered the commit it was cut from, and the run after it covers the rest.
+# A delta run keeps its mark, which the stop after two fix rounds counts.
+nmoved=$(printf '%s\n' "$moved" | grep -c .)
+[ "$nmoved" -eq 0 ] || [ -n "$runkind" ] || runkind=" Partial run."
 nf=$(grep -c . "$out.find")
 na=$(grep -c . "$out.att")
 {
   if [ -s "$voids" ]; then cat "$voids"; echo; fi
   printf 'Red run: %s, %s attempts, %s findings. Source: `%s`.%s' "$today" "$((nf + na))" "$nf" "$src" "$runkind"
   [ -n "$skipnames" ] && printf ' Lanes skipped: %s.' "$skipnames"
+  printf ' Cut from `%s`.' "$(git rev-parse --short "$cut" 2>/dev/null || printf '%s' "$cut")"
+  [ "$nmoved" -eq 0 ] || printf ' Code moved while it ran: %s file(s) not attacked as they now are (%s).' "$nmoved" "$(printf '%s\n' "$moved" | sed 's/^ *//' | awk 'NR <= 5 { printf "%s%s", (NR > 1 ? ", " : ""), $0 } END { if (NR > 5) printf ", and %d more", NR - 5 }')"
   [ -n "$cost" ] && printf ' Cost: %s.' "$cost"
   printf '\n\n'
   if [ "$nf" -gt 0 ]; then cat "$out.find"; echo; fi
@@ -285,7 +297,7 @@ if grep -q '^## Red[[:space:]]*$' "$plan"; then
 else
   { cat "$plan"; printf '\n## Red\n\n'; cat "$plan.sb-add"; } > "$plan.sb-tmp" && mv "$plan.sb-tmp" "$plan"
 fi
-rm -f "$voids"
+rm -f "$voids" "$state/red-snapshot"
 printf 'red-file: filed the raw output as `%s` and recorded this run in docs/plan.md (not committed):\n\n' "$src"
 cat "$plan.sb-add"
 tried=$(LC_ALL=C awk -f "$SB_SCRIPTS/red-record.awk" "$plan" | awk -F '\t' '$1 == "TRIED" { print $2 }')
@@ -296,7 +308,10 @@ if [ -n "$kinds" ]; then
 fi
 intake=$(printf '%s\n' "$rows" | awk -F '\t' '$1 == "I" { print "  - " $2 }')
 if [ -n "$intake" ]; then
-  printf '\nred-file: these are for /serial-build:intake, not the plan (message wording, a setup outside the threat model, or outside this gate):\n%s\n' "$intake"
+  printf '\nred-file: these are for /serial-build:intake, not findings, and were not filed in the plan (how a failure is worded for the operator, a setup outside the threat model, or outside this gate):\n%s\n' "$intake"
+fi
+if [ "$nmoved" -gt 0 ]; then
+  printf '\nred-file: the project moved while the run was out; the run is kept, as a verdict on %s, the commit it attacked%s. These tracked files differ from that commit and were not attacked as they are now:\n%s\nThe run after it (red-brief.sh --delta) is briefed to attack them; a finding above that fails only because of one of these changes is not a finding.\n' "$cut" "$([ "$runkind" = " Partial run." ] && printf ', and is filed as a partial run, which meets the plan'"'"'s list only with the run after it')" "$(printf '%s\n' "$moved" | sed 's/^ */  /')"
 fi
 if [ -n "$runkind" ] && [ "$runkind" = " Delta run." ] && [ "$nf" -gt 0 ]; then
   # The run before handoff after a partial run is marked a delta run but is not

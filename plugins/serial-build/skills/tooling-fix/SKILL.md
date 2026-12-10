@@ -28,10 +28,9 @@ this skill in a fresh session, never in a builder's.
 
 - `docs/roadmap.md` has a `## Tooling fixes` section with at least one bullet. If not, there is
   nothing to fix: say so and stop.
-- No red run is in progress: the red lock refuses every write into the project but the
-  red-breaker's, and a merge moves the commit, which voids the run (`red-guard.sh verify`
-  checks that the commit did not move). Wait for `/serial-build:red` to file its run; the pass
-  is never worth a voided run.
+- A red run in progress does not hold the building of this pass up: the red-breaker agent works
+  in its own clone, and this pass writes outside the project until it merges (step 4). Only the
+  merge can have to wait for that run, and `tooling-merge.sh` decides it.
 - The pass's branch is the project's own, `serial-build/tooling-fix` for a project at the top of
   its repository and `serial-build/<folder, slashes as hyphens>/tooling-fix` for one in a
   subfolder, so two projects of one repository never share it. Its name, from the project root:
@@ -41,7 +40,7 @@ this skill in a fresh session, never in a builder's.
 ## 2. Fix, in a worktree outside the project
 
 Cut the branch and its worktree outside the project, so nothing written there reaches the active
-gate, the red guard, or the red lock:
+gate:
 
 ```
 wt="$(sh -c '. "${CLAUDE_PLUGIN_ROOT}/scripts/lib.sh"; SB_ROOT=$(pwd); sb_state_dir')/tooling-fix"
@@ -88,9 +87,13 @@ words, ask them in one line or leave the branch. The record ends when that gate 
 A merge during a gate must not spoil the gate, and the script refuses the ones that would,
 whatever is recorded:
 
-- **A red run in flight** (the red lock is held, for this project or another one in the same
-  checkout): the merge would move the commit and void the run. Wait for it to be filed, then
-  check again. Never `red-guard.sh abort` a live run to make room for a merge.
+- **A red run that is out, when the branch changes the code it is attacking**: the run's commit
+  is recorded (`red-guard.sh snapshot`), it is not filed yet, and the branch changes a tracked
+  file of the project outside `docs/` and the test paths. Nothing would void the run, but it
+  would be filed as a partial run, which counts only together with the run after it, so the gate
+  would pay for a second red run. Wait for it to be filed, then check again. A branch that
+  changes only docs and tests merges while the run is out. Never `red-guard.sh abort` a live
+  run to make room for a merge.
 - **Uncommitted work in the project**: the merge would land in the middle of a build. Merge
   between the driver's steps, when the gate's work is committed and no session is building in
   this checkout (stop the driver first, or wait for it to stop).

@@ -48,10 +48,12 @@ and runs each finding's reproduce command against the test exactly as the red la
 It remembers its verdict for the exact tree, so asking again on an unchanged tree answers at once;
 pass `--fresh` only after a change git cannot see, such as a reinstalled dependency folder.
 Exit 1 means the gate does not ship this session: either there is no credible red run (run
-`/serial-build:red`), or a finding is open (the builder fixes the code; deleting, weakening, or
-editing a red test or its line reopens the finding rather than resolving it; a finding the owner
+`/serial-build:red`), or a finding is open (the builder fixes the code; a red test is pinned
+until its gate ships, so deleting, weakening, or
+editing one or its line reopens the finding rather than resolving it; a finding the owner
 judges wrong is demoted only with `ship-gate.sh --demote`, and a test a fix had to change is
-re-pinned only through `/serial-build:red`). Say which, in one line, consequence first.
+re-pinned only through `/serial-build:red`). Say which, in one line, consequence first. Once the
+gate ships, `ship-gate.sh` releases its red tests: each is an ordinary test from then on.
 
 ## 3. Ship or record state
 
