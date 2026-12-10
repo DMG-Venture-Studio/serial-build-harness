@@ -16,6 +16,18 @@
 #     tasks, the demo brief, and the red record of a shipped gate stay readable),
 #     and removes docs/plan.md, since there is only ever one active plan.
 #
+#     Shipping releases the gate's red tests (red-pins.sh release). Each was pinned
+#     from the moment its finding was filed, so that no fix could quietly change the
+#     test that caught it; from the ship on it is an ordinary test of the project,
+#     which a later gate may change like any other.
+#
+#     Recommendations taken at approval. Under a standing order the driver approves
+#     a plan whose questions each carry a recommendation, and writes each one taken
+#     as a "Taken:" line at the top of the plan (advance.sh). Those lines are copied
+#     into the done entry as they stand, after the accepting words, so the owner
+#     finds in the ledger what was decided for them, and may overrule it through
+#     /serial-build:intake, after the plan itself is filed away.
+#
 #     Who accepts. A gate the owner demos ships on the sentence they said after
 #     running its demo, where next-step.sh shows the step "demo". A gate whose
 #     approved plan says "Demo by: agent" has no demo: it ships on the red lane's
@@ -349,6 +361,8 @@ printf '%s\n' "$red"
 # the proof; a line in a later section that happens to start with "Proof" is not one.
 proofs=$(sb_plan_proofs < "$plan")
 manual=$(awk '/^## / { exit } /^Manual:/ { on = 1 } on && !NF { exit } on' "$plan")
+# The recommendations the driver took at the plan's approval under a standing order (advance.sh).
+taken=$(awk '/^## / { exit } /^Taken: /' "$plan")
 [ -n "$proofs$manual" ] || refuse "docs/plan.md has no Proof block (indented commands under a line starting \"Proof\") and no Manual: line; done needs a proof that can be re-run"
 
 records=$(LC_ALL=C awk -f "$SB_SCRIPTS/red-record.awk" "$plan")
@@ -479,6 +493,7 @@ esac
   printf '\nAccepted: "%s"\n' "$accepted"
   printf 'Accepted by: %s\n' "$by"
   [ -z "$unread" ] || printf 'Unread when accepted: %s. A build changed these, which only the owner decides; the standing order accepted the gate on its proofs before the owner read them, so they are read now (git log on docs/).\n' "$unread"
+  [ -z "$taken" ] || printf '\n%s\n' "$taken"
 } > "$entryf"
 sum=$(cksum < "$entryf" | awk '{print $1 "-" $2}')
 {
@@ -507,6 +522,9 @@ else
 fi
 if [ -n "$unticked" ]; then
   printf 'ship-gate: these tasks were not ticked; file each still-relevant one as a roadmap gate through /serial-build:intake:\n%s\n' "$unticked"
+fi
+if [ -n "$taken" ]; then
+  echo "ship-gate: $(printf '%s\n' "$taken" | grep -c .) recommendation(s) were taken at this plan's approval under a standing order, not answered by the owner; each is a \"Taken:\" line in the done entry, and the owner overrules one through /serial-build:intake."
 fi
 if [ -n "$stage_owed" ]; then
   echo "ship-gate: $slug was the last gate of the stage $stage_owed, so the owner's demo of the whole stage is owed. It holds no gate; next-step.sh names it, and /serial-build:demo-brief stage $stage_owed writes its brief."

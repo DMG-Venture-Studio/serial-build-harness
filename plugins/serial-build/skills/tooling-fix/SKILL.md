@@ -84,7 +84,7 @@ and the check then passes for the gate active now. Never record a paraphrase, an
 something they said about another gate, or your own judgement that it is safe; with no such
 words, ask them in one line or leave the branch. The record ends when that gate ships.
 
-A merge during a gate must not spoil the gate, and the script refuses the ones that would,
+A merge must not spoil the gate in flight, and the script refuses the ones that would,
 whatever is recorded:
 
 - **A red run that is out, when the branch changes the code it is attacking**: the run's commit
@@ -92,8 +92,9 @@ whatever is recorded:
   file of the project outside `docs/` and the test paths. Nothing would void the run, but it
   would be filed as a partial run, which counts only together with the run after it, so the gate
   would pay for a second red run. Wait for it to be filed, then check again. A branch that
-  changes only docs and tests merges while the run is out. Never `red-guard.sh abort` a live
-  run to make room for a merge.
+  changes only docs and tests merges while the run is out, and so does one that changes none
+  of the code of another project in the same checkout whose run is out.
+  Never `red-guard.sh abort` a live run to make room for a merge.
 - **Uncommitted work in the project**: the merge would land in the middle of a build. Merge
   between the driver's steps, when the gate's work is committed and no session is building in
   this checkout (stop the driver first, or wait for it to stop).
@@ -103,8 +104,10 @@ whatever is recorded:
 
 What such a merge does change is settled by the rules that already hold, and belongs in the
 report: files outside `docs/` moved, so the gate's red verdict is computed again on the merged
-tree (each finding's test must still pass there), and the demo brief's and the agent demo's
-marks, when set, are stale until `/serial-build:demo-brief` verifies the merged code.
+tree (each finding's test must still pass there), and what was verified on the commit before
+is stale: the demo brief's and the agent demo's marks, when set, until `/serial-build:demo-brief`
+verifies the merged code, and a `Demo by: agent` gate's recorded pass of its proofs
+(`run-proofs.sh --plan`), which `ship-gate.sh` then runs again.
 
 When the check passes, from the project root:
 

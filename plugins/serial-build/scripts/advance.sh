@@ -13,13 +13,20 @@
 #
 # --until records the owner's standing order to build until <gate> has shipped,
 # and runs. While it stands (it outlives this run, until that gate ships or it is
-# withdrawn), two owner steps run without them: approving a reviewed plan draft,
-# and accepting a gate whose approved plan
-# says "Demo by: agent", when the order brief the owner confirmed (--brief: the file
-# /serial-build:advance writes before an order, with each gate's expected output
-# and who runs its demo) says so too, once the agent's run of the whole demo passed (the done
-# entry says so, and that the owner did not run it). Every other owner step still
-# stops it: a question, a red-lane choice, a demo that needs their judgement.
+# withdrawn), one owner step runs without them: approving a reviewed plan draft.
+# A draft that says "Demo by: agent" is approved only when the order brief the
+# owner confirmed (--brief: the file /serial-build:advance writes before an order,
+# with each gate's expected output and whether the owner demos it) says so for
+# that gate. A gate whose approved plan says "Demo by: agent" has no demo, and
+# needs no order to ship: once the red lane's record is clear it is accepted on
+# its proofs (step accept, which runs /serial-build:handoff --by-proof; the done
+# entry says so, and that the owner did not run it). What the order adds, for a
+# gate its confirmed brief lists, is that the gate ships past a build's change to
+# the docs the owner has not read yet (below). Every other owner step still stops
+# it: a question, a red-lane choice, a demo that needs their judgement. The one
+# demo the owner owes of a finished stage holds no gate: under the order the run
+# goes on and its last line names what is owed; a plain run stops for it only
+# where it would stop for the owner anyway, or where nothing is left to run.
 #
 # A draft is approved under the order when it raises no question for the owner, or
 # when every question it raises carries a recommendation (lib.sh sb_plan_questions:
@@ -60,12 +67,15 @@
 #
 # Before each step it asks next-step.sh what is next. A step that needs no owner
 # (writing out the next gate, drafting its plan, building, committing the build,
-# the red lane, the demo brief's refresh, a tooling-fix pass) is run with:
+# the red lane, the demo brief's refresh and the demo-runner's run for a gate the
+# owner demos, shipping a "Demo by: agent" gate on its proofs, a tooling-fix pass)
+# is run with:
 #
 #   claude -p "<the step's command>"
 #
 # It stops, saying why, when: the owner is needed (a plan to approve, a parked
-# question, a red-lane choice, the demo); nothing is left to run; the ledger
+# question, a red-lane choice, the demo of a gate or of a finished stage); nothing
+# is left to run; the ledger
 # calls again for a step that, in this run, ran and moved nothing (no new commit, no task
 # ticked), so no fruitless step is paid for twice; a session exits non-zero, or runs past
 # SB_STEP_TIMEOUT seconds (default 7200; 0 for none); a draft session ends
@@ -107,21 +117,25 @@
 #     roadmap, or a build adjusting its own plan's means: a task reworded or added, a
 #     figure recorded, a proof command replaced, a note): only acceptance waits, as
 #     for a task marked (owner). The steps that
-#     ship nothing (build, commit, the red lane and its fixer, the demo brief, the
-#     agent demo) go on while the owner is away, and the driver stops for them at
-#     the first step that is not one of those. ship-gate.sh refuses the owner's own
-#     acceptance while the hold stands. The one exception is the owner's choice of
-#     2026-12-07: a standing order accepting a gate on the agent's whole demo (step
-#     accept) ships it, and the done entry lists the held changes under "Unread when
-#     accepted" for the owner to read after the ship; that lifts the hold. If the owner's review changes the
-#     code, the demo marks go stale and the red verdict is recomputed by the rules
-#     that already hold; a change to the docs alone leaves them standing.
+#     ship nothing (build, commit, the red lane and its fixer and, for a gate the
+#     owner demos, the demo brief and the demo-runner's run) go on while the owner
+#     is away, and the driver stops for them at the first step that is not one of
+#     those. ship-gate.sh refuses the owner's own acceptance while the hold stands,
+#     and a "Demo by: agent" gate, which would otherwise ship on its proofs with no
+#     owner, stops for them to read the change (step unread). The one exception is
+#     the owner's choice of 2026-12-07: under a standing order whose confirmed brief
+#     lists such a gate, it is accepted on its proofs (step accept) and ships, and
+#     the done entry lists the held changes under "Unread when accepted" for the
+#     owner to read after the ship; that lifts the hold. If the owner's review
+#     changes the code, the demo marks or the recorded pass of the proofs go stale
+#     and the red verdict is recomputed by the rules that already hold; a change to
+#     the docs alone leaves them standing.
 # The owner reads first the changes the approved plan did not order: a new decision
 # record whose slug the plan's top block names, and open questions removed whole
 # from docs/open.md that the plan's top block names, are listed apart as ordered by
 # the plan. That split only orders the reading; both lists hold acceptance.
-# --reviewed says the owner has read the change. The hold is recorded beside the
-# red lock in the repository's shared .git folder (lib.sh sb_review_hold), keyed by
+# --reviewed says the owner has read the change. The hold is recorded in the
+# repository's shared .git folder (lib.sh sb_review_hold), keyed by
 # the project's physical path, so it survives a reboot and is the same whichever
 # path the project is reached by; only a real run with --reviewed clears it, never a
 # dry run (--reviewed --max-steps 0 clears it and runs nothing). A choice the session made only in
@@ -222,7 +236,8 @@ if [ -n "$until" ]; then
   fi
   # Giving the same order again (to raise its budget, say) keeps its start, so what was
   # recorded under it still counts.
-  # The gates the confirmed brief leaves to an agent's demo: "Demo by: agent" under its "## <gate>".
+  # The gates the confirmed brief leaves without a demo, accepted on their proofs: "Demo by: agent"
+  # under its "## <gate>".
   demos=
   if [ -n "$brief" ]; then
     [ -f "$brief" ] || { printf 'advance: no order brief at %s.\n' "$brief" >&2; exit 1; }
@@ -244,7 +259,7 @@ if [ -n "$until" ]; then
   printf 'gate=%s\ndate=%s\nwords=%s\nbudget=%s\nsince=%s\nbrief=%s\nagent_demos=%s\n' "$until" "$(date +%Y-%m-%d)" "$(printf '%s' "${said:-build until $until}" | tr '\n' ' ')" "$budget" "$since" "$brief" "$demos" > "$order"
   if [ -n "$budget" ]; then _w="third-party spend (services, infrastructure, paid APIs) within \$$budget${prev:+, \$$prev already recorded under it}"
   else _w="no third-party spend pre-approved (no --budget or standing.spend_usd), so anything billed is asked about first"; fi
-  [ -n "$dry" ] || printf 'advance: standing order recorded: build until %s has shipped; %s. Claude sessions bill nothing and are never limited by it. Gates accepted on an agent'"'"'s demo: %s.\n' "$until" "$_w" "${demos:-none (no confirmed brief lists one)}"
+  [ -n "$dry" ] || printf 'advance: standing order recorded: build until %s has shipped; %s. Claude sessions bill nothing and are never limited by it. Gates the confirmed brief leaves without a demo (Demo by: agent, accepted on their proofs): %s.\n' "$until" "$_w" "${demos:-none (no confirmed brief lists one)}"
 fi
 # Under a standing order its budget counts; otherwise this run's.
 if sb_order_live; then budget=$(sed -n 's/^budget=//p' "$order"); fi
@@ -518,8 +533,10 @@ if [ -f "$hold" ]; then
 fi
 # The steps a hold on the docs alone lets run: none of them ships, and each is redone or
 # re-pinned by the existing rules if the owner's review changes the code.
-# accept is the standing order accepting a gate on the agent's whole demo, which the owner
-# chose to let ship with the held changes listed in its done entry, read after the ship.
+# demo-brief and agent-demo are steps of a gate the owner demos. accept, while a hold stands, is
+# only ever the standing order accepting a "Demo by: agent" gate its brief lists, on its proofs
+# (next-step.sh gives any other such gate the step unread, the owner's): the owner chose to let
+# that ship with the held changes listed in its done entry, read after the ship.
 held_runs() { case "$1" in build|commit|red|demo-brief|agent-demo|accept) return 0 ;; esac; return 1; }
 # held_tail: what a stop for the owner adds while a hold stands.
 held_tail() { [ -z "$held" ] || printf '\nBefore anything ships, the owner also reads what a build changed of what only they decide (git diff and git log on docs/), then --reviewed clears the hold:\n%s\n' "$(hold_lists)"; }
@@ -592,7 +609,7 @@ while :; do
   case "${SB_NEXT:+own}$step" in
     own*) prompt=$(field run)
       [ -n "$prompt" ] || { printf 'advance: %s named the step %s for %s with no run line, so there is nothing to give its session:\n%s\n' "$SB_NEXT" "$step" "$gate" "$state"; exit 1; } ;;
-    build) prompt="Continue the active gate in docs/plan.md: work through its unticked tasks in order, tick each one when it is done, and commit per the project's commit policy. Do not run /serial-build:red or /serial-build:handoff in this session; a separate session attacks the gate, and only the owner's acceptance ships it. Where it helps you get the work right, run a research agent, the adversarial-reviewer agent on your own approach, or a recursive scoping pass on a task that turns out bigger than it looked. If a task needs a decision only the product owner can make, or meets a fork the plan did not foresee, do not guess: run sh \"$SB_PLUGIN/scripts/next-step.sh\" park \"<the question, its options, and what happens on each>\" and stop." ;;
+    build) prompt="Continue the active gate in docs/plan.md: work through its unticked tasks in order, tick each one when it is done, and commit per the project's commit policy. Do not run /serial-build:red or /serial-build:handoff in this session; a separate session attacks the gate, and it ships only on the owner's acceptance or, where the approved plan says Demo by: agent, on its proofs, in a session of its own. Where it helps you get the work right, run a research agent, the adversarial-reviewer agent on your own approach, or a recursive scoping pass on a task that turns out bigger than it looked. If a task needs a decision only the product owner can make, or meets a fork the plan did not foresee, do not guess: run sh \"$SB_PLUGIN/scripts/next-step.sh\" park \"<the question, its options, and what happens on each>\" and stop." ;;
     commit) prompt="Every task of the active gate in docs/plan.md is ticked, but files are not committed, and the red lane attacks only committed work. Commit the gate's work per the project's commit policy. A new file that is not the gate's work (a tool's or a demo's own output, a scratch file) is not committed: leave it exactly where it is, and never delete, move or ignore it; the driver then leaves it untracked by rule and names it to the owner. Change nothing else, and do not run /serial-build:red or /serial-build:handoff in this session." ;;
     draft)
       if [ -z "$dry" ]; then
@@ -672,7 +689,7 @@ while :; do
         notify "The $step session for $gate changed what only you decide, and nothing runs until you have read it: $(hold_line)"; exit 2
       fi
       printf 'advance: held for the owner: the %s session changed what only the owner decides. Nothing ships until they have read it; the steps that ship nothing go on meanwhile:\n%s\nSee the change with git diff and git log on docs/; when the owner has read it, --reviewed clears the hold.\n' "$step" "$(hold_lists)"
-      notify "The $step session for $gate changed what only you decide: $(hold_line). Nothing ships until you have read it and started the driver with --reviewed; the red lane and the demo go on meanwhile."
+      notify "The $step session for $gate changed what only you decide: $(hold_line). Nothing ships until you have read it and started the driver with --reviewed; the red lane and the steps before acceptance go on meanwhile."
     fi
   fi
   if [ -n "$timed_out" ]; then

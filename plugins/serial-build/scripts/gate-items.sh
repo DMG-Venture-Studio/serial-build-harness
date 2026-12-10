@@ -31,7 +31,8 @@
 #   fields       {"acceptance": the Acceptance paragraph (for a shipped gate, the words that accepted it)
 #                or null, "stage": the stage slug or null, "accepted_by": who accepted a shipped
 #                gate (its done entry's "Accepted by" line) or null, "accepted_on": its done
-#                entry's Date or null}
+#                entry's Date or null}; on a stage whose demo the owner ran (below), their
+#                words, who they are and the date of that demo, null on every other stage
 #   links        [{"label", "path"}], paths relative to the project root: the plan while active,
 #                the plan as shipped, and for a stage the design and architecture docs
 #                Also, null where they do not apply: "step" (the active gate's: building, red,
@@ -40,7 +41,12 @@
 #                an ancestor of the --production ref, else on staging; null with no ref), and
 #                "gates" (a release's gate keys)
 #   body         markdown: the gate's roadmap section, its Later line, its done entry, the
-#                question's entry, or a release's list of gates
+#                question's entry, or a release's list of gates; a stage's is its roadmap
+#                text, then the entry of the owner's demo of it once there is one
+# The owner's demo of a whole stage is recorded in docs/done.md as an entry of its own, carrying
+# a "Stage demo: <name>" line (ship-gate.sh --stage-demo). It is not a gate: it makes no item,
+# is in no release's gates, and is shown on its stage's item (the fields and body above; the
+# newest when a stage was demoed twice). A ledger with no such entry prints what it always did.
 # With --releases, a "release" item (key "release:<tag>", state "shipped") is made for each v* tag
 # that added shipped gates, after the questions, in version order; its body is one line per gate,
 # "- <slug>: <summary>" or "- <slug>". Without it, no release item is printed, so a projector that
@@ -106,6 +112,9 @@ fi
 # Where each shipped gate is, and each release, from git: the commit that first added a gate's
 # done entry, the first v* tag holding it, and whether production's ref holds it.
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/sb-items.XXXXXX")
+# gates_of: the gates of the done record on stdin, one slug per line: its "## <slug>" headings,
+# less the entries that record the owner's demo of a stage, which are not gates.
+gates_of() { awk '/^## / { if (on && !sd) print h; h = substr($0, 4); on = 1; sd = 0; next } /^Stage demo: / { sd = 1 } END { if (on && !sd) print h }'; }
 trap 'rm -rf "$tmp"' EXIT
 : > "$tmp/ship"; : > "$tmp/rel"
 if git rev-parse -q --verify HEAD >/dev/null 2>&1; then
@@ -114,7 +123,7 @@ if git rev-parse -q --verify HEAD >/dev/null 2>&1; then
   fi
   where_of() { [ -n "$prodref" ] || return 0; if git merge-base --is-ancestor "$1" "$prodref" 2>/dev/null; then echo production; else echo staging; fi; }
   if [ "$done" != /dev/null ]; then
-    sed -n 's/^## //p' "$done" | while IFS= read -r slug; do
+    gates_of < "$done" | while IFS= read -r slug; do
       c=$(git log --format=%H --reverse -G"^## $slug\$" -- "$done" 2>/dev/null | head -n 1)
       [ -n "$c" ] || continue
       r=$(git tag --contains "$c" --list "${tagp}v*" --sort=v:refname 2>/dev/null | head -n 1)
@@ -123,8 +132,8 @@ if git rev-parse -q --verify HEAD >/dev/null 2>&1; then
   fi
   prev=
   [ -n "$releases" ] && for t in $(git tag --list "${tagp}v*" --sort=v:refname); do
-    git show "$t:./docs/done.md" 2>/dev/null | sed -n 's/^## //p' > "$tmp/now" || :
-    if [ -n "$prev" ]; then git show "$prev:./docs/done.md" 2>/dev/null | sed -n 's/^## //p' > "$tmp/was" || :; else : > "$tmp/was"; fi
+    git show "$t:./docs/done.md" 2>/dev/null | gates_of > "$tmp/now" || :
+    if [ -n "$prev" ]; then git show "$prev:./docs/done.md" 2>/dev/null | gates_of > "$tmp/was" || :; else : > "$tmp/was"; fi
     gates=$(grep -vxF -f "$tmp/was" "$tmp/now" 2>/dev/null | tr '\n' ' ' | sed 's/ $//') || gates=
     [ -s "$tmp/was" ] || gates=$(tr '\n' ' ' < "$tmp/now" | sed 's/ $//')
     [ -n "$gates" ] && printf '%s\t%s\t%s\n' "$t" "$(where_of "$t^{commit}")" "$gates" >> "$tmp/rel"
@@ -190,13 +199,15 @@ FILENAME == openf {
 FILENAME == donef {
   if ($0 ~ /^## [^ ]/) {
     d = substr($0, 4); if (!(d in dbody)) dorder[++nd] = d
-    dbody[d] = ""; dacc[d] = ""; dplan[d] = ""; dstage[d] = ""; dsum[d] = ""; dby[d] = ""; ddate[d] = ""; known[d] = 1; cur = d; next
+    dbody[d] = ""; dacc[d] = ""; dplan[d] = ""; dstage[d] = ""; dsum[d] = ""; dby[d] = ""; ddate[d] = ""; known[d] = 1; cur = d
+    delete dsd[d]; next
   }
   if (cur == "") next
   if ($0 ~ /^<!-- ship-gate [^ ]+ -->$/) next
   dbody[cur] = add(dbody[cur], $0)
   if ($0 ~ /^Accepted: /) { a = substr($0, 11); gsub(/^"|"$/, "", a); dacc[cur] = a }
   if ($0 ~ /^Stage: /) dstage[cur] = substr($0, 8)
+  if ($0 ~ /^Stage demo: /) dsd[cur] = 1
   if ($0 ~ /^Summary: /) dsum[cur] = substr($0, 10)
   if ($0 ~ /^Accepted by: /) dby[cur] = substr($0, 14)
   if ($0 ~ /^Date: / && ddate[cur] == "") ddate[cur] = substr($0, 7)
@@ -285,6 +296,12 @@ END {
   # A gate shipped and not back in the roadmap is shipped; its stage comes from its done entry.
   for (i = 1; i <= nd; i++) {
     d = dorder[i]
+    # A demo of a whole stage belongs to that stage and is never a gate: the newest one is kept.
+    if (d in dsd) {
+      if (!(d in gstate)) delete known[d]
+      if (dstage[d] != "" && (s = addstage(dstage[d])) != "") sdemo[s] = d
+      continue
+    }
     if (d in gstate) continue
     newgate(d, dstage[d] == "" ? "" : addstage(dstage[d]), "shipped")
   }
@@ -297,7 +314,10 @@ END {
   if (arch != "") sl = sl (sl == "" ? "" : ",") link("Architecture", arch)
   for (i = 1; i <= ns; i++) {
     s = sorder[i]
-    emit("stage:" s, "stage", sname[s], rank(sstate[s]) ? sstate[s] : "shipped", "", "[]", "", s, sl, sbody[s])
+    if (s in sdemo) {
+      d = sdemo[s]
+      emit("stage:" s, "stage", sname[s], rank(sstate[s]) ? sstate[s] : "shipped", "", "[]", dacc[d], s, sl, trim(sbody[s]) (trim(sbody[s]) == "" ? "" : "\n\n") trim(dbody[d]), dby[d], ddate[d])
+    } else emit("stage:" s, "stage", sname[s], rank(sstate[s]) ? sstate[s] : "shipped", "", "[]", "", s, sl, sbody[s])
   }
   for (i = 1; i <= ng; i++) {
     s = gorder[i]; state = gstate[s]; links = ""

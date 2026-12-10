@@ -20,6 +20,12 @@
 #   sh release-check.sh --install [project-dir]   copy this file to scripts/serial-build/
 #   sh release-check.sh --version
 #
+# An entry of docs/done.md that records the owner's demo of a whole stage (ship-gate.sh
+# --stage-demo; it carries a "Stage demo: <name>" line) is not a gate. It is checked like every
+# entry (its checksum, its Accepted line), but it is not counted as shipped, raises no version
+# number, and has no section in the notes: with only such entries since the tag, there is
+# nothing to release.
+#
 # The version: the previous tag's [prefix]vX.Y.Z (see tagp below) with the minor number raised when any gate since shipped
 # from a stage other than "regressions", else the patch number; v0.1.0 when there is none.
 # Exit 0: releasable. 1: refused, each reason on stderr (the commit has a gate in flight; a done
@@ -28,7 +34,7 @@
 # 2: usage (an unknown tag or commit, no ledger, not a git repository).
 set -eu
 
-VERSION=3
+VERSION=4
 case "${1:-}" in
   --version) echo "$VERSION"; exit 0 ;;
   --install)
@@ -112,6 +118,8 @@ while IFS="$(printf '\t')" read -r k slug sum; do
   if [ -z "$words" ]; then
     echo "release-check: $slug has no Accepted line, so nobody accepted it" >&2; problems=$((problems + 1)); continue
   fi
+  # The owner's demo of a stage: recorded and checked, but no gate shipped with it.
+  if grep -q '^Stage demo: ' "$e"; then continue; fi
   shipped=$((shipped + 1))
   stage=$(sed -n 's/^Stage: //p' "$e" | head -n 1)
   [ "$stage" = regressions ] || minor=1

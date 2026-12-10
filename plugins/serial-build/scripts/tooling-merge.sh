@@ -24,18 +24,29 @@
 #   During-Gate: <gate>. The owner said, <date>: "<their words>"
 # so the history shows which merges went in under a gate, and on whose word.
 #
-# Whatever is recorded, a merge during a gate is refused when it would spoil that gate:
-#   - while a red run is in progress in this checkout (the red lock is held, for this project
-#     or another project sharing the checkout): a merge moves the commit, and red-guard.sh
-#     verify voids a run whose commit moved. The pass waits for the run to be filed;
+# Whatever is recorded, a merge is refused when it would spoil the gate in flight:
+#   - while a red run is out and the branch changes the code that run is attacking. Nothing
+#     voids a red run now and nobody is locked out of the checkout: the red-breaker works in a
+#     clone cut at a recorded commit (red-guard.sh snapshot), and red-file.sh files the run as
+#     a verdict on that commit. But a first run is filed as a partial run when a tracked file
+#     of the project, outside docs/ and the test paths, differs from that commit, and a partial
+#     run counts only together with the run after it. So a merge that changes such a file
+#     while the run is out costs the gate a second red run, and the same merge made once the
+#     run is filed costs nothing: the pass waits for the filing. A branch that changes only
+#     docs, tests, or other folders of the repository moves nothing the run attacked, and
+#     merges while the run is out. The same holds for each other project of the checkout that
+#     has a run out: the merge waits only when the branch changes that project's code;
 #   - while the project has uncommitted work: the merge would land in the middle of a
 #     build, and undoing a merge whose proofs then fail would lose that work;
 #   - when the branch changes what belongs to the gate: docs/plan.md, docs/done.md, the red
-#     lane's filed output for the gate, or a test its red record pins.
+#     lane's filed output for the gate, or a test its red record pins (a red test is pinned
+#     until its gate ships, red-pins.sh).
 # What a merge during a gate does change, by the rules that already hold: files outside
 # docs/ moved, so red-status.sh computes the gate's red verdict again on the merged tree
-# (each finding's test must still pass there), and the demo brief's and the agent demo's
-# marks, when set, are stale until /serial-build:demo-brief verifies the merged code.
+# (each finding's test must still pass there), and what was verified on the commit before
+# it is stale: the demo brief's and the agent demo's marks until /serial-build:demo-brief
+# verifies the merged code (a gate the owner demos), and a pass of the proofs recorded by
+# run-proofs.sh --plan, which ship-gate.sh then runs again (a "Demo by: agent" gate).
 #
 # Under a project's own roadmap layout ("driver.next"), the active gate is still read from
 # docs/plan.md alone. Run from the project root.
@@ -75,11 +86,32 @@ esac
 [ -n "$branch" ] || branch=$(sb_branch tooling-fix)
 git show-ref -q --verify "refs/heads/$branch" || refuse "there is no branch $branch, so no pass is built and waiting to merge"
 
-# A red run in flight in this checkout, for this project or one that shares the checkout.
-top=$(git rev-parse --show-toplevel)
+# A red run that is out, for this project or one that shares the checkout, and the tracked
+# files the branch changes that the run would be filed as not having attacked: those
+# red-guard.sh verify lists once they differ from the run's commit (the project's own, outside
+# docs/ and its test paths). would_move ROOT prints them for the project at ROOT, nothing when
+# no run of its is out.
+would_move() (
+  SB_AT=$1; sb_load_config || SB_CFG=
+  cd "$1" 2>/dev/null || exit 0
+  [ -f "$(sb_state_dir)/red-snapshot" ] || exit 0
+  all=$(git -c core.quotePath=false diff --name-only --relative "HEAD...$branch" -- 2>/dev/null | grep -v '^docs/' | sed '/^$/d')
+  if [ -n "$all" ] && [ "$(sb_count "$SB_CFG" red.test_paths)" -gt 0 ]; then
+    tests=$(printf '%s\n' "$all" | sb_filter "$SB_CFG" red.test_paths)
+    [ -z "$tests" ] || all=$(printf '%s\n' "$all" | grep -vxF -e "$tests")
+  fi
+  printf '%s' "$all"
+)
+# The checkout's top as this project's path reaches it, so each project is named the way its
+# own scripts name it (the run's record is kept under that name).
+below=$(git rev-parse --show-prefix); below=${below%/}
+top=$SB_ROOT; [ -z "$below" ] || top=${SB_ROOT%"/$below"}
 red=$( { printf '%s\n' "$SB_ROOT"; sb_projects "$top"; } | LC_ALL=C sort -u | while IFS= read -r _r; do
-  SB_ROOT=$_r; _l=$(sb_red_lock) && [ -f "$_l" ] && printf '%s ' "$_r"; done)
-[ -z "$red" ] || refuse "a red run is in progress in this checkout (the red lock is held for ${red% }). A merge moves the commit, and red-guard.sh verify voids a run whose commit moved, so the pass waits: merge once /serial-build:red has filed that run"
+  _m=$(would_move "$_r"); [ -n "$_m" ] || continue
+  printf '%s (cut from %s): %s; ' "$_r" "$(SB_ROOT=$_r; head -n 1 "$(sb_state_dir)/red-snapshot" | cut -c 1-7)" \
+    "$(printf '%s\n' "$_m" | awk 'NR <= 5 { printf "%s%s", (NR > 1 ? ", " : ""), $0 } END { if (NR > 5) printf ", and %d more", NR - 5 }')"
+done)
+[ -z "$red" ] || refuse "a red run is out, and the branch $branch changes code it is attacking: ${red%; }. Nothing would void the run, but red-file.sh would file it as a partial run, which counts only together with the run after it, so the gate would pay for a second red run. The pass waits: merge once /serial-build:red has filed that run (only a run whose session died is dropped, with red-guard.sh abort)"
 
 trailer=
 if [ -z "$gate" ]; then
@@ -112,5 +144,5 @@ if ! git merge -q --no-ff "$branch" -m "$message" ${trailer:+-m "$trailer"} >/de
   refuse "git could not merge $branch cleanly, and the attempt is undone; nothing is merged. Bring the branch up to the project's commit in its own worktree, have the change reviewed again, and run this again"
 fi
 echo "tooling-merge: $branch is merged at $(git rev-parse --short HEAD): $why."
-[ -z "$gate" ] || echo "tooling-merge: files outside docs/ may have moved under $gate: its red verdict is computed again on the merged tree, and its demo marks, when set, are stale until /serial-build:demo-brief verifies this code. sh \"$SB_PLUGIN/scripts/next-step.sh\" names the step."
+[ -z "$gate" ] || echo "tooling-merge: files outside docs/ may have moved under $gate: its red verdict is computed again on the merged tree, and what was verified on the commit before is stale: its demo marks, when set, until /serial-build:demo-brief verifies this code, and a recorded pass of its proofs (run-proofs.sh --plan), which ship-gate.sh then runs again. sh \"$SB_PLUGIN/scripts/next-step.sh\" names the step."
 exit 0

@@ -1523,10 +1523,14 @@ script "$tm" tooling-merge.sh check
 expect "even so, never into uncommitted work" 1 "uncommitted work in this checkout (src/app.py)"
 git -C "$tm" checkout -q -- src/app.py
 script "$tm" red-guard.sh snapshot
+script "$tm" tooling-merge.sh check
+expect "a red run that is out holds no merge that changes only tests: nothing is locked, and the run attacked the code that stays (item 10)" 0 "may merge now"
+echo 'x = 2' > "$WORK/tm-wt/src/app.py"; commit "$WORK/tm-wt" "and a change to the code under attack"
 script "$tm" tooling-merge.sh merge "Tooling fix: json-parser-crash"
-expect "even so, never while a red run is in flight: a moved commit would void it" 1 "a red run is in progress"
-check "(the run was not voided: the commit did not move and the lock is still held)" '[ "$(git -C "$tm" rev-parse HEAD)" = "$tm_head" ]'
-script "$tm" red-guard.sh verify; expect "(that red run verifies clean)" 0 "nothing but tests changed"
+expect "even so, never a merge that changes the code a red run that is out is attacking: the run would be filed as a partial run, and the gate would pay for a second one" 1 "would file it as a partial run"
+check "(the refusal names the file and the commit the run was cut from, and nothing was merged)" 'printf "%s" "$out" | grep -q ": src/app.py\. " && printf "%s" "$out" | grep -q "(cut from $(printf "%s" "$tm_head" | cut -c 1-7))" && [ "$(git -C "$tm" rev-parse HEAD)" = "$tm_head" ]' "$out"
+script "$tm" red-guard.sh verify; expect "(that red run still stands on the code that is here)" 0 "so the run attacked the code that is here"
+git -C "$WORK/tm-wt" reset -q --hard HEAD~1
 printf '# first-gate\n\nAcceptance: anything at all.\n' > "$WORK/tm-wt/docs/plan.md"; commit "$WORK/tm-wt" "and the gate's plan, rewritten"
 script "$tm" tooling-merge.sh check
 expect "even so, never a branch that changes the active gate's plan" 1 "changes what belongs to first-gate"
@@ -1535,7 +1539,9 @@ git -C "$WORK/tm-wt" reset -q --hard HEAD~1
 script "$tm" tooling-merge.sh merge "Tooling fix: json-parser-crash, a blank key is refused"
 expect "the pass merges during the gate on the recorded words" 0 "is merged at"
 check "the merge commit carries the owner's words, and the fix is in" 'git -C "$tm" log -1 --format=%B | grep -qx "During-Gate: first-gate. The owner said, $(date +%Y-%m-%d): \"Merge while a gate is in flight; this overrides the skill for this pass.\"" && git -C "$tm" log -1 --format=%s | grep -qx "Tooling fix: json-parser-crash, a blank key is refused" && [ "$(git -C "$tm" rev-list --parents -n 1 HEAD | wc -w | tr -d " ")" -eq 3 ] && grep -q "blank key" "$tm/tests/check.sh"' "$(git -C "$tm" log -1 --format=%B)"
-check "the merge says what it left for the gate to verify again" 'printf "%s" "$out" | grep -q "red verdict is computed again" && printf "%s" "$out" | grep -q "demo marks"' "$out"
+check "the merge says what it left for the gate to verify again: the red verdict, the demo marks, a recorded pass of the proofs" 'printf "%s" "$out" | grep -q "red verdict is computed again" && printf "%s" "$out" | grep -q "demo marks" && printf "%s" "$out" | grep -q "run-proofs.sh --plan"' "$out"
+script "$tm" red-guard.sh verify; expect "the red run that was out through that merge is not void and not partial: only a test moved under it" 0 "so the run attacked the code that is here"
+script "$tm" red-guard.sh abort
 ns_plan | sed 's/^# first-gate/# second-gate/' > "$tm/docs/plan.md"; commit "$tm" "Plan: second-gate"
 script "$tm" tooling-merge.sh check
 expect "the words end with the gate they were given for: the next gate needs them again" 1 "allowed a merge during first-gate, which is no longer the active gate"
@@ -1553,7 +1559,11 @@ commit "$tmm" "two projects"
 git -C "$tmm" branch -q serial-build/apps-web/tooling-fix
 script "$tmm/apps/api" red-guard.sh snapshot
 script "$tmm/apps/web" tooling-merge.sh check
-expect "in a repository of several projects, another project's red run in the same checkout holds the merge too" 1 "a red run is in progress in this checkout"
+expect "in a repository of several projects, another project's red run holds nothing here: the branch changes none of its code" 0 "serial-build/apps-web/tooling-fix may merge now"
+(cd "$tmm" && git checkout -q serial-build/apps-web/tooling-fix && echo 'exit 0' > apps/api/tool.sh && git add -A && git commit -qm "a fix that reaches into the other project" && git checkout -q -)
+script "$tmm/apps/web" tooling-merge.sh check
+expect "but a branch that changes that project's code waits for its run to be filed" 1 "apps/api (cut from"
+check "(the refusal names the file of that project the run would not have attacked)" 'printf "%s" "$out" | grep -q ": tool.sh\. "' "$out"
 script "$tmm/apps/api" red-guard.sh abort
 script "$tmm/apps/web" tooling-merge.sh check
 expect "(and the project's own branch name is the default)" 0 "serial-build/apps-web/tooling-fix may merge now"
@@ -1796,7 +1806,7 @@ export FAKE_PLAN="$order_plan"
 dq2="$WORK/dq2"; rm -rf "$dq2"; ns_project "$dq2"; : > "$FAKE_LOG"
 drive "$dq2" --until first-gate --budget 5
 expect "with no confirmed brief listing it, a draft proposing an agent's demo stops for the owner's yes (the owner's answer)" 2 "the brief you confirmed did not list it"
-check "(the order says no gate is accepted on an agent's demo)" 'printf "%s" "$out" | grep -q "Gates accepted on an agent.s demo: none"' "$out"
+check "(the order says the brief leaves no gate without a demo)" 'printf "%s" "$out" | grep -q "Demo by: agent, accepted on their proofs): none"' "$out"
 script "$dq2" advance.sh --stop-order
 script "$dq2" plan-draft.sh drop first-gate
 drive "$dq" --dry-run --until first-gate --budget 5
@@ -1874,7 +1884,7 @@ check "the commit session is told the rule: commit the gate's work, leave the re
 check "the run's last line names each file it left" 'printf "%s\n" "$out" | tail -n 1 | grep -q "^advance: new files left untracked in this run, by rule .*: notes.txt$"' "$out"
 unset FAKE_MODE
 script "$du" next-step.sh; expect "a file left by rule no longer holds the red lane" 0 "step: red"
-script "$du" red-guard.sh snapshot; expect "nor is it uncommitted work to the red guard" 0 "the red lock is held"
+script "$du" red-guard.sh snapshot; expect "nor is it uncommitted work to the red guard, which cuts the run's commit with the file still there" 0 "snapshot at $(git -C "$du" rev-parse HEAD)"
 script "$du" red-guard.sh abort
 rm "$du/notes.txt"
 printf '%s' "$ns_red" >> "$du/docs/plan.md"; commit "$du" "Red: first-gate, 0 findings"; to_demo "$du"
@@ -2082,7 +2092,7 @@ expect "a build that changed a decision record, an open question and the roadmap
 check "(the build, the red lane and the brief ran, in that order)" '[ "$(sed -n "s/^-p \([^ ]*\).*/\1/p" "$FAKE_LOG" | tr "\n" " ")" = "Continue /serial-build:red /serial-build:demo-brief " ]' "$(cut -c 1-60 "$FAKE_LOG")"
 check "the hold lists apart what the plan did not order, first, and what it did" 'printf "%s\n" "$out" | grep -A1 "^Not in the approved plan (read these first):$" | grep -qx "docs/roadmap.md" && printf "%s\n" "$out" | grep -A2 "^Ordered by the approved plan:$" | grep -qx "docs/decisions/2026-10-02-guest-greeting.md" && printf "%s\n" "$out" | grep -A2 "^Ordered by the approved plan:$" | grep -qx "docs/open.md"' "$out"
 check "the stop at the demo says the hold must be read and cleared before anything ships" 'printf "%s" "$out" | grep -q "Before anything ships, the owner also reads"' "$out"
-check "the owner is told of the hold when it begins, and again only where the driver stops" '[ "$(grep -c . "$NOTE")" -eq 2 ] && sed -n 1p "$NOTE" | grep -q "the red lane and the demo go on meanwhile" && sed -n 2p "$NOTE" | grep -q "^Run the steps left for you.*Before it ships"' "$(cat "$NOTE")"
+check "the owner is told of the hold when it begins, and again only where the driver stops" '[ "$(grep -c . "$NOTE")" -eq 2 ] && sed -n 1p "$NOTE" | grep -q "the red lane and the steps before acceptance go on meanwhile" && sed -n 2p "$NOTE" | grep -q "^Run the steps left for you.*Before it ships"' "$(cat "$NOTE")"
 script "$hp" ship-gate.sh first-gate --accepted "Yes, it greets me by name."
 expect "nothing ships while the hold stands, even on the owner's acceptance" 1 "does not ship yet: a build session changed what only the owner decides"
 check "(the refusal names the command that clears the hold and runs nothing)" 'printf "%s" "$out" | grep -q -- "advance.sh\" --reviewed --max-steps 0" && [ -f "$hp/docs/plan.md" ] && [ ! -s "$hp/docs/done.md" ]' "$out"
@@ -2270,6 +2280,10 @@ check "its done entry carries the mark, under its Stage line" 'grep -A2 "^Stage:
 commit "$ag" "Handoff: second-gate"
 script "$ag" next-step.sh owed
 expect "next-step.sh owed names the stage" 0 "Owed: the owner's demo of the stage one, whose last gate has shipped"
+hook "$ag" session-start.sh '{"session_id":"s7","source":"startup"}'
+check "session start names the stage whose demo is owed, how its brief is written, and that it holds no gate" 'printf "%s" "$out" | grep -q "every gate of the stage one has shipped, and the owner owes one demo of the whole stage. It holds no gate" && printf "%s" "$out" | grep -q "/serial-build:demo-brief stage one writes its brief"' "$out"
+script "$ag" status.sh
+check "and so does status" 'printf "%s" "$out" | grep -q "^Stage demo owed by Ada, every gate of the stage having shipped: one\. It holds no gate"' "$out"
 script "$ag" next-step.sh
 expect "the owed demo holds no step that needs no owner: the next stage's gate is still written out" 0 "step: intake"
 check "(the step carries the demo as owed)" 'printf "%s" "$out" | grep -q "^owed: the owner.s demo of the stage one"' "$out"
@@ -2293,12 +2307,26 @@ script "$ag" ship-gate.sh --stage-demo one --accepted "Standing order of 2026-01
 expect "a stage is accepted only by the owner's own words, never an order's" 1 "a stage's demo is the owner's own"
 script "$ag" ship-gate.sh --stage-demo one --accepted "Demo by: agent, in the plan the owner approved: the stage passed."
 expect "nor on proofs" 1 "a stage's demo is the owner's own"
+script "$ag" gate-items.sh; gi_before=$out
 script "$ag" ship-gate.sh --stage-demo one --accepted "She is greeted and seen off by name."
 expect "the owner's sentence records the stage's demo as the stage's entry in done" 0 "the owner's demo of the stage one is recorded in docs/done.md as stage-demo-one"
 check "the entry names the stage, its gates, the brief and the owner's words" 'grep -qx "## stage-demo-one" "$ag/docs/done.md" && grep -qx "Stage demo: one" "$ag/docs/done.md" && grep -qx "Gates: first-gate, second-gate" "$ag/docs/done.md" && grep -q "^Manual: Ada ran one demo of the stage .*stage-demo-one-" "$ag/docs/done.md" && grep -qx "Accepted: \"She is greeted and seen off by name.\"" "$ag/docs/done.md"' "$(cat "$ag/docs/done.md")"
 script "$ag" check-canon.sh
 check "(an entry the canon check accepts)" 'printf "%s" "$out" | grep -q "^PASS  every done entry is as ship-gate.sh wrote it" && printf "%s" "$out" | grep -q "^PASS  every done entry has Date"' "$out"
 commit "$ag" "Stage demo: one"
+script "$ag" gate-items.sh
+check "to the mirrors the stage's demo is not a shipped gate: it makes no item, the stage keeps its two shipped gates, and every item but the stage's keeps its bytes" '! printf "%s" "$out" | grep -q "\"key\":\"gate:stage-demo-one\"" && [ "$(printf "%s\n" "$out" | grep -c "\"state\":\"shipped\",\"parent\":\"stage:one\"")" -eq 2 ] && [ "$(printf "%s\n" "$out" | grep -v "\"key\":\"stage:one\"")" = "$(printf "%s\n" "$gi_before" | grep -v "\"key\":\"stage:one\"")" ]' "$(printf '%s\n' "$out" | cut -c 1-160)"
+check "the stage's item carries it: the owner's words, who they are, and the entry in its body" 'gi_line stage:one | grep -q "\"acceptance\":\"She is greeted and seen off by name.\"" && gi_line stage:one | grep -q "\"accepted_by\":\"Ada\"" && gi_line stage:one | grep -q "Stage demo: one" && printf "%s\n" "$gi_before" | grep "\"key\":\"stage:one\"" | grep -q "\"acceptance\":null"' "$(gi_line stage:one)"
+script "$ag" status.sh
+check "status lists the two gates as shipped, no stage demo among them, and nothing as owed any more" 'printf "%s" "$out" | grep -q "^  - first-gate" && printf "%s" "$out" | grep -q "^  - second-gate" && ! printf "%s" "$out" | grep -q "stage-demo-one" && ! printf "%s" "$out" | grep -q "^Stage demo owed"' "$out"
+(cd "$ag" && git tag v0.1.0 HEAD~1 && git tag v0.2.0 HEAD)
+script "$ag" release-check.sh v0.1.0
+expect "a stage's demo recorded since the last release is no gate shipped: nothing to release, and no version raised" 3 "nothing to release"
+script "$ag" release-check.sh none
+check "and it has no section in a release's notes, which carry the two gates" '[ "$code" = 0 ] && [ "$(printf "%s\n" "$out" | grep -c "^## ")" -eq 2 ] && printf "%s" "$out" | grep -q "^## first-gate" && printf "%s" "$out" | grep -q "^## second-gate"' "$code $out"
+script "$ag" gate-items.sh --releases
+check "nor is it a release's gate: the tag that added only the stage's demo is no release item" 'gi_line release:v0.1.0 | grep -q "\"gates\":\[\"gate:first-gate\",\"gate:second-gate\"\]" && ! printf "%s" "$out" | grep -q "release:v0.2.0"' "$(printf '%s\n' "$out" | grep '"kind":"release"')"
+(cd "$ag" && git tag -d v0.1.0 v0.2.0 >/dev/null)
 script "$ag" next-step.sh
 expect "once recorded, the plan to approve is the step again" 2 "step: gate"
 check "(and nothing is owed)" '! printf "%s" "$out" | grep -q "^owed:"' "$out"
@@ -2315,6 +2343,19 @@ script "$ag2" next-step.sh
 expect "with nothing left to run, the owed stage demo is the step, not \"none\"" 2 "step: stage-demo"
 printf '\n### late-gate\n\nBuilds: one more.\n' >> "$ag2/docs/roadmap.md"; commit "$ag2" "a gate added to the finished stage"
 script "$ag2" next-step.sh owed; silent "a stage that got a gate again owes no demo until that gate ships"
+
+echo "-- recommendations taken at a plan's approval are copied into the done entry, where the owner finds them (throughput pass, item 9)"
+check "a plan with no Taken line ships an entry with none" '! grep -q "^Taken: " "$ag2/docs/done.md"'
+tk="$WORK/tk"; ns_project "$tk"
+tk_line='Taken: guest-name: "refuse it, as the gate is written." Taken on its recommendation under the standing order of 2026-12-01; not answered by the owner, who may overrule it through /serial-build:intake.'
+{ agent_plan | awk -v t="$tk_line" -v u="Taken: trim-name: \"yes.\" Taken on its recommendation under the standing order of 2026-12-01; not answered by the owner, who may overrule it through /serial-build:intake." 'NR == 2 { print; print t; print ""; print u; print ""; next } { print }'; printf '%s' "$ns_red"; printf '\nTaken: not-one: a line in the red record that only looks like one.\n'; } > "$tk/docs/plan.md"; commit "$tk" "Plan: first-gate, approved under an order, built and attacked"
+script "$tk" ship-gate.sh first-gate --accepted "It greets me by name."
+expect "a gate whose plan carries Taken lines ships, and says how many recommendations were taken without the owner" 0 "2 recommendation(s) were taken at this plan's approval under a standing order"
+check "each Taken line of the plan's top block is in the done entry, word for word, after the accepting words, and nothing from a later section" 'grep -qxF "$tk_line" "$tk/docs/done.md" && [ "$(grep -c "^Taken: " "$tk/docs/done.md")" -eq 2 ] && [ "$(awk "/^Accepted by: /{a = NR} /^Taken: guest-name/{t = NR} END {print (a && t > a) ? 1 : 0}" "$tk/docs/done.md")" -eq 1 ]' "$(cat "$tk/docs/done.md")"
+script "$tk" check-canon.sh
+check "(inside the entry's checksum: the canon check accepts it)" 'printf "%s" "$out" | grep -q "^PASS  every done entry is as ship-gate.sh wrote it"' "$out"
+script "$tk" gate-items.sh
+check "(and the mirrors carry them in the shipped gate's body)" 'gi_line gate:first-gate | grep -q "Taken: guest-name: "' "$(gi_line gate:first-gate)"
 
 echo "-- the driver ships a Demo by: agent gate on its proofs with no order, and stops for an unread change (throughput pass, item 7)"
 da="$WORK/da"; ns_project "$da"
@@ -2539,7 +2580,7 @@ check "the breaker carries the rules against re-pins (issue 3)" 'grep -q "One fi
 check "intake folds a cleanup-only finding into the next product gate, stating the cost (issue 5)" 'grep -q "^f. \*\*Cleanup only\*\*" "$P/skills/intake/SKILL.md" && grep -q "blocks that" "$P/skills/intake/SKILL.md"'
 check "intake queues check-tooling cleanup for its own fix pass, never folding it into a product gate (issue 26)" 'grep -q "Cleanup on check tooling is never folded into a product gate" "$P/skills/intake/SKILL.md" && grep -q "## Tooling fixes" "$P/skills/intake/SKILL.md" && grep -q "/serial-build:tooling-fix" "$P/skills/intake/SKILL.md"'
 check "the tooling fix pass works in a worktree, is reviewed, and merges through the script that decides whether it may (issue 26; throughput pass, item 6)" 'grep -q "git worktree add -b \"\$b\" \"\$wt\" HEAD" "$P/skills/tooling-fix/SKILL.md" && grep -q "serial-build:adversarial-reviewer" "$P/skills/tooling-fix/SKILL.md" && grep -q "tooling-merge.sh\" check \"\$b\"" "$P/skills/tooling-fix/SKILL.md" && grep -q "tooling-merge.sh\" merge " "$P/skills/tooling-fix/SKILL.md" && grep -q "Never merge the" "$P/skills/tooling-fix/SKILL.md" && grep -q "run-proofs.sh" "$P/skills/tooling-fix/SKILL.md" && grep -q "A tooling fix pass" "$P/agents/red-fixer.md"'
-check "the tooling-fix skill records only the owner's own words for a merge during a gate, and says what such a merge must not do" 'grep -q "allow --said \"<the owner.s words, verbatim>\"" "$P/skills/tooling-fix/SKILL.md" && grep -q "Never record a paraphrase" "$P/skills/tooling-fix/SKILL.md" && grep -q "A red run in flight" "$P/skills/tooling-fix/SKILL.md" && grep -q "Never .red-guard.sh abort. a live run" "$P/skills/tooling-fix/SKILL.md" && grep -q "are never a tooling fix.s to change" "$P/skills/tooling-fix/SKILL.md"'
+check "the tooling-fix skill records only the owner's own words for a merge during a gate, and says what such a merge must not do" 'grep -q "allow --said \"<the owner.s words, verbatim>\"" "$P/skills/tooling-fix/SKILL.md" && grep -q "Never record a paraphrase" "$P/skills/tooling-fix/SKILL.md" && grep -q "A red run that is out, when the branch changes the code it is attacking" "$P/skills/tooling-fix/SKILL.md" && grep -q "filed as a partial run" "$P/skills/tooling-fix/SKILL.md" && grep -q "Never .red-guard.sh abort. a live run" "$P/skills/tooling-fix/SKILL.md" && grep -q "are never a tooling fix.s to change" "$P/skills/tooling-fix/SKILL.md"'
 check "the gate template writes a recommendation where a script reads it, and marks a question no recommendation settles (throughput pass, item 9)" 'grep -q "^- <slug>: <the question, why it matters>. Recommendation: <what to do, and why> | none$" "$P/skills/gate/SKILL.md" && grep -q "Owner only (<spend | destructive | floor>): <why>" "$P/skills/gate/SKILL.md" && grep -q "When unsure whether a question is one of those, mark it" "$P/skills/gate/SKILL.md" && grep -q "Owner only (<spend | destructive | floor>): <why>" "$P/skills/intake/references/formats.md" && grep -q "Do not write the plan.s .Taken:. lines" "$P/skills/gate/SKILL.md" && grep -q "Never write$" "$P/skills/advance/SKILL.md"'
 check "handoff starts the next gate's draft without asking, and never a building session (issue 6)" 'grep -q "start drafting it" "$P/skills/handoff/SKILL.md" && grep -q "without asking" "$P/skills/handoff/SKILL.md" && grep -q "Never launch a background session that builds" "$P/skills/handoff/SKILL.md"'
 check "gate takes a waiting draft through the delta check (issue 4)" 'grep -q "plan-draft.sh delta" "$P/skills/gate/SKILL.md" && grep -q "\-\-draft <gate-slug>" "$P/skills/gate/SKILL.md"'
@@ -2634,6 +2675,15 @@ bad_json=$(printf '%s\n' "$out" | while IFS= read -r l; do printf '%s' "$l" | LC
 check "every line is one valid JSON document" '[ -z "$bad_json" ]' "$bad_json"
 script "$gi" gate-items.sh
 check "a second run over the same ledger prints the same bytes, so a projector writes nothing" '[ "$out" = "$first_out" ]'
+# The fixture is what the emitter of 0.18.0 printed over this same ledger, which holds no stage demo.
+check "over a ledger with no stage demo the emitter prints, byte for byte, what 0.18.0 printed, so the GitHub and Plane mirrors do not churn" 'printf "%s\n" "$first_out" | cmp -s - "$FIX/gate-items-0.18.0.jsonl"' "$(printf '%s\n' "$first_out" | diff - "$FIX/gate-items-0.18.0.jsonl" | cut -c 1-300 | head -n 6)"
+gis="$WORK/gate-items-stage"; cp -R "$gi" "$gis"
+printf '\n## stage-demo-first-steps\n\nDate: 2026-12-10\n\nStage: First steps\n\nStage demo: First steps\n\nSummary: The demo of the whole stage First steps, run by Ada once its last gate had shipped.\n\nGates: old-shipped\n\nManual: Ada ran one demo of the stage on the running product.\n\nAccepted: "The whole stage works."\nAccepted by: Ada\n\n<!-- ship-gate 5-6 -->\n' >> "$gis/docs/done.md"
+script "$gis" gate-items.sh
+check "an entry that records the owner's demo of a stage is no gate: it makes no item, and every gate's item keeps its bytes" '! printf "%s" "$out" | grep -q "\"key\":\"gate:stage-demo" && [ "$(printf "%s\n" "$out" | grep -v "\"key\":\"stage:first-steps\"")" = "$(grep -v "\"key\":\"stage:first-steps\"" "$FIX/gate-items-0.18.0.jsonl")" ]' "$(printf '%s\n' "$out" | cut -c 1-120)"
+check "it is shown on its stage's item: the owner's words, who they are, the date, and the entry at the end of the body" 'gi_line stage:first-steps | grep -q "\"acceptance\":\"The whole stage works.\",\"stage\":\"first-steps\",\"accepted_by\":\"Ada\",\"accepted_on\":\"2026-12-10\"" && gi_line stage:first-steps | grep -q "\"body\":\"Goal: the command greets a person.\\\\n\\\\nDate: 2026-12-10.*Stage demo: First steps.*Accepted by: Ada\"}$"' "$(gi_line stage:first-steps)"
+bad_json=$(printf '%s\n' "$out" | while IFS= read -r l; do printf '%s' "$l" | LC_ALL=C awk -f "$S/json.awk" >/dev/null 2>&1 || printf '%s\n' "$l"; done)
+check "(and every line is still one valid JSON document)" '[ -z "$bad_json" ]' "$bad_json"
 printf '\n### old-shipped\n\nDepends on: none.\n\nAcceptance: again.\n' >> "$gi/docs/roadmap.md"
 script "$gi" gate-items.sh
 check "a shipped gate moved back to the roadmap is open again, once" '[ "$(printf "%s\n" "$out" | grep -c "\"key\":\"gate:old-shipped\"")" = 1 ] && gi_line gate:old-shipped | grep -q "\"state\":\"ready\""'
