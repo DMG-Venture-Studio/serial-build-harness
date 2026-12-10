@@ -6,6 +6,10 @@
 # Reads the "## Red" section of docs/plan.md (see red-record.awk for the rows):
 #
 #   Red run: <date>, <N> attempts, <F> findings. Source: `<raw output's slug>`.
+#     (then, as red-file.sh writes them: "Delta run." or "Partial run.", the lanes
+#     skipped, "Cut from `<commit>`." naming the commit the run is a verdict on,
+#     "Code moved while it ran: ..." when the project's code differed from that
+#     commit at filing, which makes it a partial run, and its cost)
 #
 #   - red-<slug>: <what breaks>. Test: `<path>@<git blob>`. Reproduce: `<command>`.
 #     (a finding may wrap onto indented lines)
@@ -23,7 +27,8 @@
 # marked "Partial run." counts together with the run after it.
 #
 # A finding is resolved only when all hold: its test file exists with the content
-# recorded (the latest re-pin's blob, else the finding's); its bullet is unchanged
+# recorded (the latest re-pin's blob, else the finding's: the pin, which holds
+# until the gate ships and no longer, see red-pins.sh); its bullet is unchanged
 # since the commit that recorded it; and its Reproduce command passes. Demote and
 # re-pin lines count only when introduced by a commit their script made. History
 # is searched only since the current docs/plan.md was added, so a red slug reused
@@ -233,7 +238,7 @@ for slug in $(rows FIND | cut -f 3 | awk '!seen[$0]++'); do
   elif [ ! -f "$path" ]; then
     why="its test $path is gone; deleting a red test does not fix the bug"
   elif [ "$(git hash-object "$path" 2>/dev/null)" != "$blob" ]; then
-    why="its test $path changed since it was recorded; fix the code, not the test (a test that must change is re-pinned with red-repin.sh)"
+    why="its test $path changed since it was recorded, and it is pinned until the gate ships; fix the code, not the test (a test that must change is re-pinned with red-repin.sh)"
   elif [ -z "$cmd" ]; then
     why="no Reproduce: \`command\`, so nothing can show it fixed"
   fi

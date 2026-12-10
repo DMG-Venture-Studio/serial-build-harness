@@ -55,7 +55,7 @@ sb_checkout_top() {
 # sb_root_of PATH: as sb_find_root, except for a file in an agent's worktree
 # (<folder>/.claude/worktrees/<name>/..., where Claude Code puts a subagent's isolated checkout,
 # such as the red-breaker's). That file belongs to the project of the same path in the checkout
-# holding the worktree, so the red fence and the red lock act for that project. A session that
+# holding the worktree, so a hook acts for that project. A session that
 # itself runs in the worktree (claude --worktree) keeps the worktree's own copy.
 sb_root_of() {
   _sb_p=$1
@@ -237,11 +237,12 @@ sb_session_file() {
   printf '%s/serial-build-%s/session-%s\n' "${_sb_dir%/}" "$(id -u)" "$1"
 }
 
-# The red lock's marker, for SB_ROOT. It lives in the repository's shared .git
-# (in a folder red-guard.sh does not watch), not the temp folder, because it is
-# written by a script the session runs and read by a hook, and the two need not
-# see the same TMPDIR. Keyed by the project's physical path, so another worktree
-# of the same repository (a plan drafted ahead) is not locked. Status 1 outside git.
+# The path the red lock's marker had up to 0.18.0. Nothing takes that lock now (the red-breaker
+# works in a clone outside the project, so nobody has to be kept out of the checkout), and
+# red-guard.sh removes a marker an older version left. The path stays because the review hold,
+# the standing order, the spend record and the proof marker are kept beside it, under the same
+# key: the repository's shared .git (kept across reboots, and one per project whichever
+# worktree asks), keyed by the project's physical path. Status 1 outside git.
 sb_red_lock() {
   _sb_c=$(cd "$SB_ROOT" 2>/dev/null && cd "$(git rev-parse --git-common-dir 2>/dev/null)" 2>/dev/null && pwd -P) || return 1
   [ -n "$_sb_c" ] || return 1
@@ -375,9 +376,10 @@ sb_proof_running() {
   sb_marker_live "$_sb_m"
 }
 
-# The marker stop-checks.sh holds while it runs a checks.on_stop rule, so
-# red-guard.sh snapshot --wait can wait on the suite by its pid, which no
-# process-list pattern can match by mistake (the waiter's own command among them).
+# The marker stop-checks.sh holds while it runs a checks.on_stop rule, so a
+# script can wait on the suite by its pid, which no process-list pattern can
+# match by mistake (the waiter's own command among them). Nothing waits on it
+# now: the red snapshot did, while a cache the suite wrote could void a red run.
 sb_suite_marker() { printf '%s/stop-suite\n' "$(sb_state_dir)"; }
 sb_suite_running() { sb_marker_live "$(sb_suite_marker)"; }
 
@@ -398,7 +400,7 @@ sb_marker_live() {
 }
 
 # sb_outside_project PATH: PATH is absolute and lies outside SB_ROOT, the
-# repository's top, and its shared .git, so writing it cannot void a red run.
+# repository's top, and its shared .git, so writing it changes nothing in the project.
 sb_outside_project() {
   case "$1" in /*) ;; *) return 1 ;; esac
   # A symlink is judged by where it points, which the caller cannot see here.
@@ -515,6 +517,38 @@ sb_drop_local() {
 }
 SB_NOT_WORKTREES=':(exclude).claude/worktrees'
 SB_NOT_LOCAL=':(exclude).claude/settings.local.json'
+
+# sb_tracked_changes [COMMIT]: the files git tracks under SB_ROOT whose content in the working
+# tree differs from COMMIT (default HEAD), one per line, relative to SB_ROOT. An untracked file
+# is never listed, ignored or not, so a tool cache or a stray file is not a change.
+sb_tracked_changes() {
+  (cd "$SB_ROOT" && git -c core.quotePath=false diff --no-renames --name-only -z --relative "${1:-HEAD}" -- . "$SB_NOT_WORKTREES" "$SB_NOT_LOCAL") 2>/dev/null |
+    tr '\0' '\n' | sed '/^$/d' | sb_drop_local | LC_ALL=C sort -u
+}
+# sb_drop_caches: drops from a path list what a test run or a tool leaves behind, whether or not
+# the project ignores it: Python, Node and coverage caches, virtual environments, editor litter.
+sb_drop_caches() {
+  LC_ALL=C awk '{
+    n = split($0, part, "/")
+    for (i = 1; i <= n; i++) {
+      p = part[i]
+      if (p ~ /^(__pycache__|node_modules|htmlcov|coverage\.xml|\.venv|\.tox|\.nox|\.DS_Store|\.hypothesis|\.nyc_output)$/) next
+      if (p ~ /^\.[A-Za-z0-9_-]*cache$/ || p ~ /^\.coverage(\..*)?$/ || p ~ /\.(pyc|pyo)$/) next
+    }
+    print
+  }'
+}
+# The marker red-guard.sh leaves in the .git of each clone it cuts for a red-breaker: the
+# project's physical path, then the commit the clone was cut at.
+SB_CLONE_MARK=serial-build-red-clone
+# sb_red_clone PATH: the top of the red-breaker's clone PATH lies in. Status 1 when PATH is in no
+# such clone (the project itself, a worktree of it, anywhere else).
+sb_red_clone() {
+  _sb_d=$1
+  while [ ! -d "$_sb_d" ]; do _sb_d=$(dirname "$_sb_d"); done
+  _sb_t=$(sb_checkout_top "$(cd "$_sb_d" && pwd -P)") || return 1
+  [ -f "$_sb_t/.git/$SB_CLONE_MARK" ] && printf '%s\n' "$_sb_t"
+}
 
 # sb_filter FLAT PREFIX: prints the lines of stdin (paths) that match one of the
 # patterns in the array at PREFIX, in one awk pass however many paths there

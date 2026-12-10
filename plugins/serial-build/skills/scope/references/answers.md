@@ -48,7 +48,7 @@ exists (`project-scope` always does).
 | `first_gate_tried_to_break` | roadmap | The attacks the red lane must at least try: malformed and boundary inputs, a broken neighbour beside a valid one, repeated or out-of-order steps, limits, missing dependencies |
 | `first_gate_acceptance` | roadmap | What the owner does on the running product and the sentence they can then say |
 | `later_gates` | roadmap, after the first gate | Three to six later gates, one line each (`- slug: what the owner will be able to do`), in order, under a line starting "Later:" and further `## Stage: <slug>` headings each with a `Goal:` line. Only the first gate is written out in full; intake writes out each later one before it is planned |
-| `worktree_symlinks` | `.claude/settings.json`, `worktree.symlinkDirectories` | A JSON list of the ignored dependency folders the tests need, linked into each agent worktree rather than copied: `["node_modules"]`, `[".venv"]`, or `[]` |
+| `worktree_symlinks` | `.claude/settings.json`, `worktree.symlinkDirectories` | A JSON list of the ignored dependency folders the tests need, linked into the red lane's clone and each agent worktree rather than copied: `["node_modules"]`, `[".venv"]`, or `[]` |
 | `worktree_include` | `.worktreeinclude` | Gitignore-syntax lines naming the ignored files tests need that are small enough to copy (`.env`, a generated config); empty for none |
 | `open_questions` | open questions | Zero or more `## slug` sections, each: the question, why it matters, a recommendation if there is one. Empty string for none |
 | `scope_decided` | the scoping decision record | Bold-lead paragraphs: what it is, the first slice, the stack, where things live |

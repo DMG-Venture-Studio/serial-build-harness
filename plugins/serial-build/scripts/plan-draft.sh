@@ -5,7 +5,7 @@
 # serial-build/draft-<gate> (serial-build/<folder>/draft-<gate> for a project in
 # a subfolder of its repository, so two projects' drafts never share a branch),
 # in a worktree outside the project, so nothing the
-# draft session writes reaches the project, the red guard, or the red lock. The
+# draft session writes reaches the project. The
 # owner approves it, as any plan, when /serial-build:gate takes it.
 #
 #   start <gate>          cuts the branch at HEAD and its worktree, and prints the
@@ -45,7 +45,7 @@ SB_ROOT=$(pwd -P)
 # one. Run from any other checkout (the project may itself be a linked
 # worktree), act for that checkout.
 # Where each draft came from is kept in .git/serial-build/ (shared by every
-# worktree, and not a file the red guard watches; .git/config is).
+# worktree).
 prefix=$(git rev-parse --show-prefix)
 meta="$(cd "$(git rev-parse --git-common-dir)" && pwd -P)/serial-build"
 case "$(git symbolic-ref -q --short HEAD 2>/dev/null)" in

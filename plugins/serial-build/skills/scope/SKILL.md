@@ -120,11 +120,13 @@ From the answers, propose the layout and show it as a table before any file exis
 - **Commands**: the test, lint, build, and generator commands, and which hook runs each.
 - **The red lane's test paths**: the patterns the red-breaker agent may write, which must cover
   every test folder and nothing else.
-- **What the tests need in an isolated checkout**: the red lane's agent works in a git worktree,
-  which has no ignored files. Name the dependency folders to link into it (`node_modules`,
-  `.venv`), which become `worktree.symlinkDirectories` in `.claude/settings.json`, and the small
-  ignored files to copy (`.env`, a generated config), which go in `.worktreeinclude`. The scaffold
-  also sets `worktree.baseRef` to `"head"`, so the worktree starts from the gate's own commits.
+- **What the tests need in an isolated checkout**: the red lane's agent works in a clone of the
+  repository outside the project, which has no ignored files. Name the dependency folders to link
+  into it (`node_modules`, `.venv`), which become `worktree.symlinkDirectories` in
+  `.claude/settings.json`, and the small ignored files to copy (`.env`, a generated config), which
+  go in `.worktreeinclude`: the red lane reads both, by the rule Claude Code uses for an agent's
+  worktree. The scaffold also sets `worktree.baseRef` to `"head"`, so a worktree Claude Code cuts
+  for any other agent starts from the gate's own commits.
 
 Ask with AskUserQuestion: "Use this layout?" with "Use it (Recommended)", "Change roots", and
 "Change commands". Fold changes and ask again until accepted.

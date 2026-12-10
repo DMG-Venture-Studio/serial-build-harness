@@ -1,207 +1,190 @@
 #!/bin/sh
-# The red lane's guarantee that the breaker changed nothing it should not.
-# The red-breaker agent works in its own git worktree (an isolated checkout that
-# shares this repository's .git), and red-import.sh copies back only its tests.
-# This script checks the other side: that the main checkout, and the parts of
-# .git every worktree shares, are exactly as they were.
+# Where the red-breaker agent works, and which commit its run is a verdict on.
+# The agent works in a clone of the repository (git clone --local), cut at the
+# gate's commit in a folder outside the project, with a .git of its own. So
+# nothing it does can reach the project's .git, and nothing another session does
+# in the project while it runs (a branch, a worktree, an upstream, a commit on
+# another branch, a commit for another project of the same repository, a test
+# run that writes caches) can void its run. Nobody is kept out of the checkout:
+# there is no lock. red-import.sh brings home only the tests it wrote.
 #
-#   snapshot  refuses unless the project's work is committed (the worktree is cut
-#             from the last commit, so uncommitted work would go unattacked), and
-#             unless no watched ignored file was modified in the last two minutes
-#             (something still writing into the project, such as a dev-stack
-#             daemon's log, would void the run; it is named so it can be stopped
-#             first), and while the checks.on_stop suite runs. --wait [seconds]
-#             (default 540) waits until both are quiet instead of refusing, and
-#             refuses, naming what it waited on, when they are not by then.
-#             Then records the commit, a checksum of every ignored file in
-#             the project (a planted .env or sitecustomize.py hides there), and of
-#             .git's config, info/exclude, info/attributes, and hooks (a planted
-#             post-commit hook or exclude rule hides there), and takes the red
-#             lock: the red-lock hook refuses every agent but the red-breaker
-#             writes into the project until verify or abort.
-#   verify    fails, voiding the red run, when the commit moved, any shared .git
-#             file changed, any file outside red.test_paths changed, or an ignored
-#             file appeared, changed, or vanished. Test files that changed are
-#             listed after "tests:". Releases the red lock either way.
-#   abort     voids the run in progress and releases the red lock, for a run
-#             that hung or a lock a crashed session left behind.
+#   snapshot  refuses unless the project's work is committed (the clone is cut
+#             from the last commit, so uncommitted work would go unattacked; a
+#             tool's cache the project does not ignore is not work) and
+#             no earlier run is still out. Records the commit: the run is a
+#             verdict on that commit and no other. --wait [seconds] is accepted
+#             and waits for nothing: no file in the project is watched now.
+#   clone [NAME]
+#             cuts one agent's clone of the whole repository at the snapshot's
+#             commit (one per lane; NAME defaults to "run") and prints the
+#             project's folder inside it, which is where that agent works; asked
+#             again for the same NAME, it prints the same folder. The
+#             clone has no remote, so it cannot push back. It gets the untracked
+#             files the tests need, by the rule Claude Code uses for a worktree:
+#             every ignored file a .worktreeinclude names is copied, and every
+#             folder worktree.symlinkDirectories names in .claude/settings.json
+#             (the project's, and the repository top's) is linked.
+#   verify    says where the project stands against the snapshot's commit, and
+#             voids nothing. It looks only at files git tracks: after "moved:" it
+#             lists each tracked file of the project, outside docs/ and the test
+#             paths, whose content now differs from that commit (committed since,
+#             or edited and not committed). Those are what the run did not
+#             attack as they now are; red-file.sh files such a run as a partial
+#             run. A commit that changed only docs/, or only another folder of
+#             the repository, moves nothing. An untracked file, ignored or not
+#             (.pytest_cache, __pycache__, node_modules, a .env), is never looked
+#             at. Exit 1 only when there is no snapshot.
+#   clones    lists the folders of the clones cut for the run that is out.
+#   abort     drops the run that is out: its snapshot and its clones. For a run
+#             that hung, or one a crashed session left behind.
 #
-# .git/config is compared by its settings, not its bytes, with core.hooksPath
-# resolved to an absolute path: Claude Code's worktree creation rewrites a
-# relative hooksPath as the same folder's absolute path, which is no change.
-# SB_RED_QUIET_MINUTES sets the preflight's window (default 2; 0 turns it off).
+# The clones live under the plugin's state folder in the temp directory
+# (<temp>/serial-build-<uid>/<project key>/red-clones/<NAME>), never in the
+# project. red-import.sh --remove deletes each after its tests are home, and
+# abort deletes whatever is left.
 #
-# The project may be a subfolder of a larger repository. Residual gap: a file
-# inside an ignored folder (node_modules/) that is modified and then back-dated
-# with touch. The worktree isolation, not this check, keeps that from the project.
-# Usage: red-guard.sh snapshot [--wait [seconds]] | verify | abort    (from the project root)
+# Residual gap: an agent that writes an untracked or ignored file straight into
+# the project (it is told its clone's path, and the fence refuses its writes
+# anywhere else, but the fence is advisory) is not seen here, by the owner's
+# choice of 2026-12-10 that such files never void a run. A tracked file it
+# changed there is listed under "moved:" like anyone else's edit.
+# Usage: red-guard.sh snapshot | clone [NAME] | verify | clones | abort    (from the project root)
 set -u
 SB_PLUGIN=$(cd "$(dirname "$0")/.." && pwd)
 . "$SB_PLUGIN/scripts/lib.sh"
 mode=${1:-}
+refuse() { printf 'red-guard: %s\n' "$1" >&2; exit 1; }
 
 if ! sb_load_config; then
-  echo "red-guard: no usable .claude/serial-build.json in $SB_ROOT; the red lane needs its red.test_paths" >&2
-  exit 1
+  refuse "no usable .claude/serial-build.json in $SB_ROOT; the red lane needs its red.test_paths"
 fi
 if [ "$(sb_count "$SB_CFG" red.test_paths)" -eq 0 ]; then
-  echo "red-guard: .claude/serial-build.json has no red.test_paths; the red lane cannot tell a test from the code under test" >&2
-  exit 1
+  refuse ".claude/serial-build.json has no red.test_paths; the red lane cannot tell a test from the code under test"
 fi
-git -C "$SB_ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1 || { echo "red-guard: $SB_ROOT is not in a git work tree" >&2; exit 1; }
+git -C "$SB_ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1 || refuse "$SB_ROOT is not in a git work tree"
 cd "$SB_ROOT" || exit 1
 state=$(sb_state_dir)
 snap="$state/red-snapshot"
-marker="$state/red-snapshot.time"
+clones="$state/red-clones"
 common=$(cd "$(git rev-parse --git-common-dir)" && pwd -P)
-
-lock=$(sb_red_lock)
-mkdir -p "$(dirname "$lock")"
-head_of() { git rev-parse -q --verify HEAD 2>/dev/null || echo none; }
 top=$(git rev-parse --show-toplevel)
+prefix=$(git rev-parse --show-prefix)
+head_of() { git rev-parse -q --verify HEAD 2>/dev/null || echo none; }
+# The lock an older version took is nothing now; one it left behind is removed.
+if oldlock=$(sb_red_lock); then rm -f "$oldlock"; fi
 
-# config_sig: .git/config's settings, with a relative core.hooksPath resolved
-# against the main checkout's top, where hooks run; its bytes if git cannot read it.
-config_sig() {
-  if _list=$(git config --file "$common/config" --list 2>/dev/null); then
-    printf '%s\n' "$_list" | while IFS= read -r _l; do
-      case "$_l" in
-        core.hookspath=*)
-          _v=${_l#core.hookspath=}
-          case "$_v" in /*) ;; *) _v="$top/$_v" ;; esac
-          [ -d "$_v" ] && _v=$(cd "$_v" && pwd -P)
-          printf 'core.hookspath=%s\n' "${_v%/}" ;;
-        *) printf '%s\n' "$_l" ;;
-      esac
-    done | sb_hash
-  else
-    sb_sum "$common/config"
-  fi
-}
-
-# Folders Claude Code symlinks into every worktree (worktree.symlinkDirectories
-# in .claude/settings.json, such as node_modules): the breaker's test runs write
-# caches into them through the link, so they are not watched. A file planted in
-# one reaches the project; that residual risk is the price of runnable tests.
-shared=
-if [ -f .claude/settings.json ]; then
-  _links=$(sb_flatten < .claude/settings.json 2>/dev/null)
-  _k=0 _m=$(sb_count "$_links" worktree.symlinkDirectories)
-  while [ "$_k" -lt "$_m" ]; do
-    shared="$shared$(sb_get "$_links" "worktree.symlinkDirectories.$_k")
-"
-    _k=$((_k + 1))
+# drop_clones: deletes every clone of the run that is out. Only a folder that
+# carries the clone's marker is ever deleted.
+drop_clones() {
+  for _c in "$clones"/*; do
+    [ -f "$_c/.git/$SB_CLONE_MARK" ] && rm -rf "$_c"
   done
-fi
-shared_out() {
-  SB_SHARED=$shared awk 'BEGIN { n = split(ENVIRON["SB_SHARED"], d, "\n") }
-    { for (i = 1; i <= n; i++) if (d[i] != "" && ($0 == d[i] || $0 == d[i] "/" || index($0, d[i] "/") == 1)) next; print }'
+  rmdir "$clones" 2>/dev/null
+  return 0
 }
-
-# One line per watched thing: kind<TAB>signature<TAB>name.
-inventory() {
-  printf 'git\t%s\tconfig\n' "$(config_sig)"
-  for f in info/exclude info/attributes; do printf 'git\t%s\t%s\n' "$(sb_sum "$common/$f")" "$f"; done
-  if [ -d "$common/hooks" ]; then
-    (cd "$common/hooks" && find . -type f | LC_ALL=C sort) | while IFS= read -r f; do
-      printf 'git\t%s\thooks/%s\n' "$(sb_sum "$common/hooks/$f")" "${f#./}"
-    done
-  fi
-  git -c core.quotePath=false ls-files -z --others --ignored --exclude-standard --directory -- . "$SB_NOT_WORKTREES" "$SB_NOT_LOCAL" 2>/dev/null \
-    | tr '\0' '\n' | sed '/^$/d' | sb_drop_local | LC_ALL=C sort | shared_out | while IFS= read -r f; do
-    case "$f" in
-      */) printf 'dir\t%s\t%s\n' "$(find "./$f" -type f 2>/dev/null | wc -l | tr -d ' ')" "$f" ;;
-      *) printf 'ignored\t%s\t%s\n' "$(sb_sum "$f")" "$f" ;;
-    esac
+# list_clones: the top folder of each clone of the run that is out.
+list_clones() {
+  for _c in "$clones"/*; do
+    [ -f "$_c/.git/$SB_CLONE_MARK" ] && printf '%s\n' "$_c"
   done
+  return 0
 }
 
 case "$mode" in
   snapshot)
-    if [ -f "$lock" ]; then
-      echo "red-guard: a red run already holds the red lock; finish it (red-file.sh, or red-guard.sh verify) or void it with red-guard.sh abort before a new snapshot, or what was written in between would never be checked" >&2
-      exit 1
+    if [ -f "$snap" ]; then
+      refuse "a red run is already out, cut from $(head -n 1 "$snap"); file it (red-file.sh) or drop it (red-guard.sh abort) before a new snapshot, or its tests would never come home"
     fi
-    dirty=$(sb_changed_files)
+    was=$(head_of)
+    [ "$was" != none ] || refuse "the project has no commit yet; the red-breaker agent attacks a clone cut from the last commit"
+    dirty=$(sb_changed_files | sb_drop_caches)
     if [ -n "$dirty" ]; then
-      printf 'red-guard: commit the gate'"'"'s work first. The red-breaker agent attacks a worktree cut from the last commit, so these uncommitted changes would go unattacked:\n%s\n' "$dirty" >&2
+      printf 'red-guard: commit the gate'"'"'s work first. The red-breaker agent attacks a clone cut from the last commit, so these uncommitted changes would go unattacked:\n%s\n' "$dirty" >&2
       exit 1
     fi
-    quiet=${SB_RED_QUIET_MINUTES:-2}
-    # busy: what still writes into the project, one line each, or nothing.
-    busy() {
-      if pid=$(sb_suite_running); then echo "the checks.on_stop suite (stop-checks.sh, pid $pid) is still running"; fi
-      [ "$quiet" -gt 0 ] 2>/dev/null || return 0
-      inventory | awk -F '\t' '$1 == "ignored" || $1 == "dir" { print $3 }' | while IFS= read -r f; do
-        find "./$f" -type f -mmin "-$quiet" 2>/dev/null | head -n 3
-      done | sed 's|^\./||' | head -n 10
-    }
-    # --wait polls until nothing writes (the end-of-turn suite leaves its caches
-    # just after the commit this run needs), and gives up after its seconds.
-    wait=; deadline=0
-    if [ "${2:-}" = --wait ]; then
-      wait=${3:-540}
-      case "$wait" in '' | *[!0-9]*) echo "red-guard: --wait takes whole seconds: $wait" >&2; exit 1 ;; esac
-      deadline=$(($(date +%s) + wait))
+    drop_clones
+    printf '%s\n' "$was" > "$snap"
+    # Once per project: says that red tests of gates already shipped are ordinary tests now.
+    sh "$SB_SCRIPTS/red-pins.sh" migrate
+    echo "red-guard: snapshot at $was. The run is a verdict on that commit; cut each agent's clone with red-brief.sh (or red-guard.sh clone)."
+    echo "red-guard: nobody is kept out of the project while it runs: what changes here meanwhile is named when the run is filed, never a reason to throw it away."
+    ;;
+  clone)
+    [ -f "$snap" ] || refuse "no snapshot; run 'red-guard.sh snapshot' first, so the clone is cut at a recorded commit"
+    was=$(head -n 1 "$snap")
+    name=${2:-run}
+    case "$name" in *[!A-Za-z0-9_.-]*|.*|'') refuse "a clone's name is letters, digits, dots, hyphens and underscores: $name" ;; esac
+    dir="$clones/$name"
+    there="$dir/${prefix%/}"; there=${there%/}
+    # Asked again for the same name (a brief written twice), the clone already cut is named again.
+    if [ -f "$dir/.git/$SB_CLONE_MARK" ] && [ -d "$there" ]; then printf '%s\n' "$there"; exit 0; fi
+    [ ! -e "$dir" ] || refuse "$dir exists and is not a clone this script cut; remove it, or drop the run with red-guard.sh abort"
+    mkdir -p "$clones" || refuse "cannot make $clones"
+    sb_outside_project "$dir" || refuse "the clone would land inside the project or its repository ($dir); point TMPDIR outside it"
+    # Cloned from the repository's own .git, so a project that is itself a
+    # linked worktree is cloned the same way.
+    git clone -q --local --no-checkout "$common" "$dir" 2>/dev/null || refuse "could not clone $common into $dir"
+    if ! git -C "$dir" checkout -q --detach "$was" 2>/dev/null; then
+      rm -rf "$dir"; refuse "the clone has no commit $was to check out"
     fi
-    while b=$(busy) && [ -n "$b" ]; do
-      if [ "$(date +%s)" -ge "$deadline" ]; then
-        if [ -n "$wait" ]; then
-          printf 'red-guard: waited %s seconds and something still writes into the project; stop it (a dev server, a daemon, a watcher, another session), then snapshot again. Still waiting on:\n%s\n' "$wait" "$b" >&2
-        else
-          printf 'red-guard: something is still writing into the project; stop it first (a dev server, a daemon, a watcher, another session) or snapshot with --wait, which waits until nothing has written for %s minutes. Still writing:\n%s\n' "$quiet" "$b" >&2
+    git -C "$dir" remote remove origin 2>/dev/null
+    # What the project ignores outside its .gitignore files is ignored there too.
+    [ -f "$common/info/exclude" ] && mkdir -p "$dir/.git/info" && cp "$common/info/exclude" "$dir/.git/info/exclude"
+    printf '%s\n%s\n' "$(pwd -P)" "$was" > "$dir/.git/$SB_CLONE_MARK"
+    # Ignored files a .worktreeinclude names, copied; never one git tracks.
+    (cd "$top" && git -c core.quotePath=false ls-files -z --others --ignored --exclude-per-directory=.worktreeinclude 2>/dev/null) |
+      tr '\0' '\n' | sed '/^$/d' | while IFS= read -r f; do
+        (cd "$top" && git check-ignore -q -- "$f") || continue
+        [ -f "$top/$f" ] && [ ! -e "$dir/$f" ] || continue
+        mkdir -p "$dir/$(dirname "$f")" && cp -p "$top/$f" "$dir/$f"
+      done
+    # Dependency folders, linked: the project's settings, then the repository top's.
+    for pair in "$SB_ROOT|$there" "$top|$dir"; do
+      from=${pair%%|*} to=${pair#*|}
+      [ -f "$from/.claude/settings.json" ] || continue
+      links=$(sb_flatten < "$from/.claude/settings.json" 2>/dev/null) || continue
+      k=0 m=$(sb_count "$links" worktree.symlinkDirectories)
+      while [ "$k" -lt "$m" ]; do
+        d=$(sb_get "$links" "worktree.symlinkDirectories.$k")
+        if [ -n "$d" ] && [ -e "$from/$d" ] && [ ! -e "$to/$d" ] && [ ! -L "$to/$d" ]; then
+          mkdir -p "$(dirname "$to/$d")" && ln -s "$from/$d" "$to/$d"
+          # A link is not the folder a ".venv/" ignore rule names, so the clone ignores it by path.
+          rel=${to#"$dir"}; rel=${rel#/}
+          mkdir -p "$dir/.git/info" && printf '/%s\n' "${rel:+$rel/}$d" >> "$dir/.git/info/exclude"
         fi
-        exit 1
-      fi
-      sleep 2
+        k=$((k + 1))
+      done
+      [ "$SB_ROOT" = "$top" ] && break
     done
-    { head_of; inventory; } > "$snap"
-    : > "$marker"
-    printf '%s\n' "$(head -n 1 "$snap")" > "$lock"
-    echo "red-guard: snapshot at $(head -n 1 "$snap"), $(($(wc -l < "$snap") - 1)) watched files and folders"
-    echo "red-guard: the red lock is held; until verify (or abort), only the red-breaker agent may write into the project."
+    [ -d "$there" ] || { rm -rf "$dir"; refuse "the commit $was has no folder ${prefix:-.} for the project"; }
+    printf '%s\n' "$there"
+    ;;
+  clones)
+    list_clones
     ;;
   abort)
-    rm -f "$lock" "$snap" "$marker"
-    echo "red-guard: the red run is void and the red lock is released; take a new snapshot before the next run."
+    drop_clones
+    rm -f "$snap"
+    echo "red-guard: the red run is dropped, and its clones with it; take a new snapshot before the next run."
     ;;
   verify)
-    [ -f "$snap" ] || { echo "red-guard: no snapshot; run 'red-guard.sh snapshot' before the red-breaker agent" >&2; exit 1; }
-    rm -f "$lock"
-    problems=
+    [ -f "$snap" ] || refuse "no snapshot, so no red run is out; run 'red-guard.sh snapshot' before the red-breaker agent"
     was=$(head -n 1 "$snap")
     now=$(head_of)
-    [ "$was" = "$now" ] || problems="the commit moved from $was to $now; the red-breaker agent must not commit
-"
-    inventory | LC_ALL=C sort > "$state/red-now"
-    tail -n +2 "$snap" | LC_ALL=C sort > "$state/red-was"
-    moved=$(LC_ALL=C comm -3 "$state/red-was" "$state/red-now" | sed 's/^	//' | cut -f 1,3 | LC_ALL=C sort -u)
-    gitmoved=$(printf '%s\n' "$moved" | awk -F '\t' '$1 == "git" { print ".git/" $2 " changed; every worktree shares it" }' | LC_ALL=C sort -u)
-    [ -n "$gitmoved" ] && problems="$problems$gitmoved
-"
-    changed=$(printf '%s\n' "$moved" | awk -F '\t' '$1 != "git" && $2 != "" { print $2 }')
-    newer=$(awk -F '\t' '$1 == "dir" { print $3 }' "$state/red-now" | while IFS= read -r d; do
-      [ -n "$(find "./$d" -type f -newer "$marker" 2>/dev/null | head -n 1)" ] && printf '%s\n' "$d"
-    done)
-    all=$(printf '%s\n%s\n%s\n' "$changed" "$newer" "$(sb_changed_files | shared_out)" | sed '/^$/d' | LC_ALL=C sort -u)
+    git cat-file -e "$was^{commit}" 2>/dev/null || refuse "the snapshot's commit $was is not in this repository any more, so nothing can be compared with it; drop the run with red-guard.sh abort"
+    all=$(sb_tracked_changes "$was" | grep -v '^docs/')
     tests=$(printf '%s\n' "$all" | sb_filter "$SB_CFG" red.test_paths)
-    others=$(printf '%s\n' "$all" | grep -vxF -e "$tests" -e '' 2>/dev/null)
-    [ -z "$tests" ] && others=$all
-    [ -n "$others" ] && problems="$problems$(printf '%s\n' "$others" | sed 's/$/ changed, and it is not a test/')
-"
-    tests="$tests
-"
-    rm -f "$state/red-now" "$state/red-was"
-    if [ -n "$problems" ]; then
-      printf 'red-guard: the red run is void; something other than tests changed while the red-breaker agent ran:\n%s' "$(printf '%s' "$problems" | LC_ALL=C sort -u)" >&2
-      echo >&2
-      exit 1
+    moved=$(printf '%s\n' "$all" | sed '/^$/d' | grep -vxF -e "${tests:-}" -e '' 2>/dev/null)
+    [ -z "$tests" ] && moved=$(printf '%s\n' "$all" | sed '/^$/d')
+    printf 'red-guard: the run was cut from %s; the project is at %s.\n' "$was" "$now"
+    if [ -z "$moved" ]; then
+      echo "red-guard: no tracked file of the project outside docs/ and the test paths differs from that commit, so the run attacked the code that is here."
+    else
+      printf 'red-guard: these tracked files of the project differ from that commit, so the run did not attack them as they are now (it is not void: red-file.sh files it as a partial run, and the run after it attacks them):\nmoved:\n%s\n' "$moved"
     fi
-    printf 'red-guard: nothing but tests changed.\ntests:\n%s' "$(printf '%s' "$tests" | LC_ALL=C sort -u)"
-    echo
     ;;
   *)
-    echo "usage: red-guard.sh snapshot [--wait [seconds]] | verify | abort" >&2
+    echo "usage: red-guard.sh snapshot | clone [NAME] | verify | clones | abort" >&2
     exit 2
     ;;
 esac

@@ -369,6 +369,8 @@ sum=$(cksum < "$entryf" | awk '{print $1 "-" $2}')
 } >> "$done"
 
 remove_section "$roadmap" "###" "$slug"
+# A red test is pinned only until its gate ships: from here on each is an ordinary test.
+sh "$SB_SCRIPTS/red-pins.sh" release "$slug"
 # The held changes are in the done entry now, where the owner reads them.
 [ -z "$unread" ] || rm -f "$hold"
 # The red task is the red lane's, and its record is what just let the gate ship.

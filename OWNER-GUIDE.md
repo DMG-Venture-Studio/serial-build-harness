@@ -15,7 +15,9 @@ In a repository holding several projects, start sessions at its root: the guards
 project's files are being worked on. Name the project when you ask for a command
 (`/serial-build:status for apps/web`); with only one, there is nothing to name. A second person,
 or a second gate at the same time, starts with `claude --worktree <name>`: a checkout of its own,
-so neither session's work can spoil the other's red-team run.
+so the two never edit the same files under each other. Other work no longer spoils a red-team
+run: the attacker works in its own copy of the repository, and if the gate's code changed while
+it ran, its run is kept and the next one is told to attack what changed.
 
 ## Your two stops per gate
 

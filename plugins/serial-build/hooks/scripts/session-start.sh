@@ -55,9 +55,11 @@ report() (
 
   # A stop check that failed and has not passed since: the next session must know.
   state=$(sb_state_dir)
-  if lock=$(sb_red_lock) && [ -f "$lock" ]; then
-    printf 'serial-build: the red lock is held: a red run is in progress, or a session died holding it. Until it is released only the red-breaker agent may write into the project. If no red run is in progress, release it (this voids that run) with: sh "%s/scripts/red-guard.sh" abort\n' "$SB_PLUGIN"
+  if [ -f "$state/red-snapshot" ]; then
+    printf 'serial-build: a red run is out, cut from %s: red-breaker agents are attacking a clone of that commit, outside the project. Nothing here is locked; what changes meanwhile is named when the run is filed. File it with red-file.sh when the agents return, or drop it with: sh "%s/scripts/red-guard.sh" abort\n' "$(head -n 1 "$state/red-snapshot")" "$SB_PLUGIN"
   fi
+  # Once per project: red tests of gates that already shipped are ordinary tests now.
+  (cd "$SB_ROOT" && SB_AT=$SB_ROOT sh "$SB_PLUGIN/scripts/red-pins.sh" migrate 2>/dev/null)
   pid=$(sb_proof_running); case $? in
     0) printf 'serial-build: proofs are running (pid %s), and the stop checks wait until they finish.\n' "$pid" ;;
     2) printf 'serial-build: a proof run (pid %s) died before it finished, so a proof that changes the tree on purpose may have left its change in it. Check git status and undo what the proof changed, then clear its marker with: sh "%s/scripts/run-proofs.sh" --clear\n' "$pid" "$SB_PLUGIN" ;;

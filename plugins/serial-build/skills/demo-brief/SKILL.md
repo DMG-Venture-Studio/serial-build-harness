@@ -39,8 +39,8 @@ Twice per gate, and the second run is cheap:
 - **Draft, before red.** The plan's demo task (it sits before the red task) runs the demo end to
   end, writes the brief under `## Demo brief` in `docs/plan.md`, and fixes what the run shows.
   This is where the bugs that stop a demo surface, while fixing them still costs one commit and
-  not another red round. Stop the dev stack and every process it started afterwards: the red
-  guard watches ignored files, and a daemon still writing into the project voids the red run.
+  not another red round. The dev stack may stay up for the red run: the red-breaker agent works
+  in its own clone, and nothing written into the project can void its run.
 - **Refresh, after red is clear.** Re-run only the commands the drafted brief states, so every
   fact is computed now, and update any fact that moved. The brief the owner reads is this
   refreshed one. If there is no drafted brief, do the steps below in full. End the refresh with

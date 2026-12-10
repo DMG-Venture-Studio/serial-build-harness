@@ -26,8 +26,8 @@ this skill in a fresh session, never in a builder's.
 
 - `docs/roadmap.md` has a `## Tooling fixes` section with at least one bullet. If not, there is
   nothing to fix: say so and stop.
-- No red run is in progress: the red lock refuses every write into the project but the
-  red-breaker's. Wait for `/serial-build:red` to file its run.
+- A red run in progress holds nothing up: the red-breaker agent works in its own clone, and this
+  pass writes outside the project until it merges (step 4), which waits for the gate anyway.
 - The pass's branch is the project's own, `serial-build/tooling-fix` for a project at the top of
   its repository and `serial-build/<folder, slashes as hyphens>/tooling-fix` for one in a
   subfolder, so two projects of one repository never share it. Its name, from the project root:
@@ -37,7 +37,7 @@ this skill in a fresh session, never in a builder's.
 ## 2. Fix, in a worktree outside the project
 
 Cut the branch and its worktree outside the project, so nothing written there reaches the active
-gate, the red guard, or the red lock:
+gate:
 
 ```
 wt="$(sh -c '. "${CLAUDE_PLUGIN_ROOT}/scripts/lib.sh"; SB_ROOT=$(pwd); sb_state_dir')/tooling-fix"
