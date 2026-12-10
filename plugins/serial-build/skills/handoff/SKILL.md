@@ -1,6 +1,6 @@
 ---
 name: handoff
-description: Ship a gate the owner has just accepted, re-run every proof, and close the session for a fresh agent. Use when the owner says a gate's acceptance sentence or asks to close the session; never unattended.
+description: Ship a gate the owner has just accepted, or a Demo by: agent gate on its proofs, record a stage's demo, re-run every proof, and close the session for a fresh agent. Use when the owner says a gate's or a stage's acceptance sentence or asks to close the session; unattended only as the driver's --by-proof step.
 argument-hint: What the next session will be used for
 ---
 
@@ -19,7 +19,15 @@ handoff file. The product owner is `owner.name` in `.claude/serial-build.json`.
 
 Run `sh "${CLAUDE_PLUGIN_ROOT}/scripts/run-proofs.sh"` from the project root and quote its output.
 It runs every command under `Proof:` in `docs/done.md` exactly as written, and reports a `Manual:`
-entry as "manual, not re-run". Never run the proofs one by one instead: the script holds a marker
+entry as "manual, not re-run". When this handoff is about to ship the gate in `docs/plan.md` (the
+owner said its sentence, or `next-step.sh` shows the step `accept`), run it as
+`run-proofs.sh --plan`: it then also runs the gate's own proofs (the plan's Proof block, and each
+red finding's reproduce command the suite does not already run) and, when they all pass on a
+committed tree, records that pass, so the ship-gate script below does not run the same commands a
+second time. The record counts only for the same commit, the same proof commands and the same
+tree; after anything git cannot see changed (a dependency folder, a service restarted), run it
+again. A proof of the plan that fails is the gate not being done, never a regression.
+Never run the proofs one by one instead: the script holds a marker
 while it runs, so the end-of-turn stop check does not test a tree a proof has half-changed on
 purpose (a planted-violation proof undoes its change only at its end). If it may outlast the
 tool's timeout, run it in the background and wait for it; it exits 3 while another proof run is
@@ -55,7 +63,8 @@ re-pinned only through `/serial-build:red`). Say which, in one line, consequence
 
 ## 3. Ship or record state
 
-**A fix made during the demo is re-verified, not refused.** Before shipping, run
+**A fix made during the demo is re-verified, not refused.** Before shipping a gate the owner
+demoed (not one whose plan says `Demo by: agent`, which has no demo to drift from), run
 `sh "${CLAUDE_PLUGIN_ROOT}/scripts/next-step.sh" drift`. When it says `drift: none`, go on. When
 code changed after the demo was verified (the owner hit something, it was fixed, they ran it
 again and said the sentence), the owner's sentence stands; what is stale is the checking. Tell
@@ -68,19 +77,25 @@ fails, or if the change alters what the acceptance sentence speaks to beyond wha
 the fix: say which, consequence first. `drift: unverified` (a plan from before the brief was
 marked) takes the same path: `/serial-build:demo-brief`, then ship.
 
-- **Ship the gate only when the owner ran its demo on the running product this session,
+- **Ship a gate the owner demos only when they ran its demo on the running product this session,
   including its break step, and said its acceptance sentence.** The demo-runner agent's passing
-  run of the mechanical steps counts as part of that demo; when the plan says `Demo by: agent`,
-  the owner reading that report, recorded on this code (`next-step.sh` shows the step `demo`), is
-  their demo. Either way it is the owner's sentence that ships it.
+  run of the mechanical steps counts as part of that demo (`next-step.sh` shows the step `demo`).
+  For such a gate it is the owner's sentence that ships it.
 
-  **Under a standing order (`--by-order`).** The owner may tell the driver to build until a later
-  gate (`advance.sh --until <gate>`); that order is their sentence for every gate on the way whose
-  approved plan says `Demo by: agent`. Ship such a gate only when
+  **A `Demo by: agent` gate (`--by-proof`; `--by-order` is its older name).** A gate whose
+  approved plan says `Demo by: agent` has no demo: the owner agreed, by approving that plan, that
+  it is accepted once the red lane's record is clear and every command in its Proof block
+  passes. No standing order is needed for that. Ship such a gate only when
   `sh "${CLAUDE_PLUGIN_ROOT}/scripts/next-step.sh"` shows the step `accept`, and pass its
-  `accepted:` line verbatim as `--accepted`: it names the order, says the agent ran the whole
-  demo and it passed, and says the owner did not run it. Any other step means no ship. In this
-  mode, do not start drafting the next gate in the background: the driver drafts it next. A session may start this skill
+  `accepted:` line verbatim as `--accepted`: it says the gate was accepted on its proofs under
+  `Demo by: agent`, that no demo was run, and that the owner did not run it (under a standing
+  order whose confirmed brief lists the gate, it names the order). Any other step means no ship:
+  `proof-missing` (the Proof block has no command) and `unread` (a build changed what only the
+  owner decides) are the owner's. Write no demo brief and launch no demo-runner. When the driver
+  ran this skill, do not start drafting the next gate in the background: the driver drafts it
+  next. If a proof fails, quote it and stop; the gate is not done.
+
+  For a gate the owner demos, a session may start this skill
   itself the moment the owner says the sentence (`/serial-build:demo-brief` does, so the owner
   never types the command), and never on anything else: not a report, a test, a green check, or
   its own reading of what they meant. Then run:
@@ -90,18 +105,36 @@ marked) takes the same path: `/serial-build:demo-brief`, then ship.
   ```
 
   The script decides, not you: it refuses unless the red record is clear and every proof in the
-  plan passes now, and while the driver holds a build's change to what only the owner decides
-  that nobody has said they read (it lists them; show the owner, and only on their word that
-  they read it run the `advance.sh --reviewed --max-steps 0` it names, then ship). Under
-  `--by-order` it ships through a hold that waits only on acceptance, and the done entry lists
-  the held changes under "Unread when accepted"; name them in your last line. On success it writes the done entry (date, proof commands plus each red
-  finding's reproduce command, what the red lane tried, the owner's words), removes the gate from
-  the roadmap, lists unticked tasks, files the plan verbatim as the decision source
+  plan passes (it runs them, or takes the pass `run-proofs.sh --plan` recorded in step 1 for this
+  same commit, proof commands and tree), and while the driver holds a build's change to what only
+  the owner decides that nobody has said they read (it lists them; show the owner, and only on
+  their word that they read it run the `advance.sh --reviewed --max-steps 0` it names, then
+  ship). With accepting words that name a standing order it ships through a hold that waits only
+  on acceptance, and the done entry lists the held changes under "Unread when accepted"; name
+  them in your last line. On success it writes the done entry (date, proof commands plus each red
+  finding's reproduce command, what the red lane tried, the accepting words), removes the gate
+  from the roadmap, lists unticked tasks, files the plan verbatim as the decision source
   `plan-<gate-slug>-<date>` (so a shipped gate's tasks, demo brief and red record stay readable),
   removes `docs/plan.md`, and runs the canon check. File each
   still-relevant unticked task as a roadmap gate through `/serial-build:intake`, and fix any FAIL.
   If it refuses, quote why and stop; never work around it. It exits 0 once the gate has shipped,
-  even if the canon check it runs afterwards fails; never run it twice for one gate.
+  even if the canon check it runs afterwards fails; never run it twice for one gate. A red
+  finding's reproduce command that only runs the finding's own test file with the project's
+  single-file test command (`red.test_command`, the file under `red.test_paths`) is not listed in
+  the done entry: the suite runs that file, so no later handoff runs it a second time.
+
+  **The last gate of a stage.** When the script says the gate was the last of its roadmap stage,
+  the owner owes one demo of the whole stage. Say so in your last line. It holds no gate: the
+  next gate is planned as usual, and under a standing order the driver goes on.
+- **Record a stage's demo only when the owner ran it this session and said the stage does what
+  its Goal says.** `/serial-build:demo-brief stage <name>` writes the brief they run. Then:
+
+  ```
+  sh "${CLAUDE_PLUGIN_ROOT}/scripts/ship-gate.sh" --stage-demo "<stage name>" --accepted "<the owner's words, verbatim>"
+  ```
+
+  It refuses unless that stage's demo is owed and its brief is filed, and never takes an order's
+  or a proof's words: a stage is accepted only by the owner.
 - Otherwise, if `docs/plan.md` exists, tick its checkboxes to match what is actually done. Never
   change its scope or add tasks; a new task is a roadmap gate or an open question, filed through
   `/serial-build:intake`. If the owner has not said the sentence, open the plan with a line

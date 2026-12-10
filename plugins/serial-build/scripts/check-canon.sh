@@ -161,6 +161,11 @@ if [ -f "$docs/plan.md" ]; then
     /^Acceptance:/ { acc = 1 } /^Tried to break/ { tried = 1 } /^Proof/ || /^Manual:/ { proof = 1 }
     END { if (!acc) printf "%s has no Acceptance: line\n", file; if (!tried) printf "%s has no \"Tried to break\" list for the red lane\n", file
           if (!proof) printf "%s has no Proof block (indented commands) or Manual: line for done to re-run\n", file }' "$docs/plan.md")
+  # A plan that leaves the demo to nobody ("Demo by: agent") is accepted on its Proof block alone,
+  # so that block must hold the commands that show the gate working: with none, nothing accepts it.
+  if [ "$(sb_demo_by < "$docs/plan.md")" = agent ] && [ -z "$(sb_plan_proofs < "$docs/plan.md")" ]; then
+    problems=$(printf '%s\n%s' "$problems" "$docs/plan.md says Demo by: agent, and its Proof block holds no command: such a gate has no demo and is accepted on its proofs, so the Proof block carries the commands that show the acceptance sentence on the running product (a Manual: line needs a person; then the demo is the owner's)" | sed '/^$/d')
+  fi
   report "the active plan names its gate, acceptance, proof, and tried-to-break list" "$problems"
 fi
 

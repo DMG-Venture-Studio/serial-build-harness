@@ -38,6 +38,14 @@ for volume: a padded finding costs you credibility.
 4. Check the plan against its own QA: can each QA line actually be proven by a command the plan
    produces? Is the red lane given concrete attacks (a "Tried to break" list), and does the demo
    end with a step where the owner tries to break it?
+5. When the plan says `Demo by: agent`, attack its Proof block: the gate has no demo and is
+   accepted on those commands alone, once the red lane is clear. Run them in your scratch copy
+   where you can. Does each clause of the acceptance sentence have a command that would fail if
+   the clause were false? Do the commands run the product the way its user would, or only an
+   inner function, a mock, or a file's existence? Is the break step there as a command that
+   passes only on a correct refusal? A clause no command shows, or an empty Proof block, is a
+   major finding; an acceptance sentence that needs a person's judgement (a screen, wording, a
+   flow's feel) means the plan should say `Demo by: owner`, marked "owner's choice".
 
 ## Scoring
 

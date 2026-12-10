@@ -1276,11 +1276,10 @@ sed 's/^- \[ \] (owner) Measure/- [x] (owner) Measure/' "$ns/docs/plan.md" > "$W
 step; expect "built, attacked, briefed, and its mechanical steps passed: only the owner accepts it" 2 "step: demo"
 check "the owner is asked to run only the steps left for them, with the acceptance sentence" 'printf "%s" "$out" | grep -q "^ask: Run the steps left for you.*Ada runs it and can say it greets her by name"'
 sed 's/^Acceptance: /Demo by: agent (no UI, nothing judged by feel)\n\nAcceptance: /' "$ns/docs/plan.md" | awk '{ gsub(/\\n/, "\n"); print }' > "$WORK/p" && cp "$WORK/p" "$ns/docs/plan.md"
-step; expect "a plan switched to Demo by: agent after a mechanical-only run needs the whole demo run first" 0 "has not run the whole demo"
+step; expect "a plan switched to Demo by: agent has no demo left to run: it is accepted on its proofs" 0 "step: accept"
 script "$ns" next-step.sh mark-agent-demo passed
-check "the mark of a whole run says so" 'grep -q "^Agent demo ran at [0-9a-f]*: passed (whole demo)\.$" "$ns/docs/plan.md"'
-step; expect "a plan that says Demo by: agent asks the owner to read the report, not run the steps" 2 "step: demo"
-check "the owner is asked to read the agent's report, with the acceptance sentence" 'printf "%s" "$out" | grep -q "^ask: A newcomer agent ran the whole demo.*Read it, and say whether this is true: .*greets her by name"' "$out"
+expect "the demo-runner's run is not marked on such a plan, so no mark says \"whole demo\" any more" 1 "so there is no demo-runner run to mark"
+check "(the mark of the earlier mechanical run is left as it was)" 'grep -q "^Agent demo ran at [0-9a-f]*: passed\.$" "$ns/docs/plan.md"'
 sed 's/^Demo by: agent/**Demo by:** owner/' "$ns/docs/plan.md" > "$WORK/p" && cp "$WORK/p" "$ns/docs/plan.md"
 step; check "Demo by: owner, written in bold, keeps the owner running their steps" 'printf "%s" "$out" | grep -q "^ask: Run the steps left for you"' "$out"
 script "$ns" red-status.sh; expect "marking the brief leaves the red record clear" 0 "Clear to hand off"
@@ -1456,10 +1455,10 @@ case "$prompt" in
   "/serial-build:gate --by-order"*)
     g=$(sed -n 's/^### //p' docs/roadmap.md | head -n 1)
     sh "$FAKE_S/plan-draft.sh" take "$g" > docs/plan.md && sh "$FAKE_S/plan-draft.sh" drop "$g" && git add -A && git commit -qm "Plan: $g (approved under the owner's standing order)" ;;
-  "/serial-build:handoff --by-order"*)
+  "/serial-build:handoff --by-proof"*)
     acc=$(sh "$FAKE_S/next-step.sh" | sed -n 's/^accepted: //p')
     g=$(sed -n '1s/^# //p' docs/plan.md)
-    [ -n "$acc" ] && sh "$FAKE_S/ship-gate.sh" "$g" --accepted "$acc" && git add -A && git commit -qm "Handoff: $g shipped under the owner's standing order" ;;
+    [ -n "$acc" ] && sh "$FAKE_S/run-proofs.sh" --plan && sh "$FAKE_S/ship-gate.sh" "$g" --accepted "$acc" && git add -A && git commit -qm "Handoff: $g shipped on its proofs" ;;
 esac
 EOF
 chmod +x "$WORK/fakeclaude"
@@ -1568,8 +1567,9 @@ check "session start lists the standing approvals and the order" 'printf "%s" "$
 drive "$do_" --until first-gate --said "build until first-gate, I'm out today" --brief docs/decisions/sources/order-first-gate.md --budget 50
 expect "with room in the budget, the order runs to the ship and ends itself" 0 "the standing order is done: first-gate has shipped"
 check "giving the same order again keeps its start, and the end says what third-party spend it recorded (review)" 'printf "%s" "$out" | grep -q "within \$50, \$0 already recorded under it" && printf "%s" "$out" | grep -q "Third-party spend recorded under it: \$0"' "$out"
-check "after the build it ran the red lane, the brief with the agent demo, and the handoff, in order" '[ "$(sed -n "s/^-p \([^ ]*\).*/\1/p" "$FAKE_LOG" | tr "\n" " ")" = "/serial-build:red /serial-build:demo-brief /serial-build:handoff " ]' "$(cat "$FAKE_LOG")"
-check "the done entry says the standing order accepted it on the agent's demo, and that the owner did not run it" 'grep -q "^Accepted: \"Standing order of [0-9-]* (build until first-gate, I.m out today): the order brief the owner confirmed and the plan both say Demo by: agent, and the demo-runner agent ran the whole demo, break step included, and it passed at [0-9a-f]*; the owner did not run it.\"$" "$do_/docs/done.md"' "$(grep Accepted "$do_/docs/done.md" 2>/dev/null)"
+check "after the build it ran the red lane and the handoff, in order: no demo brief and no demo-runner for a Demo by: agent gate" '[ "$(sed -n "s/^-p \([^ ]*\).*/\1/p" "$FAKE_LOG" | tr "\n" " ")" = "/serial-build:red /serial-build:handoff " ]' "$(cat "$FAKE_LOG")"
+check "the done entry says the standing order accepted it on its proofs, that no demo was run, and that the owner did not run it" 'grep -q "^Accepted: \"Standing order of [0-9-]* (build until first-gate, I.m out today): the order brief the owner confirmed and the plan both say Demo by: agent, so the gate is accepted on its proofs: the red lane.s record is clear and every command in the plan.s Proof block passed at [0-9a-f]*\. No demo was run, and the owner did not run it\.\"$" "$do_/docs/done.md" && grep -qx "Accepted by: Ada, through a standing order" "$do_/docs/done.md"' "$(grep Accepted "$do_/docs/done.md" 2>/dev/null)"
+check "the order's last line says the stage's demo is owed: the order never stopped for it" 'printf "%s" "$out" | grep -q "^advance: the standing order is done: first-gate has shipped\..* Owed: the owner.s demo of the stage one, whose last gate has shipped"' "$out"
 script "$do_" advance.sh --order
 expect "a done order is gone" 0 "there is no standing order"
 export FAKE_COST=0.01
@@ -1625,7 +1625,8 @@ expect "under an order, a gate whose plan leaves the demo to the owner still sto
 check "the agent ran only the mechanical steps there, and its mark says so" 'grep -q "^Agent demo ran at [0-9a-f]*: passed\.$" "$WORK/dd/docs/plan.md"'
 awk '/^Acceptance: / { print "Demo by: agent (flipped after the run)"; print "" } { print }' "$WORK/dd/docs/plan.md" > "$WORK/p" && cp "$WORK/p" "$WORK/dd/docs/plan.md"; commit "$WORK/dd" "Demo by: agent"
 script "$WORK/dd" next-step.sh
-expect "a mechanical-only run never lets an order accept the gate: the agent runs the whole demo first (review)" 0 "step: agent-demo"
+expect "a plan the owner flips to Demo by: agent is accepted on its proofs; no demo-runner run stands in the way" 0 "step: accept"
+check "(the order's brief did not list the gate, so the words name the plan, not the order)" 'printf "%s" "$out" | grep -q "^accepted: Demo by: agent, in the plan the owner approved: "' "$out"
 script "$WORK/dd" advance.sh --stop-order
 fresh "$WORK/df"
 sed 's/^- \[ \] Refuse/- [x] Refuse/; s/^Acceptance: /Demo by: owner\
@@ -1786,8 +1787,8 @@ printf '# Open questions\n\n## guest-greeting\n\nGreet an empty name as a guest?
 printf '# Order brief: build until first-gate\n\n## first-gate\n\n**Demo by:** agent\n' > "$hq/docs/decisions/sources/order-first-gate.md"
 commit "$hq" "Plan: first-gate, and the order brief"; : > "$FAKE_LOG"
 export FAKE_MODE=planrecordonly; drive "$hq" --until first-gate --brief docs/decisions/sources/order-first-gate.md --budget 5; unset FAKE_MODE
-expect "under a standing order, a held gate the agent demoed ships, as the owner chose (issue 65)" 0 "the standing order is done: first-gate has shipped"
-check "(the hold listed only what the plan ordered, and the build, red lane, agent demo and handoff ran)" '! printf "%s" "$out" | grep -q "^Not in the approved plan" && printf "%s\n" "$out" | grep -A2 "^Ordered by the approved plan:$" | grep -qx "docs/open.md" && [ "$(sed -n "s/^-p \([^ ]*\).*/\1/p" "$FAKE_LOG" | tr "\n" " ")" = "Continue /serial-build:red /serial-build:demo-brief /serial-build:handoff " ]' "$out$(cut -c 1-60 "$FAKE_LOG")"
+expect "under a standing order, a held Demo by: agent gate ships on its proofs, as the owner chose (issue 65)" 0 "the standing order is done: first-gate has shipped"
+check "(the hold listed only what the plan ordered, and the build, red lane and handoff ran)" '! printf "%s" "$out" | grep -q "^Not in the approved plan" && printf "%s\n" "$out" | grep -A2 "^Ordered by the approved plan:$" | grep -qx "docs/open.md" && [ "$(sed -n "s/^-p \([^ ]*\).*/\1/p" "$FAKE_LOG" | tr "\n" " ")" = "Continue /serial-build:red /serial-build:handoff " ]' "$out$(cut -c 1-60 "$FAKE_LOG")"
 check "its done entry lists the changes the owner had not read, and the driver says so" 'grep -q "^Unread when accepted: docs/decisions/2026-10-02-guest-greeting.md; docs/open.md\. " "$hq/docs/done.md" && printf "%s" "$out" | grep -q "shipped under the standing order with changes the owner has not read"' "$(grep Unread "$hq/docs/done.md" 2>/dev/null)$out"
 check "and the hold is lifted, so the next gate is not held for it" '! ls "$hq/.git/serial-build" 2>/dev/null | grep -q "^advance-unreviewed"'
 script "$hq" check-canon.sh
@@ -1882,6 +1883,217 @@ hook "$own" stop-checks.sh '{"session_id":"s9"}'; silent "hooks: false silences 
 script "$own" check-config.sh "$own/.claude/serial-build.json"
 expect "check-config reads the two new fields as known and says what each does" 0 "driver: asks \`sh tools/next.sh\` what is next"
 check "with no unknown-key warning, and the hooks line" '! printf "%s" "$out" | grep -q "unknown key" && printf "%s" "$out" | grep -q "hooks: off"' "$out"
+
+# ---------------------------------------------------------------- gates accepted on their proofs; one demo per stage
+echo "-- Demo by: agent: accepted on a clear red record and the Proof block, with no brief and no demo-runner (throughput pass, item 7)"
+# agent_plan: the first gate's plan, built, saying Demo by: agent.
+agent_plan() { ns_plan | sed 's/^- \[ \] Refuse/- [x] Refuse/' | awk '/^Acceptance: / { print "Demo by: agent (a command with exact output, nothing judged by feel)"; print "" } { print }'; }
+# accw DIR: the words next-step.sh gives for accepting the gate in DIR.
+accw() { (cd "$1" && "$SHELL_UNDER_TEST" "$S/next-step.sh" 2>/dev/null) | sed -n 's/^accepted: //p'; }
+ag="$WORK/ag"; ns_project "$ag"
+printf '# Roadmap\n\n## Stage: one\n\nGoal: Ada is greeted and seen off by name.\n\n### first-gate\n\nBuilds: a greeting.\n\nLater:\n- second-gate: says goodbye\n\n## Stage: two\n\nGoal: more.\n\nLater:\n- third-gate: remembers her\n' > "$ag/docs/roadmap.md"
+agent_plan > "$ag/docs/plan.md"; commit "$ag" "Plan: first-gate, built"
+script "$ag" next-step.sh; expect "(a built gate goes to the red lane first, whoever demos it)" 0 "step: red"
+script "$ag" ship-gate.sh first-gate --accepted "Demo by: agent, in the plan the owner approved: the gate is accepted on its proofs."
+expect "an agent-demo gate does not ship while the red lane's record is not clear" 1 "does not ship while the red lane"
+printf '%s' "$ns_red" >> "$ag/docs/plan.md"; commit "$ag" "red, clear"
+script "$ag" next-step.sh
+expect "red clear on a Demo by: agent plan: the next step ships it on its proofs, with no owner and no standing order" 0 "step: accept"
+check "(that step is the handoff: no demo brief to refresh and no demo-runner to run)" 'printf "%s" "$out" | grep -qx "run: /serial-build:handoff --by-proof" && printf "%s" "$out" | grep -qx "owner: no" && ! printf "%s" "$out" | grep -q "demo-brief"' "$out"
+check "the accepting words say it was accepted on its proofs under Demo by: agent, that no demo was run, and that the owner did not run it" 'printf "%s" "$out" | grep -q "^accepted: Demo by: agent, in the plan the owner approved: the gate is accepted on its proofs: the red lane.s record is clear and every command in the plan.s Proof block passed at [0-9a-f]*\. No demo was run, and the owner did not run it\.$"' "$out"
+script "$ag" next-step.sh mark-brief; expect "such a plan has no demo brief to mark" 1 "so there is no demo brief to refresh"
+script "$ag" next-step.sh mark-agent-demo passed; expect "and no demo-runner run to mark" 1 "so there is no demo-runner run to mark"
+script "$ag" ship-gate.sh first-gate --accepted "Demo by: agent, in the plan the owner approved: forged."
+expect "words that claim the plan's Demo by: agent ship nothing unless they are exactly next-step's" 1 "next-step.sh does not say so with them"
+printf 'exit 1\n' > "$ag/tests/check.sh"; commit "$ag" "the proof fails"
+script "$ag" ship-gate.sh first-gate --accepted "$(accw "$ag")"
+expect "an agent-demo gate does not ship while a command of its Proof block fails" 1 "a proof fails now, so first-gate does not ship"
+check "(a refused ship writes nothing)" '[ -f "$ag/docs/plan.md" ] && ! grep -q "^## first-gate" "$ag/docs/done.md" 2>/dev/null'
+printf 'exit 0\n' > "$ag/tests/check.sh"; commit "$ag" "the proof passes again"
+cp "$ag/docs/plan.md" "$WORK/ag.plan"
+sed 's/^    sh tests\/check\.sh$/Manual: Ada looks at the greeting./' "$WORK/ag.plan" > "$ag/docs/plan.md"; commit "$ag" "the Proof block emptied"
+script "$ag" next-step.sh
+expect "a Demo by: agent plan whose Proof block holds no command has nothing to be accepted on, and stops for the owner" 2 "step: proof-missing"
+script "$ag" check-canon.sh
+expect "the canon check refuses a Demo by: agent plan with an empty Proof block" 1 "says Demo by: agent, and its Proof block holds no command"
+script "$ag" ship-gate.sh first-gate --accepted "Demo by: agent, in the plan the owner approved: the gate is accepted on its proofs."
+expect "and ship-gate does not ship it" 1 "its step: proof-missing"
+check "(nothing was written)" '[ -f "$ag/docs/plan.md" ] && ! grep -q "^## first-gate" "$ag/docs/done.md" 2>/dev/null'
+sed 's/^Demo by: agent.*/Demo by: owner/' "$ag/docs/plan.md" > "$WORK/p" && cp "$WORK/p" "$ag/docs/plan.md"
+script "$ag" check-canon.sh
+check "a gate the owner demos may still rest on a Manual: line, as before" 'printf "%s" "$out" | grep -q "^PASS  the active plan names its gate" && ! printf "%s" "$out" | grep -q "Proof block holds no command"' "$out"
+cp "$WORK/ag.plan" "$ag/docs/plan.md"; commit "$ag" "the Proof block restored"
+script "$ag" check-canon.sh
+check "(with a command in the Proof block, the agent-demo plan passes that check)" 'printf "%s" "$out" | grep -q "^PASS  the active plan names its gate"' "$out"
+script "$ag" ship-gate.sh first-gate --accepted "$(accw "$ag")"
+expect "with the red record clear and every proof passing, the gate ships: no demo record, no owner" 0 "moved to docs/done.md"
+check "(the plan as shipped holds no demo brief, no refresh mark and no agent demo)" '! grep -q -e "^## Demo brief" -e "^## Agent demo" -e "^Refreshed: " -e "^Agent demo ran" "$ag"/docs/decisions/sources/plan-first-gate-*.md'
+check "the done entry says it was accepted on its proofs under Demo by: agent, that no demo was run, and that the owner did not run it" 'grep -q "^Accepted: \"Demo by: agent, in the plan the owner approved: the gate is accepted on its proofs: .* No demo was run, and the owner did not run it\.\"$" "$ag/docs/done.md" && grep -qx "Accepted by: Ada, through the approved plan.s Demo by: agent" "$ag/docs/done.md"' "$(grep Accepted "$ag/docs/done.md" 2>/dev/null)"
+script "$ag" check-canon.sh
+check "(that entry is one the canon check accepts)" 'printf "%s" "$out" | grep -q "^PASS  every done entry is as ship-gate.sh wrote it"' "$out"
+
+echo "-- one owner demo per stage, owed exactly when the stage's last gate ships (throughput pass, item 7)"
+check "a gate that is not its stage's last owes no stage demo" '! grep -q "^Stage demo owed" "$ag/docs/done.md"' "$(cat "$ag/docs/done.md")"
+commit "$ag" "Handoff: first-gate"
+script "$ag" next-step.sh
+expect "(the stage's next gate is written out next)" 0 "step: intake"
+check "(and nothing is owed)" '! printf "%s" "$out" | grep -q "^owed:"' "$out"
+script "$ag" next-step.sh owed; silent "next-step.sh owed prints nothing while no stage demo is owed"
+script "$ag" ship-gate.sh --stage-demo one --accepted "The whole stage works."
+expect "a stage's demo is not recorded while the stage still has a gate to ship" 1 "no demo of the stage \"one\" is owed"
+printf '# Roadmap\n\n## Stage: one\n\nGoal: Ada is greeted and seen off by name.\n\n### second-gate\n\nBuilds: a goodbye.\n\n## Stage: two\n\nGoal: more.\n\nLater:\n- third-gate: remembers her\n' > "$ag/docs/roadmap.md"
+{ agent_plan | sed '1s/.*/# second-gate/'; printf '%s' "$ns_red"; } > "$ag/docs/plan.md"; commit "$ag" "Plan: second-gate, built and attacked"
+script "$ag" ship-gate.sh second-gate --accepted "$(accw "$ag")"
+expect "shipping the last gate of a stage says the owner's demo of the stage is owed" 0 "second-gate was the last gate of the stage one, so the owner's demo of the whole stage is owed"
+check "its done entry carries the mark, under its Stage line" 'grep -A2 "^Stage: one$" "$ag/docs/done.md" | grep -qx "Stage demo owed: one" && [ "$(grep -c "^Stage demo owed: " "$ag/docs/done.md")" -eq 1 ]' "$(cat "$ag/docs/done.md")"
+commit "$ag" "Handoff: second-gate"
+script "$ag" next-step.sh owed
+expect "next-step.sh owed names the stage" 0 "Owed: the owner's demo of the stage one, whose last gate has shipped"
+script "$ag" next-step.sh
+expect "the owed demo holds no step that needs no owner: the next stage's gate is still written out" 0 "step: intake"
+check "(the step carries the demo as owed)" 'printf "%s" "$out" | grep -q "^owed: the owner.s demo of the stage one"' "$out"
+printf '# Roadmap\n\n## Stage: one\n\nGoal: Ada is greeted and seen off by name.\n\n## Stage: two\n\nGoal: more.\n\n### third-gate\n\nBuilds: a memory.\n' > "$ag/docs/roadmap.md"; commit "$ag" "third-gate written out"
+script "$ag" next-step.sh
+expect "(nor the drafting of its plan)" 0 "step: draft"
+script "$ag" plan-draft.sh start third-gate
+agent_plan | sed '1s/.*/# third-gate/; s/^    sh tests\/check\.sh$//' > "$WORK/draft.md"
+script "$ag" plan-draft.sh save third-gate "$WORK/draft.md"
+expect "a draft that says Demo by: agent with no command in its Proof block is not saved" 1 "says Demo by: agent, and its Proof block holds no command"
+agent_plan | sed '1s/.*/# third-gate/' > "$WORK/draft.md"
+script "$ag" plan-draft.sh save third-gate "$WORK/draft.md"
+expect "(with a command there, it is)" 0 "is saved on serial-build/draft-third-gate"
+script "$ag" next-step.sh
+expect "where the owner is needed anyway, at a plan to approve, the stage's demo is the step" 2 "step: stage-demo"
+check "the owner is asked whether the stage's Goal is true, and told the plan also waits" 'printf "%s" "$out" | grep -q "^ask: Every gate of the stage one has shipped\..*say whether this is true: Ada is greeted and seen off by name\.$" && printf "%s" "$out" | grep -q "^why: .*the reviewed draft of the plan for third-gate also waits for their approval" && printf "%s" "$out" | grep -q "^run: /serial-build:demo-brief stage one "' "$out"
+script "$ag" ship-gate.sh --stage-demo one --accepted "The whole stage works."
+expect "a stage's demo is not recorded without the brief the owner ran" 1 "no brief for the demo of the stage \"one\" is filed"
+printf '# Stage demo: one\n\nWhat to do: greet Ada, then see her off.\n' > "$ag/docs/decisions/sources/stage-demo-one-$(date +%Y-%m-%d).md"; commit "$ag" "Stage demo brief: one"
+script "$ag" ship-gate.sh --stage-demo one --accepted "Standing order of 2026-01-01 (build until third-gate): the stage passed."
+expect "a stage is accepted only by the owner's own words, never an order's" 1 "a stage's demo is the owner's own"
+script "$ag" ship-gate.sh --stage-demo one --accepted "Demo by: agent, in the plan the owner approved: the stage passed."
+expect "nor on proofs" 1 "a stage's demo is the owner's own"
+script "$ag" ship-gate.sh --stage-demo one --accepted "She is greeted and seen off by name."
+expect "the owner's sentence records the stage's demo as the stage's entry in done" 0 "the owner's demo of the stage one is recorded in docs/done.md as stage-demo-one"
+check "the entry names the stage, its gates, the brief and the owner's words" 'grep -qx "## stage-demo-one" "$ag/docs/done.md" && grep -qx "Stage demo: one" "$ag/docs/done.md" && grep -qx "Gates: first-gate, second-gate" "$ag/docs/done.md" && grep -q "^Manual: Ada ran one demo of the stage .*stage-demo-one-" "$ag/docs/done.md" && grep -qx "Accepted: \"She is greeted and seen off by name.\"" "$ag/docs/done.md"' "$(cat "$ag/docs/done.md")"
+script "$ag" check-canon.sh
+check "(an entry the canon check accepts)" 'printf "%s" "$out" | grep -q "^PASS  every done entry is as ship-gate.sh wrote it" && printf "%s" "$out" | grep -q "^PASS  every done entry has Date"' "$out"
+commit "$ag" "Stage demo: one"
+script "$ag" next-step.sh
+expect "once recorded, the plan to approve is the step again" 2 "step: gate"
+check "(and nothing is owed)" '! printf "%s" "$out" | grep -q "^owed:"' "$out"
+script "$ag" ship-gate.sh --stage-demo one --accepted "Again."
+expect "a stage's demo is recorded once" 1 "no demo of the stage \"one\" is owed"
+script "$ag" plan-draft.sh drop third-gate
+ag2="$WORK/ag2"; ns_project "$ag2"
+{ agent_plan; printf '%s' "$ns_red"; } > "$ag2/docs/plan.md"; commit "$ag2" "Plan: first-gate, built and attacked"
+script "$ag2" ship-gate.sh first-gate --accepted "It greets me by name."
+expect "the owner's own sentence ships a Demo by: agent gate too" 0 "moved to docs/done.md"
+check "(recorded as theirs)" 'grep -qx "Accepted by: Ada" "$ag2/docs/done.md" && grep -qx "Stage demo owed: one" "$ag2/docs/done.md"' "$(cat "$ag2/docs/done.md")"
+commit "$ag2" "Handoff: first-gate"
+script "$ag2" next-step.sh
+expect "with nothing left to run, the owed stage demo is the step, not \"none\"" 2 "step: stage-demo"
+printf '\n### late-gate\n\nBuilds: one more.\n' >> "$ag2/docs/roadmap.md"; commit "$ag2" "a gate added to the finished stage"
+script "$ag2" next-step.sh owed; silent "a stage that got a gate again owes no demo until that gate ships"
+
+echo "-- the driver ships a Demo by: agent gate on its proofs with no order, and stops for an unread change (throughput pass, item 7)"
+da="$WORK/da"; ns_project "$da"
+ns_plan | awk '/^Acceptance: / { print "Demo by: agent (a command with exact output, nothing judged by feel)"; print "" } { print }' > "$da/docs/plan.md"; commit "$da" "Plan: first-gate"; : > "$FAKE_LOG"
+drive "$da"
+expect "a plain run builds, attacks and ships such a gate, then stops for the stage's demo" 2 "stopped for the owner at stage-demo"
+check "(three sessions: the build, the red lane, the handoff; no demo brief, no demo-runner)" '[ "$(sed -n "s/^-p \([^ ]*\).*/\1/p" "$FAKE_LOG" | tr "\n" " ")" = "Continue /serial-build:red /serial-build:handoff " ]' "$(cut -c 1-60 "$FAKE_LOG")"
+check "(the done entry says the approved plan's Demo by: agent accepted it)" 'grep -q "^Accepted: \"Demo by: agent, in the plan the owner approved: " "$da/docs/done.md"' "$(grep Accepted "$da/docs/done.md" 2>/dev/null)"
+du="$WORK/du"; ns_project "$du"
+ns_plan | awk '/^Acceptance: / { print "Demo by: agent (a command with exact output, nothing judged by feel)"; print "" } { print }' > "$du/docs/plan.md"; commit "$du" "Plan: first-gate"; : > "$FAKE_LOG"
+export FAKE_MODE=planmeans; drive "$du"; unset FAKE_MODE
+expect "with no standing order, a build's unread change to what only the owner decides stops the accept for them" 2 "stopped for the owner at unread"
+check "(the build and the red lane ran meanwhile, and nothing shipped)" '[ "$(sed -n "s/^-p \([^ ]*\).*/\1/p" "$FAKE_LOG" | tr "\n" " ")" = "Continue /serial-build:red " ] && [ -f "$du/docs/plan.md" ]' "$(cut -c 1-60 "$FAKE_LOG")"
+script "$du" ship-gate.sh first-gate --accepted "$(accw "$du")x"
+expect "(and ship-gate refuses it while the hold stands)" 1 ""
+check "(nothing was written)" '[ -f "$du/docs/plan.md" ] && ! grep -q "^## first-gate" "$du/docs/done.md" 2>/dev/null' "$out"
+: > "$FAKE_LOG"
+drive "$du" --reviewed
+expect "once the owner has read it, the driver ships the gate on its proofs" 2 "stopped for the owner at stage-demo"
+check "(one session, the handoff)" '[ "$(sed -n "s/^-p \([^ ]*\).*/\1/p" "$FAKE_LOG" | tr "\n" " ")" = "/serial-build:handoff " ] && grep -qx "## first-gate" "$du/docs/done.md"' "$(cut -c 1-60 "$FAKE_LOG")"
+
+echo "-- ship-gate leaves out a red finding's reproduce command the suite already runs (throughput pass, item 8)"
+sr="$WORK/sr"; ns_project "$sr"
+printf '{"version":1,"owner":{"name":"Ada"},"red":{"test_paths":["tests/**"],"test_command":"sh {file}"}}\n' > "$sr/.claude/serial-build.json"
+printf 'exit 0\n' > "$sr/tests/red_empty.sh"; printf 'exit 0\n# other\n' > "$sr/tests/red_other.sh"
+{ ns_plan | sed 's/^- \[ \] Refuse/- [x] Refuse/'
+  printf '\n## Red\n\nRed run: 2026-10-02, 3 attempts, 2 findings. Source: `red-first-gate-2026-10-02`.\n\n'
+  printf -- '- red-empty-name: an empty name crashes. Test: `tests/red_empty.sh@%s`. Reproduce: `sh tests/red_empty.sh`.\n' "$(git -C "$sr" hash-object "$sr/tests/red_empty.sh")"
+  printf -- '- red-other-name: a name of spaces crashes. Test: `tests/red_other.sh@%s`. Reproduce: `sh tests/red_other.sh && sh tests/check.sh`.\n\n' "$(git -C "$sr" hash-object "$sr/tests/red_other.sh")"
+  printf 'Attempts that found nothing:\n- an empty name twice: refused both times\n'; } > "$sr/docs/plan.md"
+commit "$sr" "Plan: first-gate, built, attacked and fixed"
+script "$sr" red-status.sh; expect "(both findings are resolved)" 0 "2 of 2 red findings resolved"
+to_demo "$sr"
+script "$sr" ship-gate.sh first-gate --accepted "It greets me by name."
+expect "(the gate ships)" 0 "moved to docs/done.md"
+check "a reproduce command that only runs the finding's own test file with red.test_command is neither run again nor written into done" '! grep -q "^    sh tests/red_empty\.sh$" "$sr/docs/done.md" && ! printf "%s" "$out" | grep -q "proof passes: sh tests/red_empty.sh$"' "$out$(cat "$sr/docs/done.md")"
+check "any other reproduce command is still run and written" 'grep -qx "    sh tests/red_other.sh && sh tests/check.sh" "$sr/docs/done.md" && grep -qx "    sh tests/check.sh" "$sr/docs/done.md" && printf "%s" "$out" | grep -q "proof passes: sh tests/red_other.sh && sh tests/check.sh"' "$out$(cat "$sr/docs/done.md")"
+check "the entry says which finding the proof guards and which the suite does" 'grep -q "^Tried to break: .*findings now guarded by the proof above: red-other-name (a name of spaces crashes); findings guarded by their own tests, which the suite runs, so their reproduce commands are not listed: red-empty-name (an empty name crashes)" "$sr/docs/done.md"' "$(grep "Tried to break" "$sr/docs/done.md")"
+script "$sr" check-canon.sh
+check "(an entry the canon check accepts)" 'printf "%s" "$out" | grep -q "^PASS  every done entry is as ship-gate.sh wrote it"' "$out"
+
+echo "-- ship-gate takes run-proofs.sh --plan's pass on the same commit, proof commands and tree (throughput pass, item 8)"
+pr="$WORK/pr"; ns_project "$pr"
+export PROOF_LOG="$WORK/proof.log"; : > "$PROOF_LOG"
+printf 'echo ran >> "$PROOF_LOG"\nexit 0\n' > "$pr/tests/check.sh"
+{ agent_plan; printf '%s' "$ns_red"; } > "$pr/docs/plan.md"; commit "$pr" "Plan: first-gate, built and attacked"
+rec="$TMPDIR/serial-build-$(id -u)/$(printf '%s' "$pr" | cksum | awk '{print $1}')/proofs-passed"
+ran() { grep -c . "$PROOF_LOG"; }
+# probe: ship-gate with words it refuses after the proofs, so what it did with them shows and nothing ships.
+probe() { script "$pr" ship-gate.sh first-gate --accepted "Demo by: agent: a probe."; }
+script "$pr" run-proofs.sh
+check "run-proofs.sh without --plan runs only the shipped gates' proofs, as before" '[ "$(ran)" -eq 0 ] && [ ! -f "$rec" ]' "$out"
+probe
+expect "with no recorded pass, ship-gate runs the proofs itself, as before" 1 "proof passes: sh tests/check.sh"
+check "(it ran the command)" '[ "$(ran)" -eq 1 ]' "$(ran)"
+script "$pr" run-proofs.sh --plan
+expect "run-proofs.sh --plan runs the proofs of the gate in flight and records the pass" 0 "every proof of first-gate passed at $(git -C "$pr" rev-parse HEAD)"
+check "(it ran the command once, and the record is a pass for this gate and commit)" '[ "$(ran)" -eq 2 ] && grep -q "^pass	first-gate	$(git -C "$pr" rev-parse HEAD) " "$rec"' "$(cat "$rec" 2>/dev/null)"
+probe
+expect "on the same commit, proof commands and tree, ship-gate takes the recorded pass" 1 "proof passed at $(git -C "$pr" rev-parse HEAD) (run-proofs.sh --plan, not run again): sh tests/check.sh"
+check "(the command was not run a second time)" '[ "$(ran)" -eq 2 ]' "$(ran)"
+echo '# an edit' >> "$pr/src/app.py"
+probe
+expect "a changed tracked file: the pass is not taken, and the proofs run" 1 "proof passes: sh tests/check.sh"
+check "(the command ran)" '[ "$(ran)" -eq 3 ]' "$(ran)"
+script "$pr" run-proofs.sh --plan
+expect "run-proofs.sh --plan records no pass on a tree no commit names" 0 "so the pass is not recorded"
+check "(and the old record is gone)" '[ ! -f "$rec" ]'
+git -C "$pr" checkout -q -- src/app.py
+script "$pr" run-proofs.sh --plan; n=$(ran)
+echo 'y = 1' > "$pr/src/new.py"
+probe
+expect "a new untracked file: the pass is not taken" 1 "proof passes: sh tests/check.sh"
+rm "$pr/src/new.py"
+probe
+expect "(with the file gone the tree is the recorded one again, and the pass is taken)" 1 "not run again): sh tests/check.sh"
+check "(one run for the changed tree, none for the recorded one)" '[ "$(ran)" -eq $((n + 1)) ]' "$(ran) after $n"
+old=$(git -C "$pr" rev-parse HEAD)
+echo 'x = 3' > "$pr/src/app.py"; commit "$pr" "a new commit"; n=$(ran)
+probe
+expect "a new commit: the pass is not taken" 1 "proof passes: sh tests/check.sh"
+check "(the command ran)" '[ "$(ran)" -eq $((n + 1)) ]' "$(ran) after $n"
+script "$pr" run-proofs.sh --plan
+old=$(git -C "$pr" rev-parse HEAD)
+sed 's/^    sh tests\/check\.sh$/    sh tests\/check.sh again/' "$pr/docs/plan.md" > "$WORK/p" && cp "$WORK/p" "$pr/docs/plan.md"; commit "$pr" "a proof command reworded"
+# The record, re-pointed at the new commit: only the changed proof command now tells it apart.
+sed "s/$old/$(git -C "$pr" rev-parse HEAD)/" "$rec" > "$WORK/rec" && cp "$WORK/rec" "$rec"; n=$(ran)
+probe
+expect "a changed proof command: the pass is not taken, even for a record naming this commit" 1 "proof passes: sh tests/check.sh again"
+check "(the command ran)" '[ "$(ran)" -eq $((n + 1)) ]' "$(ran) after $n"
+printf 'echo ran >> "$PROOF_LOG"\nexit 1\n' > "$pr/tests/check.sh"; commit "$pr" "the proof fails"
+script "$pr" run-proofs.sh --plan
+expect "a failing proof of the plan is the gate not being done: no pass is recorded, and nothing is called a regression" 1 "fails a proof of its own plan"
+check "(no record, and no --regress command offered)" '[ ! -f "$rec" ] && ! printf "%s" "$out" | grep -q -- "--regress first-gate"' "$out"
+printf 'echo ran >> "$PROOF_LOG"\nexit 0\n' > "$pr/tests/check.sh"; commit "$pr" "the proof passes"
+script "$pr" run-proofs.sh --plan; n=$(ran)
+script "$pr" ship-gate.sh first-gate --accepted "$(accw "$pr")"
+expect "the gate ships on the recorded pass" 0 "moved to docs/done.md"
+check "(its proofs were not run a second time, the done entry lists them, and the record is spent)" '[ "$(ran)" -eq "$n" ] && grep -qx "    sh tests/check.sh again" "$pr/docs/done.md" && [ ! -f "$rec" ]' "$(ran) after $n; $out"
+unset PROOF_LOG
 
 unset FAKE_LOG FAKE_S FAKE_RED NOTE
 

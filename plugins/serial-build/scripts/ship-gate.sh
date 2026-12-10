@@ -8,13 +8,50 @@
 #     Refuses, writing nothing, unless: docs/plan.md is this gate's plan; the red
 #     lane's record is credible and every finding resolved or demoted
 #     (red-status.sh); the plan has a Proof block or a Manual: line; every proof
-#     command passes now; and the owner's words are given. Then it appends the
+#     command passes; and the words that accept it are given. Then it appends the
 #     done entry (date, proof commands plus each red finding's reproduce command,
-#     what the red lane tried, where the plan is filed, the owner's words),
+#     what the red lane tried, where the plan is filed, the accepting words),
 #     removes the gate from docs/roadmap.md, lists the plan's unticked tasks, files
 #     the plan verbatim as the decision source plan-<gate-slug>-<date> (so the
 #     tasks, the demo brief, and the red record of a shipped gate stay readable),
 #     and removes docs/plan.md, since there is only ever one active plan.
+#
+#     Who accepts. A gate the owner demos ships on the sentence they said after
+#     running its demo, where next-step.sh shows the step "demo". A gate whose
+#     approved plan says "Demo by: agent" has no demo: it ships on the red lane's
+#     record being clear and every proof passing, with exactly the words
+#     next-step.sh gives on its "accepted:" line at the step "accept" (they say the
+#     gate was accepted on its proofs under Demo by: agent, that no demo was run
+#     and that the owner did not run it; under a standing order whose confirmed
+#     brief lists the gate they name the order). Words that open "Standing order of"
+#     or "Demo by: agent" are refused anywhere else, so no session ships a gate by
+#     writing them; the owner's own sentence ships such a gate too.
+#
+#     Every proof passes. The commands are the plan's Proof block and each red
+#     finding's reproduce command (lib.sh, sb_gate_proofs). A reproduce command
+#     that only runs the finding's own test file with the project's single-file
+#     test command ("red.test_command", the file under "red.test_paths") is left
+#     out, of the run and of the done entry: red-status.sh has just run it on the
+#     recorded test, and the project's suite runs that file from now on, so listing
+#     it would make every later handoff run it a second time. Any other reproduce
+#     command is kept. When run-proofs.sh --plan recorded a pass of exactly these
+#     commands on this commit, with no tracked file changed and the untracked
+#     files as they were (lib.sh, sb_proofs_key), they are not run again; with no
+#     such record, or one for another commit, command list or tree, they run here.
+#
+#     The last gate of a stage. When the gate shipped leaves no gate under its
+#     "## Stage:" heading in the roadmap, its done entry carries "Stage demo owed:
+#     <stage>": the owner owes one demo of the whole stage (never for the
+#     "regressions" stage). It holds no gate; next-step.sh names it.
+#
+#   ship-gate.sh --stage-demo "<stage name>" --accepted "<the owner's words, verbatim>"
+#     Records the owner's demo of a finished stage as its entry in docs/done.md.
+#     Refuses unless that stage's demo is owed (above), a brief for it is filed as
+#     the decision source stage-demo-<stage-slug>-<date> (written by
+#     /serial-build:demo-brief from the stage's shipped gates) that no earlier
+#     stage demo used, and the words are the owner's own: an order or a proof never
+#     accepts a stage. The entry names the stage, its gates and the brief, and
+#     carries the checksum every entry does.
 #
 #   ship-gate.sh --demote <red-slug> --owner-said "<the owner's words, verbatim>"
 #     Records that the owner judged a red finding not to be a real failure (the
@@ -151,6 +188,60 @@ EOF
   exit 0
 fi
 
+if [ "${1:-}" = --stage-demo ]; then
+  stage=${2:-}
+  [ -n "$stage" ] && [ "${3:-}" = --accepted ] && [ -n "${4:-}" ] || refuse 'usage: ship-gate.sh --stage-demo "<stage name>" --accepted "<the owner'"'"'s words, verbatim>"'
+  accepted=$4
+  case "$accepted" in "Standing order of "*|"Demo by: agent"*)
+    refuse "a stage's demo is the owner's own: it is recorded only on words they said after running it, never on a standing order or on proofs" ;;
+  esac
+  sb_stages_owed | grep -qxF -- "$stage" \
+    || refuse "no demo of the stage \"$stage\" is owed: its last gate has not shipped (or a gate is back under it in the roadmap), its demo is already recorded, or no stage has that name. Owed now: $(sb_stages_owed | tr '\n' ';' | sed 's/;$//; s/;/; /g; s/^$/none/')"
+  sslug=$(printf '%s' "$stage" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9][^a-z0-9]*/-/g; s/^-//; s/-$//')
+  [ -n "$sslug" ] || refuse "the stage name \"$stage\" has no letter or digit to name its entry by"
+  # The brief the owner ran: the newest one filed for this stage that no earlier demo of it cites.
+  brief=
+  for f in docs/decisions/sources/stage-demo-"$sslug"-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*.md; do
+    [ -f "$f" ] || continue
+    b=${f##*/}; b=${b%.md}
+    grep -qF -- "\`$b\`" "$done" || brief=$b
+  done
+  [ -n "$brief" ] || refuse "no brief for the demo of the stage \"$stage\" is filed (docs/decisions/sources/stage-demo-$sslug-<date>.md, one no earlier demo used); /serial-build:demo-brief stage $stage writes it from the stage's shipped gates, and the owner runs that"
+  # The gates the demo covers: those shipped from the stage since its last recorded demo.
+  gates=$(awk -v st="$stage" '
+    /^## / { g = substr($0, 4); next }
+    $0 == "Stage demo: " st { n = 0; next }
+    $0 == "Stage: " st { list[++n] = g }
+    END { for (i = 1; i <= n; i++) printf "%s%s", (i > 1 ? ", " : ""), list[i] }' "$done")
+  eslug="stage-demo-$sslug" k=1
+  while grep -qx "## $eslug" "$done"; do k=$((k + 1)); eslug="stage-demo-$sslug-$k"; done
+  owner=; sb_load_config && owner=$(sb_get "$SB_CFG" owner.name) || owner=
+  entryf=$(mktemp "${TMPDIR:-/tmp}/sb-entry.XXXXXX") || exit 1
+  trap 'rm -f "$entryf"' EXIT
+  {
+    printf '## %s\n\nDate: %s\n\nStage: %s\n\nStage demo: %s\n\n' "$eslug" "$today" "$stage" "$stage"
+    printf 'Summary: The demo of the whole stage %s, run by %s once its last gate had shipped.\n\n' "$stage" "${owner:-the owner}"
+    printf 'Gates: %s\n\n' "${gates:-none recorded}"
+    printf 'Manual: %s ran one demo of the stage on the running product, from the brief filed as the decision source `%s`.\n\n' "${owner:-the owner}" "$brief"
+    printf 'Tried to break: the break step of that brief, run by %s; what the red lane tried on each gate is in that gate'"'"'s own entry.\n' "${owner:-the owner}"
+    printf '\nAccepted: "%s"\n' "$accepted"
+    printf 'Accepted by: %s\n' "${owner:-the owner}"
+  } > "$entryf"
+  sum=$(cksum < "$entryf" | awk '{print $1 "-" $2}')
+  {
+    [ -s "$done" ] && [ -n "$(tail -c 1 "$done")" ] && echo
+    echo
+    cat "$entryf"
+    printf '\n<!-- ship-gate %s -->\n' "$sum"
+  } >> "$done"
+  echo "ship-gate: the owner's demo of the stage $stage is recorded in docs/done.md as $eslug, citing the brief $brief."
+  if ! canon=$(sh "$SB_PLUGIN/scripts/check-canon.sh" "$SB_ROOT"); then
+    printf '%s\n' "$canon"
+    echo "ship-gate: warning: the stage's demo is recorded, but the canon check above fails; fix the docs it names (the record itself is done and must not be repeated)."
+  fi
+  exit 0
+fi
+
 if [ "${1:-}" = --retire-proof ]; then
   slug=${2:-} cmd=${3:-}
   [ -n "$slug" ] && [ -n "$cmd" ] && [ "${4:-}" = --decision ] && [ -n "${5:-}" ] && [ "${6:-}" = --owner-said ] && [ -n "${7:-}" ] \
@@ -233,10 +324,11 @@ accepted=$3
 active=$(awk '/^# /{print substr($0, 3); exit}' "$plan")
 [ "$active" = "$slug" ] || refuse "docs/plan.md is the plan for $active, not $slug"
 # A build changed what only the owner decides and nobody has said the owner read it: the driver
-# lets the red lane and the demo go on meanwhile. Only the standing order, accepting a gate on the
-# agent's whole demo, ships with such changes, and only those that hold acceptance alone: the done
-# entry lists them for the owner to read after the ship (the owner's choice of 2026-12-07). The
-# order's words are checked against next-step.sh below, before anything is written.
+# lets the red lane and the demo go on meanwhile. Only the standing order, accepting a gate whose
+# plan says Demo by: agent on its proofs, ships with such changes, and only those that hold
+# acceptance alone: the done entry lists them for the owner to read after the ship (the owner's
+# choice of 2026-12-07). The order's words are checked against next-step.sh below, before
+# anything is written; a gate accepted on its proofs with no order waits for the owner to read.
 hold=$(sb_review_hold) unread=
 if [ -f "$hold" ]; then
   case "$accepted" in "Standing order of "*)
@@ -255,7 +347,7 @@ printf '%s\n' "$red"
 
 # Only the plan's top block, before its first "## " section (Demo brief, Red), holds
 # the proof; a line in a later section that happens to start with "Proof" is not one.
-proofs=$(awk '/^## / { exit } /^Proof/ { on = 1; next } on && /^(    |\t)/ { sub(/^(    |\t)/, ""); print; next } on && NF { on = 0 }' "$plan")
+proofs=$(sb_plan_proofs < "$plan")
 manual=$(awk '/^## / { exit } /^Manual:/ { on = 1 } on && !NF { exit } on' "$plan")
 [ -n "$proofs$manual" ] || refuse "docs/plan.md has no Proof block (indented commands under a line starting \"Proof\") and no Manual: line; done needs a proof that can be re-run"
 
@@ -263,14 +355,23 @@ records=$(LC_ALL=C awk -f "$SB_SCRIPTS/red-record.awk" "$plan")
 rows() { printf '%s\n' "$records" | awk -F '\t' -v k="$1" '$1 == k'; }
 demoted_slugs=$(rows DEMOTE | cut -f 2)
 is_demoted() { printf '%s\n' "$demoted_slugs" | grep -qx "$1"; }
-repro=$(rows FIND | awk -F '\t' '{ c[$3] = $5; if (!($3 in seen)) { seen[$3] = 1; order[++n] = $3 } } END { for (i = 1; i <= n; i++) print order[i] "\t" c[order[i]] }' \
-  | while IFS="$TAB" read -r s c; do is_demoted "$s" || printf '%s\n' "$c"; done)
-
-all=$(printf '%s\n%s\n' "$proofs" "$repro" | sed '/^$/d; /^-$/d')
+# The proofs: the plan's, and each finding's reproduce command, less those that only run the
+# finding's own test file the way the project's suite does (red-status.sh ran them just above).
+sb_load_config || SB_CFG=
+suite_slugs=$(sb_red_repros "$plan" | awk -F '\t' '$2 == "suite" { print $1 }')
+in_suite() { printf '%s\n' "$suite_slugs" | grep -qx "$1"; }
+all=$(sb_gate_proofs "$plan")
 out=$(mktemp "${TMPDIR:-/tmp}/sb-ship.XXXXXX") || exit 1
 entryf=$(mktemp "${TMPDIR:-/tmp}/sb-entry.XXXXXX") || exit 1
 trap 'sb_proof_release; rm -f "$out" "$entryf"' EXIT
-if [ -n "$all" ]; then
+# A pass run-proofs.sh --plan recorded for this gate, these commands, this commit and this tree
+# stands in for running them again; anything else, and they run here as they always did.
+recorded=
+if [ -n "$all" ] && key=$(sb_proofs_key "$all") && [ -f "$(sb_proofs_record)" ] \
+   && [ "$(cat "$(sb_proofs_record)")" = "pass$TAB$slug$TAB$key" ]; then
+  recorded=${key%% *}
+  printf '%s\n' "$all" | while IFS= read -r cmd; do echo "proof passed at $recorded (run-proofs.sh --plan, not run again): $cmd"; done
+elif [ -n "$all" ]; then
   hold_proofs
   while IFS= read -r cmd; do
     if ! (sh -c "$cmd") > "$out" 2>&1 < /dev/null; then
@@ -285,8 +386,9 @@ EOF
 fi
 
 # Acceptance is the owner's: ship only where next-step.sh says the gate waits on their demo
-# (built, attacked, briefed, the agent's run of the brief passed), or, for words that name a
-# standing order, where it says the order accepts it, with exactly those words. The red lane was
+# (built, attacked, briefed, the agent's run of the brief passed), or, for a gate whose approved
+# plan says Demo by: agent, where it says the gate is accepted on its proofs (the step accept),
+# with exactly the words it gives when the words are not the owner's own. The red lane was
 # checked above, so next-step need not run its tests again.
 ns=$(SB_SHIP_RED_CLEAR=1 sh "$SB_PLUGIN/scripts/next-step.sh" "$SB_ROOT" 2>&1)
 nstep=$(printf '%s\n' "$ns" | sed -n 's/^step: //p' | head -n 1)
@@ -295,6 +397,9 @@ case "$accepted" in
   "Standing order of "*)
     [ "$nstep" = accept ] && [ "$(printf '%s\n' "$ns" | sed -n 's/^accepted: //p')" = "$accepted" ] \
       || refuse "these words name a standing order, but next-step.sh does not say the order accepts $slug with them (its step: ${nstep:-none}, because $nwhy)" ;;
+  "Demo by: agent"*)
+    [ "$nstep" = accept ] && [ "$(printf '%s\n' "$ns" | sed -n 's/^accepted: //p')" = "$accepted" ] \
+      || refuse "these words say $slug is accepted on its proofs under Demo by: agent, but next-step.sh does not say so with them (its step: ${nstep:-none}, because $nwhy)" ;;
   *)
     case "$nstep" in demo|accept) ;; *)
       # A fix made during the owner's demo left the brief and the agent's run behind the code:
@@ -315,8 +420,10 @@ voids=$(rows VOID | grep -c .)
 costs=$( { rows COST | awk -F '\t' '{ print "run " $2 ": " $3 }'
   rows VOID | cut -f 2 | sed 's/^Voided red run: */voided: /; s/\.$//'; } | awk 'NF { printf "%s%s", (n++ ? "; " : ""), $0 }')
 join() { awk 'NF { printf "%s%s", (n++ ? "; " : ""), $0 }'; }
-guarded=$(rows FIND | awk -F '\t' '!seen[$3]++ { b = $6; sub(/^- red-[a-z0-9-]*: /, "", b); sub(/[. ]*Kind: `.*/, "", b); sub(/[. ]*Test: `.*/, "", b); print $3 " (" b ")" }' \
-  | while IFS= read -r g; do is_demoted "${g%% *}" || printf '%s\n' "$g"; done | join)
+named=$(rows FIND | awk -F '\t' '!seen[$3]++ { b = $6; sub(/^- red-[a-z0-9-]*: /, "", b); sub(/[. ]*Kind: `.*/, "", b); sub(/[. ]*Test: `.*/, "", b); print $3 " (" b ")" }' \
+  | while IFS= read -r g; do is_demoted "${g%% *}" || printf '%s\n' "$g"; done)
+guarded=$(printf '%s\n' "$named" | while IFS= read -r g; do in_suite "${g%% *}" || printf '%s\n' "$g"; done | join)
+by_suite=$(printf '%s\n' "$named" | while IFS= read -r g; do [ -n "$g" ] && in_suite "${g%% *}" && printf '%s\n' "$g"; done | join)
 demoted=$(rows DEMOTE | cut -f 3 | sed 's/^Demoted //' | join)
 
 # The plan outlives the ship as a decision source, named here so the entry can cite it.
@@ -325,6 +432,9 @@ while [ -e "docs/decisions/sources/$plansrc.md" ]; do k=$((k + 1)); plansrc="pla
 
 # The stage the gate sat under, so a tracker mirroring the ledger keeps a shipped gate's parent.
 stage=$(awk -v h="### $slug" '/^## / { s = "" } /^## Stage: / { s = substr($0, 11) } $0 == h { print s; exit }' "$roadmap")
+# The last gate of its stage: the owner owes one demo of the whole stage (lib.sh, sb_stages_owed).
+stage_owed=
+[ -n "$stage" ] && [ "$stage" != regressions ] && ! sb_stage_open "$stage" "$slug" && stage_owed=$stage
 # What the gate built, in one sentence (its Builds paragraph's first), so the shipped gate keeps a
 # readable title wherever the ledger is mirrored.
 summary=$(awk -v h="### $slug" '
@@ -337,11 +447,16 @@ summary=$(awk -v h="### $slug" '
   END { gsub(/[ \t]+/, " ", b); if (match(b, /[.?!]( |$)/)) b = substr(b, 1, RSTART); print b }' "$roadmap")
 # Who accepted it: the owner, in their own session, or through their standing order.
 owner=; sb_load_config && owner=$(sb_get "$SB_CFG" owner.name) || owner=
-case "$accepted" in "Standing order of "*) by="${owner:-the owner}, through a standing order" ;; *) by=${owner:-the owner} ;; esac
+case "$accepted" in
+  "Standing order of "*) by="${owner:-the owner}, through a standing order" ;;
+  "Demo by: agent"*) by="${owner:-the owner}, through the approved plan's Demo by: agent" ;;
+  *) by=${owner:-the owner} ;;
+esac
 
 {
   printf '## %s\n\nDate: %s\n\n' "$slug" "$today"
   [ -n "$stage" ] && printf 'Stage: %s\n\n' "$stage"
+  [ -n "$stage_owed" ] && printf 'Stage demo owed: %s\n\n' "$stage_owed"
   [ -n "$summary" ] && printf 'Summary: %s\n\n' "$summary"
   if [ -n "$all" ]; then
     printf 'Proof:\n\n'
@@ -353,12 +468,17 @@ case "$accepted" in "Standing order of "*) by="${owner:-the owner}, through a st
   [ "$voids" -gt 0 ] && printf ' and %s voided run(s)' "$voids"
   printf ', raw output filed as %s; ' "${sources:-no source}"
   [ -n "$costs" ] && printf 'red lane cost: %s; ' "$costs"
-  if [ -n "$guarded" ]; then printf 'findings now guarded by the proof above: %s' "$guarded"; else printf 'none found'; fi
+  if [ -n "$guarded" ]; then printf 'findings now guarded by the proof above: %s' "$guarded"
+  elif [ -z "$by_suite" ]; then printf 'none found'; fi
+  if [ -n "$by_suite" ]; then
+    [ -n "$guarded" ] && printf '; '
+    printf 'findings guarded by their own tests, which the suite runs, so their reproduce commands are not listed: %s' "$by_suite"
+  fi
   [ -n "$demoted" ] && printf '; demoted by the owner: %s' "$demoted"
   printf '.\n\nPlan: the plan as shipped is filed as the decision source `%s`.\n' "$plansrc"
   printf '\nAccepted: "%s"\n' "$accepted"
   printf 'Accepted by: %s\n' "$by"
-  [ -z "$unread" ] || printf 'Unread when accepted: %s. A build changed these, which only the owner decides; the standing order accepted the gate on the agent'"'"'s demo before the owner read them, so they are read now (git log on docs/).\n' "$unread"
+  [ -z "$unread" ] || printf 'Unread when accepted: %s. A build changed these, which only the owner decides; the standing order accepted the gate on its proofs before the owner read them, so they are read now (git log on docs/).\n' "$unread"
 } > "$entryf"
 sum=$(cksum < "$entryf" | awk '{print $1 "-" $2}')
 {
@@ -371,6 +491,8 @@ sum=$(cksum < "$entryf" | awk '{print $1 "-" $2}')
 remove_section "$roadmap" "###" "$slug"
 # The held changes are in the done entry now, where the owner reads them.
 [ -z "$unread" ] || rm -f "$hold"
+# The recorded pass was this plan's; the next gate's proofs are its own.
+rm -f "$(sb_proofs_record)"
 # The red task is the red lane's, and its record is what just let the gate ship.
 unticked=$(sb_unticked < "$plan" | grep -v 'serial-build:red' | sed 's/^/- [ ] /')
 mkdir -p docs/decisions/sources
@@ -383,6 +505,9 @@ else
 fi
 if [ -n "$unticked" ]; then
   printf 'ship-gate: these tasks were not ticked; file each still-relevant one as a roadmap gate through /serial-build:intake:\n%s\n' "$unticked"
+fi
+if [ -n "$stage_owed" ]; then
+  echo "ship-gate: $slug was the last gate of the stage $stage_owed, so the owner's demo of the whole stage is owed. It holds no gate; next-step.sh names it, and /serial-build:demo-brief stage $stage_owed writes its brief."
 fi
 if ! canon=$(sh "$SB_PLUGIN/scripts/check-canon.sh" "$SB_ROOT"); then
   printf '%s\n' "$canon"
