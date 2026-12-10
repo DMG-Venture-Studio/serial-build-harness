@@ -118,7 +118,7 @@ committed. A finding whose test fails only because of what moved is not a findin
 Generate the brief; never type it. From the project root:
 
 ```
-sh "${CLAUDE_PLUGIN_ROOT}/scripts/red-brief.sh" --out "<a folder outside the project>" [--lane <name>] [--delta | --partial "<finished slices>"] [--quarantine <folder>]
+sh "${CLAUDE_PLUGIN_ROOT}/scripts/red-brief.sh" --out "<a folder outside the project>" [--lane <name>] [--delta | --partial "<finished slices>" | --short] [--quarantine <folder>]
 ```
 
 Use the session's scratch or temp folder for `--out`, so nothing of the run is written into the
@@ -140,6 +140,19 @@ isolation: the brief already names the clone it works in, and a worktree would o
 empty checkout to clean up. Nothing it does there reaches the project or its `.git`. Whether the
 harness runs it in the foreground or the background, this session and every other may go on
 working in the project meanwhile.
+
+**A gate in the short lane gets one run.** When `next-step.sh` names `/serial-build:red --short`
+(the plan says `Lane: short`, and `short-lane.sh` still reads the gate's diff as only adding what
+the project's `short_lane` allows), brief one breaker with `red-brief.sh --short` and no
+`--lane`, whatever `red.lanes` holds: the brief lists the files the gate added, tells the agent
+to attack those and where they meet the code they plug into, and keeps the plan's "Tried to
+break" list as its minimum. File it with `red-file.sh --short`, so the run line says
+`Short run.`. If it finds something, the fixer fixes it as in step 9, and no delta run follows:
+run `next-step.sh` instead. It reads the diff again, and a fix that touched a file outside the
+short lane moves the gate to the full lane (`Lane: full (promoted at ...)`), after which
+`red-status.sh` no longer accepts the short run and this skill runs the full red lane on it,
+every lane, briefed without `--short` or `--delta`. Never pass `--short` for a gate
+`next-step.sh` did not name it for; both scripts refuse.
 
 **Lanes.** When the config has `red.lanes`, run `red-brief.sh --lane <name>` for each lane and
 launch one breaker per lane, all at once, after the one snapshot. Each brief tells its agent that
@@ -187,7 +200,8 @@ sh "${CLAUDE_PLUGIN_ROOT}/scripts/red-file.sh" --output <response file> --cost "
 - Every clone cut for the run is imported without being named.
 - `--cost` is the duration and token count the harness reported for the agent, so the done entry
   states what the red lane really cost.
-- `--delta` for a delta run, `--partial` for a partial run, so the run line says which.
+- `--delta` for a delta run, `--partial` for a partial run, `--short` for a short-lane gate's one
+  run, so the run line says which.
 - `--skipped "<lane>: <why>"` for each lane of `red.lanes` this run did not brief (step 3); the
   run line names it and the filed source says why. Fewer outputs than lanes is otherwise fine.
 

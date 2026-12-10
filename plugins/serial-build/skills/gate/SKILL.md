@@ -98,7 +98,10 @@ against), judge the change by its effect, not by where it is:
 Then skip plan mode and ExitPlanMode, write the plan to `docs/plan.md` (the draft verbatim but
 for those recorded decisions and the edits they make), run the canon check, drop the draft, and
 commit it as "Plan: <gate-slug>, <what it builds> (approved under the owner's standing order)".
-Keep the draft's `Demo by:` line as reviewed; never change it to keep the order moving.
+Keep the draft's `Demo by:` and `Lane:` lines as reviewed; never change either to keep the order
+moving. A draft whose `Lane:` says short reaches this step only when `short-lane.sh` read its
+`Touches:` list as short (`next-step.sh` checks, and sends any other to the owner), and the
+order covers it whether or not its brief listed the gate.
 
 ## 2. Read mechanically, in plan mode
 
@@ -194,6 +197,43 @@ run mean the demo is the owner's. In such a plan the demo task above reads inste
       and fix what the run shows. Stop the dev stack and every process it started before the
       next task.
 ```
+
+**The lane, decided by a script.** A project may draw a short lane (`short_lane` in
+`.claude/serial-build.json`): the kinds of file a gate may add and still skip the demo and all
+but one red run, because it only adds along lines already drawn (a declaration, a new adapter,
+new tables, their tests) and edits nothing other gates run through. Whether a gate is in it is
+never your judgement or the reviewer's. When the config has `short_lane`, every draft carries,
+right under `Demo by:`, the files the gate will add or change and the lane a script reads from
+them:
+
+```
+Touches:
+- new <path of a file the gate adds>
+- edit <path of a file the gate changes>
+
+Lane: <short | full> (<the "why:" line the script printed>)
+```
+
+List every file outside `docs/`, one per line, no patterns, then save the draft to a file and
+run `sh "${CLAUDE_PLUGIN_ROOT}/scripts/short-lane.sh" --plan <that file>`. Copy its `lane:` and
+`why:` into the `Lane:` line; never write `short` when it printed `full`, and never trim the list
+to get a `short`. The owner approves the line with the plan, and after that only a script changes
+it, and only toward `full`: once the gate is built, `next-step.sh` runs the same script on what
+the commits really changed, before the red lane and again before the gate is accepted, and a gate
+whose diff is no longer short is moved to the full lane (`Lane: full (promoted at <commit>: ...)`)
+and gets the full red lane and the owner's demo. A plan with no `Lane:` line is full.
+
+A draft the script calls `short` differs in four ways:
+
+- Its demo line reads `Demo by: agent (short lane)`: the short lane has no demo, whoever would
+  have run one, so everything above about a `Demo by: agent` plan's Proof block holds for it.
+- It has no demo task at all, neither the "run the demo end to end" task nor the Proof-block one
+  that replaces it; the red task stays.
+- Step 4 reviews it once: fold that pass's accepted findings and stop, with no second pass. A
+  major finding that the fold cannot settle makes the draft a full-lane one (write `Lane: full
+  (<the finding, in a few words>)`), reviewed as any other.
+- Under a standing order it is approved, and later accepted on its proofs, without the order
+  brief having listed the gate: the owner's approval of the short lane covers the class.
 
 Every attack on the "Tried to break" list is one that can happen in a setup the project counts:
 when `.claude/serial-build.json` has `threat_model`, read that section, and leave off any attack

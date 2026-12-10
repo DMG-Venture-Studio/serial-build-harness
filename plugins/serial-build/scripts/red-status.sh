@@ -17,6 +17,9 @@
 #   Attempts that found nothing:
 #   - <attack>: <what ran, what happened>
 #
+#   (a run line marked "Short run." is the one run of a gate in the short lane, briefed on only
+#   what the gate added; it stops counting as the last word once the plan leaves that lane)
+#
 #   Demoted red-<slug>: "<the owner's words>"            (written only by ship-gate.sh --demote)
 #   Re-pinned red-<slug>: Test: `<path>@<blob>`. ...     (written only by red-repin.sh)
 #
@@ -119,6 +122,13 @@ while IFS="$TAB" read -r kind r n d src has att found runline; do
 done <<EOF
 $(rows RUN)
 EOF
+# A short-lane run attacked only what the gate added. Once the gate has left the short lane
+# (next-step.sh promoted it: its diff touched what takes the full loop), that run no longer
+# stands for the red lane: a run of the full lane must follow it.
+if [ "$(sb_lane < "$plan")" != short ] && rows RUN | tail -n 1 | grep -q ' Short run\.'; then
+  problems="${problems}the last red run was a short-lane run, on only the files the gate added, and the gate is no longer in the short lane ($(sb_lane_words < "$plan")); the full red lane has not run on it
+"
+fi
 [ "$most" -ge "${tried:-0}" ] || problems="${problems}no run (or partial run with the run after it) declares at least the $tried attempts on the plan's Tried to break list (the most is $most)
 "
 [ -n "$(rows ORPHAN)" ] && problems="${problems}a red finding sits above the first \"Red run:\" line

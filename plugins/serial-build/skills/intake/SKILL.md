@@ -115,7 +115,11 @@ tree. Never `docs/plan.md` for editing: see step 5.
 a. **New work, consistent with the docs** (not a cleanup-only repair; see f): draft a roadmap gate (its format, and every other record's, is in `${CLAUDE_PLUGIN_ROOT}/skills/intake/references/formats.md`) with every section (Builds, Demo
    ending in a `Break it:` step where the owner tries to break it, Depends on, Decided, Decide by
    proof, Open, QA, Tried to break, Acceptance) and propose where it slots relative to the
-   existing gates.
+   existing gates. Only where the project's config has `short_lane`, and the gate adds nothing
+   but what its `allow` entries cover (a declaration, a new adapter, new tables, their tests),
+   its Demo may read `Demo: none (short lane)` with no break step: such a gate is expected to
+   take the short lane, which has no demo. The plan's own check (`short-lane.sh`) decides that,
+   not this line.
 b. **An undecided question**: draft a `docs/open.md` entry under a new slug: the question, why it
    matters, and a recommendation where there is one.
 c. **It contradicts the docs**: this is a decision, not intake. Draft the dated decision record

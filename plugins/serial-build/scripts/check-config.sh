@@ -19,7 +19,7 @@ if ! cfg=$(sb_flatten < "$file" 2>&1); then
   exit 1
 fi
 
-known="version enabled hooks driver owner inbox generated checks red threat_model standing release ledger"
+known="version enabled hooks driver owner inbox generated checks red threat_model standing release ledger short_lane"
 for key in $(printf '%s\n' "$cfg" | cut -f 1 | cut -d . -f 1 | sort -u); do
   case " $known " in *" $key "*) ;; *) warn "unknown key \"$key\" is ignored" ;; esac
 done
@@ -174,6 +174,33 @@ if [ "$n" -gt 0 ]; then
   done
 else
   say "red lane: one breaker per run (no \"red.lanes\")"
+fi
+
+# The short lane: which paths a gate may add or change and still skip the demo and all but one
+# red run (short-lane.sh decides, from the plan's list of files and then from the diff). Absent,
+# every gate takes the full loop.
+if printf '%s\n' "$cfg" | grep -q '^short_lane'; then
+  na=$(sb_count "$cfg" short_lane.allow) nfl=$(sb_count "$cfg" short_lane.full)
+  [ "$na" -gt 0 ] || err "\"short_lane\" has no \"allow\" list, so no gate could take the short lane; list what a short gate may add ({\"class\": \"<what it is>\", \"paths\": [...], \"when\": \"new\"}), or remove the key"
+  for part in allow full; do
+    i=0 n=$(sb_count "$cfg" "short_lane.$part")
+    while [ "$i" -lt "$n" ]; do
+      [ "$(sb_count "$cfg" "short_lane.$part.$i.paths")" -gt 0 ] || err "short_lane.$part[$i] has no \"paths\": the patterns of the files it covers"
+      if w=$(sb_get "$cfg" "short_lane.$part.$i.when"); then
+        case "$w" in new|existing) ;; *) err "short_lane.$part[$i] has \"when\": \"$w\"; it is \"new\" (only a file the gate adds), \"existing\" (only a file already there), or left out (either)" ;; esac
+      fi
+      for k in $(printf '%s\n' "$cfg" | sed -n "s/^short_lane\\.$part\\.$i\\.\\([a-z_]*\\).*/\\1/p" | sort -u); do
+        case "$k" in paths|when|class) ;; *) err "short_lane.$part[$i] has an unknown key \"$k\" (paths, when, class)" ;; esac
+      done
+      i=$((i + 1))
+    done
+  done
+  if rl=$(sb_get "$cfg" short_lane.red_lane); then
+    i=0 n=$(sb_count "$cfg" red.lanes) found=
+    while [ "$i" -lt "$n" ]; do [ "$(sb_get "$cfg" "red.lanes.$i.name")" = "$rl" ] && found=1; i=$((i + 1)); done
+    [ -n "$found" ] || err "\"short_lane.red_lane\" names \"$rl\", which is no lane under \"red.lanes\""
+  fi
+  [ "$errors" -gt 0 ] || say "short lane: a gate that only adds or changes what $na \"allow\" entr$([ "$na" -eq 1 ] && printf y || printf ies) cover, and nothing $nfl \"full\" entr$([ "$nfl" -eq 1 ] && printf y || printf ies) cover, gets one red run${rl:+ (the lane $rl)} and no demo (short-lane.sh decides)"
 fi
 
 [ "$errors" -eq 0 ] && printf 'OK    %s\n' "$file"

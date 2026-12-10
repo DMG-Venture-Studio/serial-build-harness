@@ -43,7 +43,9 @@
 # finding counts only if it fails for the reason the agent gave), check it with
 # red-status.sh --record, then commit.
 #
-# Usage: red-file.sh --output FILE [--output FILE]... [--skipped "<lane>: <why>"]... [--cost "<text>"] [--delta | --partial]
+# Usage: red-file.sh --output FILE [--output FILE]... [--skipped "<lane>: <why>"]... [--cost "<text>"] [--delta | --partial | --short]
+#   --short     the one run of a gate in the short lane (briefed with red-brief.sh --short),
+#               so the run line says "Short run."; refused for a plan that is not in it
 #   --output    a file holding one red-breaker agent's response, verbatim; one per lane
 #               that ran, which may be fewer than red.lanes names
 #   --skipped   a lane of red.lanes this run did not brief, and why; the run line
@@ -54,11 +56,12 @@ SB_PLUGIN=$(cd "$(dirname "$0")/.." && pwd)
 . "$SB_PLUGIN/scripts/lib.sh"
 refuse() { printf 'red-file: %s\n' "$1" >&2; exit 1; }
 outputs= cost= runkind= skipped=
-usage='usage: red-file.sh --output FILE [--output FILE]... [--skipped "<lane>: <why>"]... [--cost "<text>"] [--delta | --partial]'
+usage='usage: red-file.sh --output FILE [--output FILE]... [--skipped "<lane>: <why>"]... [--cost "<text>"] [--delta | --partial | --short]'
 while [ $# -gt 0 ]; do
   case "$1" in
     --delta) runkind=" Delta run." ;;
     --partial) runkind=" Partial run." ;;
+    --short) runkind=" Short run." ;;
     --output) [ -f "${2:-}" ] || refuse "--output needs a file holding the agent's response"; outputs="$outputs$2
 "; shift ;;
     --worktree) refuse "--worktree is gone: the agents work in clones red-guard.sh cut, and every clone of this run is imported without being named. $usage" ;;
@@ -78,6 +81,9 @@ cd "$SB_ROOT" || exit 1
 plan=$(sb_plan_file) plan_red=$(sb_red_file) planv=$(sb_plan_view)
 [ -f "$plan" ] || refuse "no $plan, so no gate to record a red run for"
 gate=$(sb_active_gate)
+if [ "$runkind" = " Short run." ] && [ "$(sb_lane < "$plan")" != short ]; then
+  refuse "--short files the one run of a gate in the short lane, and $plan does not put $gate in it ($(sb_lane_words < "$plan")); file the run without --short"
+fi
 today=$(date +%Y-%m-%d)
 state=$(sb_state_dir)
 voids="$state/red-voids"
