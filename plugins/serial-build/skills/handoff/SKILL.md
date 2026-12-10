@@ -118,6 +118,15 @@ marked) takes the same path: `/serial-build:demo-brief`, then ship.
   sh "${CLAUDE_PLUGIN_ROOT}/scripts/ship-gate.sh" <gate-slug> --accepted "<the owner's words, verbatim>"
   ```
 
+  **The score.** Where the project's config has `score.command`, the script runs it last and
+  records the number it prints in the done entry as a `Score:` line. The score only improves: if
+  this ship would record a lower number than the last entry that carries one, the script refuses
+  and writes nothing. That refusal is the owner's, whoever accepted the gate: show them both
+  numbers and the gate the last one came from, and stop. Pass
+  `--lower-score "<the owner's words, verbatim>"` after `--accepted "..."` only when the owner,
+  in this conversation and about this score, said to ship with the lower one; never under a
+  standing order, never on your own reading, and never to get past a score command that fails.
+
   The script decides, not you: it refuses unless the red record is clear and every proof in the
   plan passes (it runs them, or takes the pass `run-proofs.sh --plan` recorded in step 1 for this
   same commit, proof commands and tree), and while the driver holds a build's change to what only

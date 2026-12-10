@@ -4,7 +4,7 @@
 # this script writes ends with a checksum the canon check verifies, so an entry
 # changed any other way is reported.
 #
-#   ship-gate.sh <gate-slug> --accepted "<the owner's words, verbatim>"
+#   ship-gate.sh <gate-slug> --accepted "<the owner's words, verbatim>" [--lower-score "<the owner's words, verbatim>"]
 #     Refuses, writing nothing, unless: docs/plan.md is this gate's plan; the red
 #     lane's record is credible and every finding resolved or demoted
 #     (red-status.sh); the plan has a Proof block or a Manual: line; every proof
@@ -53,6 +53,19 @@
 #     commands on this commit, with no tracked file changed and the untracked
 #     files as they were (lib.sh, sb_proofs_key), they are not run again; with no
 #     such record, or one for another commit, command list or tree, they run here.
+#
+#     The score. A project may name a command that measures the running product
+#     ("score.command" in .claude/serial-build.json: a scored run over a fixed list of
+#     real cases, say). With one configured, it runs here, from the project root, once
+#     everything above says the gate ships; the last line it prints must open with a
+#     number, the score, higher being better, and may say what the number is after it.
+#     The done entry records it as a "Score:" line. The score only improves: when the
+#     number is lower than the one in the newest done entry that carries a score, the
+#     ship is refused and nothing is written, unless --lower-score gives the owner's
+#     own words allowing this lower score, which the entry then quotes. A command
+#     that fails, or prints no number, refuses the ship too. With no command
+#     configured none of this happens: no command runs, no line is written, and no
+#     earlier score is compared with.
 #
 #     The last gate of a stage. When the gate shipped leaves no gate under its
 #     "## Stage:" heading in the roadmap, its done entry carries "Stage demo owed:
@@ -375,8 +388,15 @@ if [ "${1:-}" = --retire-proof ]; then
 fi
 
 slug=${1:-}
-[ "${2:-}" = --accepted ] && [ -n "${3:-}" ] || refuse 'usage: ship-gate.sh <gate-slug> --accepted "<the owner'"'"'s words, verbatim>"'
+ship_usage='usage: ship-gate.sh <gate-slug> --accepted "<the owner'"'"'s words, verbatim>" [--lower-score "<the owner'"'"'s words, verbatim>"]'
+[ "${2:-}" = --accepted ] && [ -n "${3:-}" ] || refuse "$ship_usage"
 accepted=$3
+# The owner's words allowing this ship to record a lower score than the last one (the score, below).
+lower=
+if [ $# -gt 3 ]; then
+  [ "$4" = --lower-score ] && [ -n "${5:-}" ] && [ $# -eq 5 ] || refuse "$ship_usage"
+  lower=$5
+fi
 [ -f "$plan" ] || refuse "no $plan, so no gate in flight"
 active=$(awk '/^# /{print substr($0, 3); exit}' "$plan")
 [ "$active" = "$slug" ] || refuse "$plan is the plan for $active, not $slug"
@@ -422,7 +442,7 @@ in_suite() { printf '%s\n' "$suite_slugs" | grep -qx "$1"; }
 all=$(sb_gate_proofs "$planv")
 out=$(mktemp "${TMPDIR:-/tmp}/sb-ship.XXXXXX") || exit 1
 entryf=$(mktemp "${TMPDIR:-/tmp}/sb-entry.XXXXXX") || exit 1
-trap 'sb_proof_release; rm -f "$out" "$entryf"' EXIT
+trap 'sb_proof_release; rm -f "$out" "$out.err" "$entryf"' EXIT
 # A pass run-proofs.sh --plan recorded for this gate, these commands, this commit and this tree
 # stands in for running them again; anything else, and they run here as they always did.
 recorded=
@@ -474,6 +494,43 @@ $(printf '%s\n' "$drift" | sed -n '/^drift:/,$p')
       refuse "$slug is not waiting on the owner's acceptance: next-step.sh says the next step is ${nstep:-none}, because $nwhy. The owner accepts only once the gate is built, attacked and briefed." ;;
     esac ;;
 esac
+
+# The score: measured last, once everything else says the gate ships, since the command may be
+# slow or call a deployed service. Nothing has been written yet, so a refusal here leaves the
+# gate exactly where it was.
+scoreline=
+scmd=$(sb_get "$SB_CFG" score.command 2>/dev/null) || scmd=
+if [ -n "$scmd" ]; then
+  if ! (SB_SCORE_GATE=$slug sh -c "$scmd") > "$out" 2> "$out.err" < /dev/null; then
+    { tail -n 20 "$out"; tail -n 20 "$out.err"; } >&2
+    refuse "the score command fails, so $slug does not ship: a project that scores each ship records a score with every one. The command (\"score.command\" in .claude/serial-build.json): $scmd"
+  fi
+  said=$(awk 'NF { l = $0 } END { print l }' "$out")
+  score=$(printf '%s\n' "$said" | awk '{ print $1 }')
+  if ! printf '%s\n' "$score" | grep -Eq '^-?[0-9]+(\.[0-9]+)?$'; then
+    { tail -n 20 "$out"; tail -n 20 "$out.err"; } >&2
+    refuse "the score command printed no score, so $slug does not ship: the last line it prints must open with a number (\"87.5\", or \"87.5 of 100 places answered\"), and it printed \"$said\". The command: $scmd"
+  fi
+  note=$(printf '%s\n' "$said" | sed 's/^[^ 	]*[ 	]*//' | tr -d '"')
+  # The newest done entry that carries a score, and the gate it belongs to.
+  prev=$([ -f "$donev" ] && awk '/^## / { g = substr($0, 4) } /^Score: / { s = $2; at = g } END { if (s != "") print s "\t" at }' "$donev")
+  pscore=${prev%%"$TAB"*} pgate=${prev#*"$TAB"}
+  scoreline="Score: $score${note:+ $note}"
+  if [ -z "$prev" ]; then
+    scoreline="$scoreline (the first recorded)"
+    echo "score: $score${note:+ $note}; the first recorded"
+  elif awk -v a="$score" -v b="$pscore" 'BEGIN { exit !(a + 0 < b + 0) }'; then
+    [ -n "$lower" ] || refuse "$slug would record a score of $score, lower than the $pscore recorded when $pgate shipped, and the score only improves. Nothing was written. Find what lowered it and fix it in this gate. Only the owner can allow a lower score, for this ship alone, in their own words: ship-gate.sh $slug --accepted \"<the accepting words>\" --lower-score \"<the owner's words, verbatim>\""
+    scoreline="$scoreline (lower than the $pscore recorded when $pgate shipped; allowed by the owner: \"$(printf '%s' "$lower" | tr -d '"' | tr '\n' ' ')\")"
+    echo "score: $score${note:+ $note}; lower than the $pscore recorded when $pgate shipped, which the owner's words allow for this ship"
+  else
+    scoreline="$scoreline (the last recorded was $pscore, when $pgate shipped)"
+    echo "score: $score${note:+ $note}; the last recorded was $pscore, when $pgate shipped"
+    [ -z "$lower" ] || echo "score: it is not lower, so the owner's words allowing a lower one were not needed and are not recorded"
+  fi
+elif [ -n "$lower" ]; then
+  refuse "--lower-score allows a lower score, and this project scores nothing (no \"score.command\" in .claude/serial-build.json); nothing was done"
+fi
 
 attempts=$(rows RUN | awk -F '\t' '{ t += $3 } END { print t + 0 }')
 runs=$(rows RUN | grep -c .)
@@ -528,6 +585,7 @@ esac
   [ -n "$stage_owed" ] && printf 'Stage demo owed: %s\n\n' "$stage_owed"
   [ -z "$shortlane" ] || printf 'Lane: short (%s)\n\n' "$shortlane"
   [ -n "$summary" ] && printf 'Summary: %s\n\n' "$summary"
+  [ -z "$scoreline" ] || printf '%s\n\n' "$scoreline"
   if [ -n "$all" ]; then
     printf 'Proof:\n\n'
     printf '%s\n' "$all" | sed 's/^/    /'
