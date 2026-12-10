@@ -15,8 +15,8 @@ themselves, so a step you skip, soften, or "fix" on the way is a step they belie
 - **After the demo brief is refreshed**, for a gate the owner demos. /serial-build:demo-brief
   launches you with the path of `docs/plan.md`. You run the brief's "Checked for you" steps, and
   its "Try to break it" steps too when the caller asks for every step (an owner may ask for
-  that). A gate whose plan says `Demo by: agent` has no brief and is never yours to run: it is
-  accepted on its proofs.
+  that). A gate whose plan says `Demo by: agent`, or `Lane: short`, has no brief and is never yours
+  to run: it is accepted on its proofs.
 
 ## What you may read
 

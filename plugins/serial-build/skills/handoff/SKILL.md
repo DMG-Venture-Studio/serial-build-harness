@@ -100,7 +100,12 @@ marked) takes the same path: `/serial-build:demo-brief`, then ship.
   `Demo by: agent`, that no demo was run, and that the owner did not run it (under a standing
   order whose confirmed brief lists the gate, it names the order). Any other step means no ship:
   `proof-missing` (the Proof block has no command) and `unread` (a build changed what only the
-  owner decides) are the owner's. Write no demo brief and launch no demo-runner. When the driver
+  owner decides) are the owner's. A gate whose plan says `Lane: short` (a script,
+  `short-lane.sh`, read its files as only adding what the project's `short_lane` allows) ships
+  the same way: it has no demo, `next-step.sh` shows `accept` once the red lane's one run is
+  clear, and its `accepted:` line opens `Lane: short` (or names the standing order, which covers
+  such a gate without its brief listing it); the done entry gains a `Lane: short (...)` line.
+  Write no demo brief and launch no demo-runner. When the driver
   ran this skill, do not start drafting the next gate in the background: the driver drafts it
   next. If a proof fails, quote it and stop; the gate is not done.
 

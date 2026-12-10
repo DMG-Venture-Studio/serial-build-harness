@@ -17,7 +17,9 @@
 # A draft that says "Demo by: agent" is approved only when the order brief the
 # owner confirmed (--brief: the file /serial-build:advance writes before an order,
 # with each gate's expected output and whether the owner demos it) says so for
-# that gate. A gate whose approved plan says "Demo by: agent" has no demo, and
+# that gate; one that says "Lane: short" (short-lane.sh reads the files it lists
+# as only adding what the project's short lane allows) is approved, and later
+# accepted, without the brief listing it. A gate whose approved plan says "Demo by: agent" has no demo, and
 # needs no order to ship: once the red lane's record is clear it is accepted on
 # its proofs (step accept, which runs /serial-build:handoff --by-proof; the done
 # entry says so, and that the owner did not run it). What the order adds, for a
@@ -373,6 +375,7 @@ plan_hard() {
         if (l ~ /^Manual:/) proofs[side]++
         if (l ~ /^Acceptance:/) acc[side] = acc[side] l "\n"
         if (t ~ /^demo by[*]*:/) demo[side] = demo[side] t "\n"
+        if (t ~ /^lane[*]*:/) lane[side] = lane[side] t "\n"
         if (t ~ /^(answered|taken):/) ans[side] = ans[side] l "\n"
         if (match(l, ENVIRON["SB_TASK_RE"])) { tasks[side]++; r = substr(l, RLENGTH + 1); sub(/^[ \t]+/, "", r); if (r ~ /^\(owner\)/) owner[side]++ }
       }
@@ -382,6 +385,10 @@ plan_hard() {
       read(ENVIRON["B"], "b"); read(ENVIRON["A"], "a")
       if (acc["b"] != acc["a"]) why = why ", the acceptance"
       if (demo["b"] != demo["a"]) why = why ", the Demo by line"
+      # The lane is approved with the plan. The one change a script makes to it, never a session,
+      # is the promotion next-step.sh writes when the diff is no longer short; that asks for more
+      # (the full red lane and the demo), so it is not the owner'"'"'s to re-read.
+      if (lane["b"] != lane["a"] && lane["a"] !~ /^lane[*]*:[* \t]*full \(promoted at [0-9a-f]+: /) why = why ", the Lane line"
       if (ans["b"] != ans["a"]) why = why ", a recorded answer"
       for (k in att) { split(k, p, SUBSEP); if (p[1] == "b" && !(("a", p[2]) in att)) gone = 1 }
       if (gone) why = why ", an attack removed from Tried to break"

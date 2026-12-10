@@ -30,21 +30,27 @@
 #                    the last Red commit and the findings they close are listed)
 #   --partial TEXT   a run on finished slices while the builder waits on
 #                    something outside the repository; TEXT names the slices
+#   --short          the one run of a gate in the short lane (the plan says "Lane: short" and
+#                    short-lane.sh still reads its diff as short): one breaker, briefed on the
+#                    files the gate added and where they meet the code they plug into. The
+#                    project's "short_lane.red_lane", if set, names the lane of red.lanes whose
+#                    slice it takes. Refused for any other gate.
 #   --quarantine DIR a voided run's salvaged tests for the agent to judge
 #   --no-clone       cut no clone and name none
 #
-# Usage: red-brief.sh --out DIR [--lane NAME] [--delta | --partial TEXT] [--quarantine DIR] [--no-clone]
+# Usage: red-brief.sh --out DIR [--lane NAME] [--delta | --partial TEXT | --short] [--quarantine DIR] [--no-clone]
 set -u
 SB_PLUGIN=$(cd "$(dirname "$0")/.." && pwd)
 . "$SB_PLUGIN/scripts/lib.sh"
 refuse() { printf 'red-brief: %s\n' "$1" >&2; exit 1; }
-usage='usage: red-brief.sh --out DIR [--lane NAME] [--delta | --partial TEXT] [--quarantine DIR] [--no-clone]'
+usage='usage: red-brief.sh --out DIR [--lane NAME] [--delta | --partial TEXT | --short] [--quarantine DIR] [--no-clone]'
 out= lane= mode=full partial= quarantine= noclone=
 while [ $# -gt 0 ]; do
   case "$1" in
     --out) out=${2:-}; shift ;;
     --lane) lane=${2:-}; shift ;;
     --delta) mode=delta ;;
+    --short) mode=short ;;
     --partial) mode=partial; partial=${2:-}; [ -n "$partial" ] || refuse "--partial needs the finished slices, in words"; shift ;;
     --quarantine) quarantine=${2:-}; shift ;;
     --no-clone) noclone=1 ;;
@@ -66,6 +72,20 @@ tmv=$(sb_get "$SB_CFG" threat_model) || tmv=
 tmt=
 if [ -n "$tmv" ]; then
   tmt=$(sb_threat_model "$tmv") || refuse "$tmt; fix .claude/serial-build.json or that doc (check-config.sh says the same)"
+fi
+# A short-lane run: the gate must be in the short lane by its plan and, still, by its diff.
+shortlist= shortfocus=
+if [ "$mode" = short ]; then
+  [ -z "$lane" ] || refuse "--short is one run by one breaker, so it takes no --lane; \"short_lane.red_lane\" in .claude/serial-build.json names the lane whose slice it takes"
+  [ "$(sb_lane < "$plan")" = short ] || refuse "--short briefs the one run of a gate in the short lane, and $plan does not put $gate in it ($(sb_lane_words < "$plan")); brief it without --short"
+  shortlist=$(sh "$SB_SCRIPTS/short-lane.sh" --diff 2>&1) || refuse "$gate is no longer in the short lane by its diff: $(printf '%s\n' "$shortlist" | sed -n 's/^why: //p;s/^short-lane: //p' | head -n 1). Run next-step.sh, which moves it to the full lane, and brief the full run"
+  if rl=$(sb_get "$SB_CFG" short_lane.red_lane); then
+    i=0 n=$(sb_count "$SB_CFG" red.lanes)
+    while [ "$i" -lt "$n" ]; do
+      [ "$(sb_get "$SB_CFG" "red.lanes.$i.name")" = "$rl" ] && shortfocus=$(sb_get "$SB_CFG" "red.lanes.$i.focus")
+      i=$((i + 1))
+    done
+  fi
 fi
 lanekey= first=
 if [ -n "$lane" ]; then
@@ -155,6 +175,21 @@ form=$(awk '/^## Output/ { on = 1; next } on && /^```/ { fence = !fence } on && 
       echo "## Your minimum"
       echo
       echo "Attempt at least every attack on this list, then go past it: neighbours of each, boundaries, order and repetition, the environment."
+      echo
+      printf '%s\n\n' "${tried:-- (the plan lists none)}" ;;
+    short)
+      echo "## A short-lane run: what the gate added"
+      echo
+      echo "This gate is in the short lane: a script (short-lane.sh) read the files it touches and found only additions along lines the project has already drawn. It gets this one red run and no demo, so your run and the Proof commands above are all that stands between it and shipping."
+      echo
+      echo "The files it added or changed, each with the kind of addition the project allows it as:"
+      echo
+      printf '%s\n' "$shortlist" | awk -F '\t' '$1 == "short" { printf "- `%s` (%s%s)\n", $4, $2, ($3 == "A" ? ", new" : ", changed") }'
+      echo
+      echo "Attack those files and where they meet the code they plug into: what reads the declaration, what loads the adapter, what the new tables do to a database that already holds data, what the gate's own tests do not cover. Do not hunt in code the gate did not touch; a failure there that this gate neither causes nor reaches goes under \"## For intake, not findings\"."
+      [ -z "$shortfocus" ] || printf '\nYour slice of the product, as the project words it: %s.\n' "$shortfocus"
+      echo
+      echo "Attempt at least every attack on this list:"
       echo
       printf '%s\n\n' "${tried:-- (the plan lists none)}" ;;
     partial)

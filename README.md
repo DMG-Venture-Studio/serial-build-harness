@@ -301,6 +301,7 @@ folder inside the project. Run from above it, they act for the project `SB_PROJE
 | `plan-draft.sh` | The next gate's plan drafted ahead, on its own branch in a worktree outside the project: `start`, `save` (records the commit it was reviewed against), `status`, `delta` (what it depends on that changed since: its roadmap section, the files it names, the standing docs and decision records), `take`, and `drop`. |
 | `check-canon.sh` | The mechanical docs checks: every gate has every section, every reference resolves, no dates or file paths in the standing docs, decision records complete, every done entry as ship-gate wrote it, glossary additions named for approval; an active plan that says `Demo by: agent` with no command in its Proof block fails. |
 | `check-config.sh` | Validates a config and says in plain words what each hook will do with it. Run it when a guard seems not to fire. |
+| `short-lane.sh` | Whether a gate may take the short lane (one red run, no demo), decided from the files it touches against `short_lane` in the config: `--plan <plan file>` reads the plan's `Touches:` list, `--diff [<base>]` what the gate's own commits changed. Prints `lane: short` or `lane: full`, why in one sentence, and one line per file. Exit 0 short, 3 full. `next-step.sh` runs it; no session decides a lane. |
 | `ledger.sh` | Where this project keeps its ledger, for a session about to read or write it: `layout` (`single` or `files`), `paths [<gate>]` (each part's path and how it is written), `path <part> [<name>]`, and `show roadmap\|plan\|done\|open` (that part as one text, whichever layout holds it). See "The ledger as one file per gate" below. |
 | `ledger-migrate.sh` | Moves a ledger from one file each to one file per gate and per question, in one commit, and only if `gate-items.sh` prints the same bytes before and after. `--dry-run` reports and puts everything back; `--prune` clears the lines of shipped gates from the roadmap's index. |
 
@@ -397,6 +398,55 @@ branch cut before the migration that adds a gate, an entry or a question the old
 correctly once merged, and running the migration again moves only that. Afterwards, change the
 project's own text wherever it names the four files (its `CLAUDE.md`, its rules, any size check
 on `docs/`).
+
+## The short lane
+
+Most of what the loop costs is the same for every gate: up to three plan reviews, a demo run by
+the builder, a red lane of several breakers with a fix and re-attack loop, a demo brief, a
+newcomer agent's run of it, the owner's demo. That is the right price for a gate that changes
+code other gates run through. It is too much for one that only adds along lines already drawn: a
+declaration, a new adapter, new tables, their tests. A project may draw a short lane for those:
+
+```json
+"short_lane": {
+  "full":  [ {"paths": ["src/*/kernel/**", "src/*/flows/**", "src/*/boot.py"]},
+             {"paths": ["migrations/**", "src/*/*/store.py"], "when": "existing"} ],
+  "allow": [ {"class": "declarations", "paths": ["sources/**", "products/**"]},
+             {"class": "adapter", "paths": ["src/*/adapters/**"], "when": "new"},
+             {"class": "tables",  "paths": ["migrations/**"], "when": "new"},
+             {"class": "tests",   "paths": ["tests/**"], "when": "new"} ],
+  "red_lane": "product"
+}
+```
+
+A script decides whether a gate is in it, never a session. `short-lane.sh` judges each file the
+gate touches, the first rule that fits deciding: a file under `docs/` or a generated one is
+passed over; one that fits a `full` entry takes the full loop; so does a deleted one; one that
+fits an `allow` entry is short; anything else takes the full loop. `"when": "new"` limits an
+entry to files the gate adds, `"existing"` to files already there. The gate is short only when
+at least one file counted and none takes the full loop. With no `short_lane` in the config,
+every gate is full.
+
+It is asked three times. At planning, on the plan's `Touches:` list (`- new <path>`,
+`- edit <path>`): the answer goes into the plan as its `Lane:` line, which the owner approves
+with the plan. Before the red lane, and again before the gate is accepted, on what the gate's
+own commits really changed (a merge from another branch is not the gate's). A gate whose diff
+is no longer short is moved to the full lane then: `next-step.sh` rewrites the line to
+`Lane: full (promoted at <commit>: <why>)` and commits it. Nothing moves a gate the other way.
+
+| | Full lane | Short lane |
+|---|---|---|
+| Plan review | up to three passes | one pass, folded once |
+| Builder's demo run and brief draft | a task of the plan | not in the plan |
+| Roadmap `Demo:` with `Break it:` | required | `Demo: none (short lane)` |
+| Red lane | every lane, then fix and re-attack | one breaker on what the gate added (`red-brief.sh --short`), then the fix; no re-attack |
+| Demo brief, newcomer run, owner's demo | per `Demo by:` | none |
+| Proofs, red record clear, `ship-gate.sh` | kept | kept; the done entry gains `Lane: short (...)` |
+| Under a standing order | a plan with no demo is approved only if the order brief listed the gate | approved, and accepted on its proofs, listed or not |
+
+A gate moved to the full lane after it was built does not get the plan reviews back. It does get
+the full red lane (`red-status.sh` no longer accepts the short run) and the owner's demo. A
+short gate is still shown in its stage's one demo by the owner.
 
 ## What `/serial-build:scope` writes
 
@@ -572,7 +622,8 @@ copied into projects and runs there without the plugin, and so is `ledger-migrat
 script that turns one layout into the other. In the files layout a view is put together by
 `gate-items.sh --stream` into the single-file form, which is why every reader, and the items
 `gate-items.sh` prints, are the same under both layouts. `tests/ledger.sh` keeps the seam closed;
-`tests/ledger-files.sh` covers the files layout and the migration.
+`tests/ledger-files.sh` covers the files layout and the migration; `tests/short-lane.sh` the
+short lane.
 
 Once per release, never on a schedule, the model evals in `plugins/serial-build/evals/` run the
 agents for real on the smallest model: the demo-runner runs a brief whose break step fails, and

@@ -47,19 +47,24 @@ gate_awk='
   gate != "" {
     for (i = 1; i <= nlab; i++) if (index($0, lab[i] ":") == 1) seen[lab[i]] = 1
     if (index($0, "Break it:") > 0) brk = 1
+    # A gate written for the short lane (short-lane.sh) has no demo, so no break step either.
+    if (short && $0 ~ /^Demo:[ \t]*none \(short lane\)/) brk = 1
   }
   END { flush() }'
+# Only a project that has drawn a short lane ("short_lane.allow" in its config) may write one.
+has_short=0
+if [ -f .claude/serial-build.json ] && _cc=$(sb_flatten < .claude/serial-build.json 2>/dev/null) && [ "$(sb_count "$_cc" short_lane.allow)" -gt 0 ]; then has_short=1; fi
 if [ -z "$files" ]; then
-  problems=$([ -f "$roadmapv" ] && awk -v file="$roadmap" "$gate_awk" "$roadmapv")
+  problems=$([ -f "$roadmapv" ] && awk -v file="$roadmap" -v short="$has_short" "$gate_awk" "$roadmapv")
 else
   # One file per written-out gate, each checked where it is, so a problem names its own file;
   # then any gate the index itself still writes out.
   problems=$( { for f in "$docs"/roadmap/*.md; do
       [ -f "$f" ] || continue
       g=${f##*/}; g=${g%.md}
-      { printf '### %s\n' "$g"; sed 1d "$f"; } | awk -v file="$f" "$gate_awk"
+      { printf '### %s\n' "$g"; sed 1d "$f"; } | awk -v file="$f" -v short="$has_short" "$gate_awk"
     done
-    [ -f "$roadmap" ] && awk -v file="$roadmap" "$gate_awk" "$roadmap"; } | sed '/^$/d')
+    [ -f "$roadmap" ] && awk -v file="$roadmap" -v short="$has_short" "$gate_awk" "$roadmap"; } | sed '/^$/d')
 fi
 report "every roadmap gate has Builds, Demo (with a Break it: step), Depends on, Decided, Decide by proof, Open, QA, Tried to break, Acceptance" "$problems"
 
@@ -290,7 +295,15 @@ check_plan() { # check_plan GATE-OR-EMPTY: a function, not inline: bash 3.2 misp
           if (!proof) printf "%s has no Proof block (indented commands) or Manual: line for done to re-run\n", file }' "$pv"
   # A plan that leaves the demo to nobody ("Demo by: agent") is accepted on its Proof block alone,
   # so that block must hold the commands that show the gate working: with none, nothing accepts it.
-  if [ "$(sb_demo_by < "$p")" = agent ] && [ -z "$(sb_plan_proofs < "$p")" ]; then
+  # A plan in the short lane says which files it adds or changes, since that list is what the
+  # lane was decided on, and it too is accepted on its Proof block.
+  if [ "$(sb_lane < "$p")" = short ]; then
+    awk '/^## / { exit } tolower($0) ~ /^[ \t*]*touches[*]*:/ { f = 1 } END { exit !f }' "$p" \
+      || printf '%s\n' "$p says Lane: short and has no \"Touches:\" list, the files the gate adds (- new <path>) or changes (- edit <path>) that short-lane.sh --plan decides the lane on"
+    [ -n "$(sb_plan_proofs < "$p")" ] \
+      || printf '%s\n' "$p says Lane: short, and its Proof block holds no command: the short lane has no demo, so the gate is accepted on its proofs"
+  fi
+  if [ "$(sb_lane < "$p")" != short ] && [ "$(sb_demo_by < "$p")" = agent ] && [ -z "$(sb_plan_proofs < "$p")" ]; then
     printf '%s\n' "$p says Demo by: agent, and its Proof block holds no command: such a gate has no demo and is accepted on its proofs, so the Proof block carries the commands that show the acceptance sentence on the running product (a Manual: line needs a person; then the demo is the owner's)"
   fi
 }

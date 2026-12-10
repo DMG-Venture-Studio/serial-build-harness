@@ -105,7 +105,10 @@ block, which the scripts read.
      pedantry.
    - **What to look for**: one bullet per thing the gate is about, what a pass looks like and what
      a failure looks like.
-   - **Try to break it**: the gate's Break it: step, as numbered actions, and what a correct
+   - **Try to break it**: the gate's Break it: step (a gate that left the short lane was written
+     `Demo: none (short lane)` and has none: take the break step from the plan's "Tried to
+     break" list and the red record, and the demo's steps from the acceptance sentence and the
+     Proof block), as numbered actions, and what a correct
      refusal looks like (the broken input refused, naming what is wrong; the valid one beside it
      accepted). Its mechanical part also goes in "Checked for you"; what is left here is what
      only a person would think to try, or judge.

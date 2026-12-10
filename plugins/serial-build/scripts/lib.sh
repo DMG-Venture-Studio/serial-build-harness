@@ -601,10 +601,25 @@ sb_proof_running() {
 # section, counts: a line in the demo brief or the red record that happens to look the same is not one.
 # sb_demo_by: who the plan on stdin says runs its demo, "agent" or "owner", read loosely
 # ("Demo by: agent (why)", "**Demo by:** owner"); nothing when it has no such line.
+# A plan in the short lane is written "Demo by: agent (short lane)": it has no demo because its
+# lane says so. Once the gate has left the short lane (sb_lane below) that line no longer holds,
+# and the owner demos it.
 sb_demo_by() {
   awk '/^## / { exit } { t = tolower($0); gsub(/^[ \t*]+/, "", t) }
-    t ~ /^demo by[*]*:/ { sub(/^demo by[*]*:[* \t]*/, "", t); split(t, w, /[^a-z]/); print w[1]; exit }'
+    t ~ /^lane[*]*:/ && lane == "" { sub(/^lane[*]*:[* \t]*/, "", t); split(t, w, /[^a-z]/); lane = w[1] }
+    t ~ /^demo by[*]*:/ && by == "" { sub(/^demo by[*]*:[* \t]*/, "", t); split(t, w, /[^a-z]/); by = w[1]; shortby = (t ~ /\(short lane\)/) }
+    END { if (by == "") exit; if (by == "agent" && shortby && lane != "short") by = "owner"; print by }'
 }
+# sb_lane: the lane the plan on stdin is in, "short" or "full", from the "Lane:" line of its top
+# block (read as loosely as Demo by). A plan with no such line is full. sb_lane_line: that line.
+sb_lane() {
+  awk '/^## / { exit } { t = tolower($0); gsub(/^[ \t*]+/, "", t) }
+    t ~ /^lane[*]*:/ { sub(/^lane[*]*:[* \t]*/, "", t); split(t, w, /[^a-z]/); if (w[1] == "short") s = 1; exit }
+    END { print (s ? "short" : "full") }'
+}
+sb_lane_line() { awk '/^## / { exit } { t = tolower($0); gsub(/^[ \t*]+/, "", t) } t ~ /^lane[*]*:/ { print; exit }'; }
+# sb_lane_words: that line for a message, or that the plan has none.
+sb_lane_words() { _sb_l=$(sb_lane_line); printf '%s\n' "${_sb_l:-its plan has no Lane: line}"; }
 # sb_plan_proofs: the commands of the Proof block of the plan on stdin (the indented lines under
 # a line starting "Proof"), one per line.
 sb_plan_proofs() {

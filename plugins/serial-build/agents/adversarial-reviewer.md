@@ -38,7 +38,12 @@ for volume: a padded finding costs you credibility.
 4. Check the plan against its own QA: can each QA line actually be proven by a command the plan
    produces? Is the red lane given concrete attacks (a "Tried to break" list), and does the demo
    end with a step where the owner tries to break it?
-5. When the plan says `Demo by: agent`, attack its Proof block: the gate has no demo and is
+5. When the plan says `Lane: short`, attack its `Touches:` list first: the lane (one red run, no
+   demo) was decided by a script on that list alone. Go through the tasks and name every file
+   each one cannot be done without changing; a file the list leaves out, or one it calls new
+   that is already there, is a major finding, and so is a task that edits code other gates run
+   through. Then attack its Proof block as below, since such a plan is accepted on it.
+   When the plan says `Demo by: agent`, attack its Proof block: the gate has no demo and is
    accepted on those commands alone, once the red lane is clear. Run them in your scratch copy
    where you can. Does each clause of the acceptance sentence have a command that would fail if
    the clause were false? Do the commands run the product the way its user would, or only an

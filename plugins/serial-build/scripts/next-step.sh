@@ -32,6 +32,18 @@
 #     commit). The owner agreed to this by approving the plan, so no standing
 #     order is needed for it. A plan of this kind with no command in its Proof
 #     block has nothing to be accepted on (proof-missing, the owner's).
+#   - "Lane: short": the short lane, for a gate that only adds along lines the
+#     project has drawn ("short_lane" in the config). A script decides it, never a
+#     session: short-lane.sh, first on the plan's list of files (the line the
+#     owner approves), then here on what the gate's commits changed, before the
+#     red lane and again before every acceptance. While the diff is short the red
+#     lane is one run on what the gate added (run: /serial-build:red --short) and
+#     there is no demo, whatever "Demo by:" says: red clear, the step is accept,
+#     as above. When the diff is no longer short, this script rewrites the line
+#     to "Lane: full (promoted at <commit>: <why>)", commits it alone as
+#     "serial-build: lane promoted", and the gate takes the full red lane (the
+#     short run no longer clears red-status.sh) and the owner's demo. Nothing
+#     writes a gate into the short lane after approval; no line means full.
 #
 # A standing order ("build until <gate>", which the owner gives the driver with
 # advance.sh --until) turns one more owner step into an ownerless one while its
@@ -40,7 +52,10 @@
 # and none is marked "Owner only" (step approve; lib.sh sb_plan_questions reads
 # them, and advance.sh records each one taken); a draft that says "Demo by:
 # agent" only when the order brief the owner confirmed says so for that gate and
-# its Proof block holds a command. Under such an order, a gate the brief lists
+# its Proof block holds a command; a draft that says "Lane: short" whenever
+# short-lane.sh reads its list of files as short, listed in the brief or not,
+# since the owner's approval of the short lane covers the class. Under such an
+# order, a gate the brief lists, or one in the short lane,
 # is accepted with words naming the order, which is what lets it ship past a
 # build's change to the docs that the owner has not read yet (ship-gate.sh lists
 # them in the done entry); with no such order that change stops the accept for
@@ -155,7 +170,9 @@ if [ "$mode" = owed ]; then
 fi
 # no_demo WHAT: refuses a demo mark on a plan that says Demo by: agent.
 no_demo() {
-  [ -f "$plan" ] && [ "$(sb_demo_by < "$plan")" = agent ] || return 0
+  [ -f "$plan" ] || return 0
+  [ "$(sb_lane < "$plan")" != short ] || refuse "$plan puts the gate in the short lane, so there is no $1: such a gate has no demo and is accepted on its proofs once the red lane is clear (next-step.sh names the step)."
+  [ "$(sb_demo_by < "$plan")" = agent ] || return 0
   refuse "$plan says Demo by: agent, so there is no $1: such a gate is accepted on its proofs once the red lane is clear (next-step.sh names the step). A demo is the owner's call, made by changing that line."
 }
 
@@ -373,6 +390,28 @@ if [ -f "$plan" ]; then
       say commit no "every task is ticked but $dirty file(s) are not committed, and the red lane attacks only committed work" "commit the gate's work per the project's commit policy"
     fi
   fi
+  # The lane. A plan that says short (short-lane.sh, on the files it said it would touch) is
+  # checked here against what the gate's commits really changed: before the red lane, and again
+  # every time before the gate is accepted, so after the fixer's commits too. A diff that is no
+  # longer short moves the gate to the full lane, written into the plan and committed, and it
+  # then takes the full red lane and the demo. Nothing ever moves a gate into the short lane.
+  lane=$(top | sb_lane)
+  if [ "$lane" = short ] && in_git; then
+    verdict=$(sh "$SB_SCRIPTS/short-lane.sh" --diff 2>&1); vc=$?
+    if [ "$vc" -ne 0 ]; then
+      if [ "$vc" -eq 3 ]; then vwhy=$(printf '%s\n' "$verdict" | sed -n 's/^why: //p' | head -n 1)
+      else vwhy="short-lane.sh could not decide: $(printf '%s\n' "$verdict" | head -n 1)"; fi
+      NEW="Lane: full (promoted at $(git rev-parse --short HEAD): ${vwhy:-its diff is not short})" awk '
+        /^## / { body = 1 }
+        !body && !put { t = tolower($0); gsub(/^[ \t*]+/, "", t); if (t ~ /^lane[*]*:/) { print ENVIRON["NEW"]; put = 1; next } }
+        { print }' "$plan" > "$plan.sb-tmp" && mv "$plan.sb-tmp" "$plan"
+      commit_plan "serial-build: lane promoted"
+      lane=full
+    fi
+  fi
+  # Said with the step, so whoever reads it knows why a gate planned as short is not.
+  promoted=$(top | sb_lane_line | sed -n 's/^.*(promoted at \(.*\))[[:space:]]*$/\1/p')
+  [ -z "$promoted" ] || promoted="; the gate left the short lane at $promoted, so it takes the full red lane and the owner's demo"
   if ! red_clear; then
     # The red lane's own stopping rule: two fix rounds that still found failures
     # are the owner's choice, never a third round (the count red-file.sh makes).
@@ -386,11 +425,16 @@ if [ -f "$plan" ]; then
         "/serial-build:red, once the owner has chosen" \
         "Two fix rounds on $gate still found failures. Choose one: a structural change that removes the whole class (a narrower gate, or refusing the class outright), or accepting the risk (each open finding demoted on your words)."
     fi
-    say red no "the gate is built and the red lane's record is not clear" "/serial-build:red"
+    if [ "$lane" = short ]; then
+      say red no "the gate is built and the red lane's record is not clear; its plan puts it in the short lane, and its diff is still short, so the red lane is one run on what the gate added" "/serial-build:red --short"
+    fi
+    say red no "the gate is built and the red lane's record is not clear$promoted" "/serial-build:red"
   fi
   # "Demo by: agent", read loosely ("**Demo by:** agent"): the gate has no demo and is accepted
   # on its proofs; anything else, and the owner demos it.
   demo_by=$(top | sb_demo_by)
+  # The short lane has no demo, whatever the plan says of who would have run one.
+  [ "$lane" != short ] || demo_by=agent
   # Work outside docs/ that is not committed: the brief cannot be refreshed on
   # it, so it is committed first. Files that are only new go the same way, by
   # rule and without the owner: the commit session commits each that is the
@@ -410,6 +454,9 @@ if [ -f "$plan" ]; then
     # No demo brief and no demo-runner: the Proof block's commands are what shows the gate
     # working, so a plan without one has nothing a script could accept it on.
     if [ -z "$(top | sb_plan_proofs)" ]; then
+      [ "$lane" != short ] || say proof-missing yes "the plan puts the gate in the short lane, which has no demo, and its Proof block holds no command, so there is nothing to accept the gate on" \
+        "the owner decides, and a session records it in $plan: the commands that show the acceptance sentence on the running product go into the Proof block" \
+        "The plan for $gate is in the short lane, which has no demo, but its Proof block has no command, so no script can accept it. Which commands show this is true: $acc"
       say proof-missing yes "the plan says Demo by: agent, and its Proof block holds no command, so there is nothing to accept the gate on" \
         "the owner decides, and a session records it in $plan: the commands that show the acceptance sentence on the running product go into the Proof block, or the Demo by line becomes owner and they run its demo" \
         "The plan for $gate says Demo by: agent, but its Proof block has no command, so no script can accept it. Which commands show this is true, or will you demo it yourself: $acc"
@@ -422,27 +469,35 @@ if [ -f "$plan" ]; then
     fi
     # The standing order covers the gate when its confirmed brief lists it: then the accepting
     # words name the order, and ship-gate.sh ships past a change to the docs nobody has read.
+    # A gate in the short lane is covered without being listed: the owner approved the lane for
+    # the class, and a script, not a session, says the gate is in it.
     by_order=
-    if sb_order_live && case " $SB_ORDER_AGENT_DEMOS " in *" $gate "*) true ;; *) false ;; esac; then by_order=1; fi
+    if sb_order_live && case " $SB_ORDER_AGENT_DEMOS " in *" $gate "*) true ;; *) [ "$lane" = short ] ;; esac; then by_order=1; fi
+    nodemo="the plan says Demo by: agent"
+    [ "$lane" != short ] || nodemo="the plan puts the gate in the short lane, which has no demo"
     hold=$(sb_review_hold)
     if [ -f "$hold" ] && { [ -z "$by_order" ] || sb_hold_hard "$hold"; }; then
-      say unread yes "the red lane is clear and the plan says Demo by: agent, but a build changed what only the owner decides and nobody has said the owner read it" \
+      say unread yes "the red lane is clear and $nodemo, but a build changed what only the owner decides and nobody has said the owner read it" \
         "the owner reads the change (git diff and git log on docs/); on their word that they read it: sh \"$SB_PLUGIN/scripts/advance.sh\" --reviewed --max-steps 0" \
         "Before $gate ships on its proofs, read what a build changed of what only you decide: $(awk -F '\t' 'NF { printf "%s%s", (n++ ? "; " : ""), $NF }' "$hold")."
     fi
     if in_git; then at=$(git rev-parse HEAD); else at=no-commit; fi
     basis="accepted on its proofs: the red lane's record is clear and every command in the plan's Proof block passed at $at. No demo was run, and the owner did not run it."
+    [ "$lane" != short ] || basis="$basis The plan puts the gate in the short lane, and short-lane.sh reads its diff as short at $at."
     if [ -n "$by_order" ]; then
-      accepted="Standing order of $SB_ORDER_DATE ($(printf '%s' "$SB_ORDER_WORDS" | tr -d '"')): the order brief the owner confirmed and the plan both say Demo by: agent, so the gate is $basis"
-      say accept no "the red lane is clear and the plan says Demo by: agent, so the gate ships once every command in its Proof block passes; the owner's standing order to build until $SB_ORDER_GATE covers it" \
+      covered="the order brief the owner confirmed and the plan both say Demo by: agent"
+      case " $SB_ORDER_AGENT_DEMOS " in *" $gate "*) ;; *) covered="the plan the owner's order approved puts the gate in the short lane, which the order covers without the brief listing the gate" ;; esac
+      accepted="Standing order of $SB_ORDER_DATE ($(printf '%s' "$SB_ORDER_WORDS" | tr -d '"')): $covered, so the gate is $basis"
+      say accept no "the red lane is clear and $nodemo, so the gate ships once every command in its Proof block passes; the owner's standing order to build until $SB_ORDER_GATE covers it" \
         "/serial-build:handoff --by-proof"
     fi
     accepted="Demo by: agent, in the plan the owner approved: the gate is $basis"
-    say accept no "the red lane is clear and the plan says Demo by: agent, so the gate ships once every command in its Proof block passes" \
+    [ "$lane" != short ] || accepted="Lane: short, in the plan the owner approved: the gate is $basis"
+    say accept no "the red lane is clear and $nodemo, so the gate ships once every command in its Proof block passes" \
       "/serial-build:handoff --by-proof"
   fi
   if [ -z "$(fresh 'Refreshed: red clear at')" ]; then
-    say demo-brief no "the red lane is clear and the demo brief has not been refreshed on this code" "/serial-build:demo-brief"
+    say demo-brief no "the red lane is clear and the demo brief has not been refreshed on this code$promoted" "/serial-build:demo-brief"
   fi
   # A run marked "(whole demo)", as a plan has it that was once Demo by: agent with a demo-runner
   # run of every step, counts like any other.
@@ -516,11 +571,24 @@ if [ -n "$first" ]; then
            # A draft that leaves the demo to an agent is approved only when the order brief the
            # owner confirmed said so for this gate: that confirmation is their per-gate yes.
            draft_demo=$(sh "$SB_PLUGIN/scripts/plan-draft.sh" take "$first" 2>/dev/null | sb_demo_by)
+           # A draft that says the gate is in the short lane has no demo either. The order covers
+           # it without the brief listing it, but only when short-lane.sh, read on the draft's own
+           # list of files, says short too: under an order nobody else checks that line.
+           draft_short=
+           if [ "$(sh "$SB_PLUGIN/scripts/plan-draft.sh" take "$first" 2>/dev/null | sb_lane)" = short ]; then
+             draft_demo=agent
+             _df=$(mktemp "${TMPDIR:-/tmp}/sb-draft.XXXXXX") && sh "$SB_PLUGIN/scripts/plan-draft.sh" take "$first" > "$_df" 2>/dev/null
+             if sh "$SB_SCRIPTS/short-lane.sh" --plan "$_df" >/dev/null 2>&1; then draft_short=1; fi
+             rm -f "$_df"
+             [ -n "$draft_short" ] || say gate yes "the draft for $first says Lane: short, and short-lane.sh does not read the files it lists as short, so the line is not the script's" "/serial-build:gate" \
+               "The plan for $first says it is in the short lane (one review, one red run, no demo), but short-lane.sh reads its list of files as full. Approve it as a full-lane plan, or have its list corrected?"
+           fi
            # Such a gate is accepted on its Proof block alone, so a draft with no command there is the owner's to settle.
            if [ "$draft_demo" = agent ] && [ -z "$(sh "$SB_PLUGIN/scripts/plan-draft.sh" take "$first" 2>/dev/null | sb_plan_proofs)" ]; then
              say gate yes "the draft for $first says Demo by: agent, and its Proof block holds no command, so nothing could accept the gate" "/serial-build:gate" \
                "The plan for $first proposes Demo by: agent with no command in its Proof block, so no script could accept it. Which commands show its acceptance sentence, or should the demo be yours?"
            fi
+           [ -z "$draft_short" ] || say approve no "a reviewed draft of the plan for $first $raises and puts the gate in the short lane, as short-lane.sh reads its files; their standing order to build until $SB_ORDER_GATE covers approving it" "/serial-build:gate --by-order"
            case "$draft_demo: $SB_ORDER_AGENT_DEMOS " in
              agent:*" $first "*|owner:*|:*) say approve no "a reviewed draft of the plan for $first $raises, and their standing order to build until $SB_ORDER_GATE covers approving it" "/serial-build:gate --by-order" ;;
              agent:*) say gate yes "the draft for $first says Demo by: agent, so it would be accepted on its proofs with no demo, which the order brief the owner confirmed did not say for this gate" "/serial-build:gate" \

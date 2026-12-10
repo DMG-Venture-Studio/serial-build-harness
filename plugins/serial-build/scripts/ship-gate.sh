@@ -35,9 +35,12 @@
 #     next-step.sh gives on its "accepted:" line at the step "accept" (they say the
 #     gate was accepted on its proofs under Demo by: agent, that no demo was run
 #     and that the owner did not run it; under a standing order whose confirmed
-#     brief lists the gate they name the order). Words that open "Standing order of"
-#     or "Demo by: agent" are refused anywhere else, so no session ships a gate by
-#     writing them; the owner's own sentence ships such a gate too.
+#     brief lists the gate they name the order). A gate whose plan says "Lane: short"
+#     (short-lane.sh) has no demo either and ships the same way, on words that open
+#     "Lane: short", and under a standing order without the brief listing it; its entry
+#     gains a "Lane: short (...)" line. Words that open "Standing order of",
+#     "Demo by: agent" or "Lane: short" are refused anywhere else, so no session ships a
+#     gate by writing them; the owner's own sentence ships such a gate too.
 #
 #     Every proof passes. The commands are the plan's Proof block and each red
 #     finding's reproduce command (lib.sh, sb_gate_proofs). A reproduce command
@@ -250,7 +253,7 @@ if [ "${1:-}" = --stage-demo ]; then
   stage=${2:-}
   [ -n "$stage" ] && [ "${3:-}" = --accepted ] && [ -n "${4:-}" ] || refuse 'usage: ship-gate.sh --stage-demo "<stage name>" --accepted "<the owner'"'"'s words, verbatim>"'
   accepted=$4
-  case "$accepted" in "Standing order of "*|"Demo by: agent"*)
+  case "$accepted" in "Standing order of "*|"Demo by: agent"*|"Lane: short"*)
     refuse "a stage's demo is the owner's own: it is recorded only on words they said after running it, never on a standing order or on proofs" ;;
   esac
   sb_stages_owed | grep -qxF -- "$stage" \
@@ -456,6 +459,9 @@ case "$accepted" in
   "Demo by: agent"*)
     [ "$nstep" = accept ] && [ "$(printf '%s\n' "$ns" | sed -n 's/^accepted: //p')" = "$accepted" ] \
       || refuse "these words say $slug is accepted on its proofs under Demo by: agent, but next-step.sh does not say so with them (its step: ${nstep:-none}, because $nwhy)" ;;
+  "Lane: short"*)
+    [ "$nstep" = accept ] && [ "$(printf '%s\n' "$ns" | sed -n 's/^accepted: //p')" = "$accepted" ] \
+      || refuse "these words say $slug is accepted on its proofs in the short lane, but next-step.sh does not say so with them (its step: ${nstep:-none}, because $nwhy)" ;;
   *)
     case "$nstep" in demo|accept) ;; *)
       # A fix made during the owner's demo left the brief and the agent's run behind the code:
@@ -489,6 +495,12 @@ while [ -e "docs/decisions/sources/$plansrc.md" ]; do k=$((k + 1)); plansrc="pla
 # The stage the gate sat under, so a tracker mirroring the ledger keeps a shipped gate's parent.
 stage=$(awk -v h="### $slug" '/^## / { s = "" } /^## Stage: / { s = substr($0, 11) } $0 == h { print s; exit }' "$roadmapv")
 # The last gate of its stage: the owner owes one demo of the whole stage (lib.sh, sb_stages_owed).
+# A gate that ships in the short lane says so in its entry, with what short-lane.sh read in its diff.
+shortlane=
+if [ "$(sb_lane < "$plan")" = short ]; then
+  shortlane=$(sh "$SB_PLUGIN/scripts/short-lane.sh" --diff 2>/dev/null | sed -n 's/^why: //p' | head -n 1)
+  shortlane=${shortlane:-as its approved plan says}
+fi
 stage_owed=
 [ -n "$stage" ] && [ "$stage" != regressions ] && ! sb_stage_open "$stage" "$slug" && stage_owed=$stage
 # What the gate built, in one sentence (its Builds paragraph's first), so the shipped gate keeps a
@@ -506,6 +518,7 @@ owner=; sb_load_config && owner=$(sb_get "$SB_CFG" owner.name) || owner=
 case "$accepted" in
   "Standing order of "*) by="${owner:-the owner}, through a standing order" ;;
   "Demo by: agent"*) by="${owner:-the owner}, through the approved plan's Demo by: agent" ;;
+  "Lane: short"*) by="${owner:-the owner}, through the approved plan's Lane: short" ;;
   *) by=${owner:-the owner} ;;
 esac
 
@@ -513,6 +526,7 @@ esac
   printf '## %s\n\nDate: %s\n\n' "$slug" "$today"
   [ -n "$stage" ] && printf 'Stage: %s\n\n' "$stage"
   [ -n "$stage_owed" ] && printf 'Stage demo owed: %s\n\n' "$stage_owed"
+  [ -z "$shortlane" ] || printf 'Lane: short (%s)\n\n' "$shortlane"
   [ -n "$summary" ] && printf 'Summary: %s\n\n' "$summary"
   if [ -n "$all" ]; then
     printf 'Proof:\n\n'
