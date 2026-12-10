@@ -14,7 +14,10 @@ of these labelled paragraphs, in this order (`check-canon.sh` refuses a gate mis
 - **Builds:** what it produces, concretely enough that a newcomer could say whether it exists.
 - **Demo:** the scripted scenario the owner runs on the running product and what they should see,
   ending with a `Break it:` step where they try to break it.
-- **Depends on:** the gates that must ship first, by slug, or `none`.
+- **Depends on:** the gates that must ship first, by slug, or `none`. Name every such gate in the
+  first sentence (what stands in parentheses is a note, not a dependency); a gate mentioned in a
+  later sentence is prose. Where the project builds several gates at once, a script reads that
+  first sentence to decide when the gate may start.
 - **Decided:** the constraints it honours, each naming its decision record by slug, or `none`.
 - **Decide by proof:** the options, what is measured, and the criterion; each outcome becomes a
   dated decision record naming the rejected option. Numeric thresholds are proposals until the

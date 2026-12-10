@@ -9,7 +9,8 @@
 #       step:  scope | intake | draft | gate | ask | blocked | build | commit |
 #              red | red-commit | red-stop | demo-brief |
 #              agent-demo | agent-demo-failed | owner-task | demo | approve |
-#              proof-missing | unread | accept | stage-demo | tooling-fix | wait | none
+#              proof-missing | unread | accept | stage-demo | tooling-fix | wait |
+#              waits | none
 #       owner: yes when only the product owner can take the step, else no
 #       why:   the state that makes this the step, in one line
 #       run:   the command or instruction that takes it
@@ -80,6 +81,16 @@
 # Goal is true, and ship-gate.sh --stage-demo records that as the stage's entry
 # in docs/done.md. /serial-build:gate plans the next gate whether or not the
 # demo has been run.
+#
+# Several gates in flight ("lanes" in the config; without it nothing here applies,
+# and the next gate is the roadmap's first whatever it depends on). A gate starts
+# only when every gate its "Depends on:" paragraph names has shipped (lib.sh
+# sb_gate_deps reads the paragraph strictly: its first sentence, parentheses
+# dropped). A gate in flight does not count as shipped: its work is not accepted
+# and may still change under its own red lane. Until then the step is waits (no
+# owner, nothing to run), at the two points where a gate starts: approving its
+# plan, and building an approved one. Writing the gate out and drafting its plan
+# ahead need nothing built, so they go on.
 #     Exit 0: a step that needs no owner. 2: the owner is needed. 3: nothing to
 #     run now. 1: this is not a serial-build project.
 #
@@ -330,9 +341,19 @@ say() {
   [ -n "${5:-}" ] && printf 'ask: %s\n' "$5"
   [ -n "${accepted:-}" ] && printf 'accepted: %s\n' "$accepted"
   [ "$1" = stage-demo ] || sb_stages_owed | while IFS= read -r _st; do printf 'owed: %s\n' "$(owed_line "$_st")"; done
-  case "$1" in none|wait) exit 3 ;; esac
+  case "$1" in none|wait|waits) exit 3 ;; esac
   [ "$2" = yes ] && exit 2
   exit 0
+}
+# waits GATE WHAT: where the project builds several gates at once ("lanes" in its config), GATE
+# does not start while a gate it depends on has not shipped; WHAT says what is held. Returns
+# when nothing holds it.
+waits() {
+  sb_lanes_on || return 0
+  _un=$(sb_gate_unshipped "$1" | tr '\n' ' ' | sed 's/ $//; s/ /, /g')
+  [ -n "$_un" ] || return 0
+  say waits no "$1 depends on $_un, not shipped yet, and a gate starts only when every gate its \"Depends on:\" names has shipped (one in flight is not accepted, and may still change); $2" \
+    "nothing to run for $1 until then: it goes on once $_un has an entry in $(sb_done_file) of this checkout"
 }
 
 if [ -f "$plan" ]; then
@@ -369,6 +390,7 @@ if [ -f "$plan" ]; then
   # The red task is the red lane's to finish, not the builder's; a task marked (owner) is
   # one only a person can do, so it holds acceptance, not the red lane or the demo brief.
   left=$(sb_unticked < "$plan" | grep -v 'serial-build:red' | grep -c -v '^(owner)')
+  [ "$left" -eq 0 ] || waits "$gate" "its plan is approved, and its $left unticked task(s) are built once they have"
   if [ "$left" -gt 0 ]; then
     say build no "$left task(s) in $plan are not ticked" "build: work through the unticked tasks in $plan, ticking each as it is done"
   fi
@@ -556,7 +578,8 @@ if [ -n "$first" ]; then
     fi
     sh "$SB_PLUGIN/scripts/plan-draft.sh" status "$first" >/dev/null 2>&1
     case $? in
-      0) # Under a standing order, a draft is approved without the owner when it raises nothing for
+      0) waits "$first" "the reviewed draft of its plan is saved, and is approved once they have"
+         # Under a standing order, a draft is approved without the owner when it raises nothing for
          # them, or when every question it raises carries a recommendation and none is marked
          # "Owner only": each is then taken, and the driver records it (advance.sh). Approved only
          # on positive proof: both question lists present, each saying none or questions that read
@@ -603,6 +626,7 @@ if [ -n "$first" ]; then
       *) say draft no "the next roadmap gate, $first, has no plan and no draft" "/serial-build:gate --draft $first, in the worktree that plan-draft.sh start $first names" ;;
     esac
   fi
+  waits "$first" "it is planned once they have"
   stage_demo "the next roadmap gate, $first, also waits to be planned (/serial-build:gate), which need not wait for the demo"
   say gate yes "the next roadmap gate, $first, has no plan; only the owner approves one" "/serial-build:gate" "Plan $first: /serial-build:gate drafts it, has it reviewed, and shows it for approval."
 fi

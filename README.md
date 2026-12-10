@@ -335,6 +335,7 @@ stock Mac or Linux, and on a fresh Mac `python3` opens an installer dialog.
 Two optional keys change what a gate goes through: `short_lane` (below) lets a gate that only adds
 along lines the project has drawn skip the demo and all but one red run, and `score.command` makes
 every ship measure the running product and record the number, which may then only improve.
+A third, `lanes` (below, "Several gates in flight"), lets more than one gate be in flight at once.
 
 Every field, what it means and which script reads it is in one place:
 [`plugins/serial-build/skills/scope/references/config.md`](plugins/serial-build/skills/scope/references/config.md).
@@ -451,6 +452,28 @@ is no longer short is moved to the full lane then: `next-step.sh` rewrites the l
 A gate moved to the full lane after it was built does not get the plan reviews back. It does get
 the full red lane (`red-status.sh` no longer accepts the short run) and the owner's demo. A
 short gate is still shown in its stage's one demo by the owner.
+
+## Several gates in flight
+
+By default one gate is in flight at a time, and the next is the roadmap's first. A project that
+adds a `lanes` object to its config (in the files layout, where a ship edits no file two gates
+share) may have several:
+
+```json
+"ledger": { "layout": "files" },
+"lanes": {}
+```
+
+**What a gate waits for.** A gate starts only when every gate it depends on has shipped. What
+it depends on is read strictly from the `Depends on:` paragraph of its written-out section: the
+first sentence only, with whatever stands in parentheses dropped, and of the words left those
+that are gates of the project. So `` Depends on: `place-reads` (the read service), and through
+it `releases-durable`. Not `dated-captures`. `` names two gates, and `none` names nothing.
+`check-canon.sh` notes a gate named after the first sentence, since it is read as prose. A gate
+in flight does not count as shipped: its work is not accepted and may still change under its own
+red lane. Until its dependencies have shipped, `next-step.sh` gives the step `waits` (no owner,
+nothing to run) at the two points where a gate starts, approving its plan and building an
+approved one. Writing the gate out and drafting its plan ahead go on meanwhile.
 
 ## What `/serial-build:scope` writes
 

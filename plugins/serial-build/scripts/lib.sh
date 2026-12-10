@@ -439,6 +439,84 @@ sb_gate_bytes() {
   case "$_sb_gb" in ''|*[!0-9]*) echo 12000 ;; *) echo "$_sb_gb" ;; esac
 }
 
+# Several gates in flight. A project that says "lanes": {...} in its config builds more than one
+# gate at a time, each in a clone of its own (lane.sh); one that does not builds one gate at a
+# time, and nothing below changes anything for it.
+# sb_lanes_on: the config holds a "lanes" object and the ledger is in the files layout, where a
+# ship edits no file two gates share. Read with the pattern release-check.sh uses (it runs
+# without this file); check-config.sh says when the pattern and the config disagree.
+sb_lanes_on() {
+  sb_files_layout || return 1
+  grep -q '"lanes"[[:space:]]*:[[:space:]]*{' "${SB_ROOT:-.}/.claude/serial-build.json" 2>/dev/null
+}
+# sb_gate_deps GATE: the gates GATE depends on, one per line, read strictly from the "Depends on:"
+# paragraph of its written-out section: only its first sentence (to the first full stop outside
+# parentheses and backticks), with what stands in parentheses dropped, and of the words left only
+# those that are gates of this project (in the roadmap or the done record). So
+#   Depends on: `place-reads` (the read service, `place.resolve`), and through it
+#   `releases-durable`. Not `dated-captures`. From `sanborn-lookup` it takes only its tables.
+# names place-reads and releases-durable, and neither gate of the sentences after. "none" names
+# nothing; a gate not written out yet (a line of a Later list) has no paragraph, so names nothing.
+# sb_gate_deps_later GATE: the gates the paragraph names after its first sentence, which are
+# read as prose and not as what the gate depends on (check-canon.sh notes each).
+sb_gate_deps() { _sb_deps "$1" first; }
+sb_gate_deps_later() { _sb_deps "$1" later; }
+_sb_deps() {
+  _sb_dr=$(sb_in_root "$(sb_roadmap_view)") _sb_dd=$(sb_in_root "$(sb_done_view)")
+  [ -f "$_sb_dr" ] || return 0
+  [ -f "$_sb_dd" ] || _sb_dd=/dev/null
+  LC_ALL=C awk -v g="$1" -v part="$2" -v donef="$_sb_dd" '
+    function is_later(line,   t) { t = tolower(line); gsub(/^[ \t*]+/, "", t); return t ~ /^later[ \t]*(\([^)]*\))?[ \t]*:/ }
+    # names TEXT: prints each word of TEXT that is a gate, once, in the order met.
+    function names(text,   n, w, i) {
+      n = split(text, w, /[^a-z0-9-]+/)
+      for (i = 1; i <= n; i++) if (w[i] != g && (w[i] in known) && !(w[i] in said)) { said[w[i]] = 1; print w[i] }
+    }
+    BEGIN { while ((getline l < donef) > 0) if (l ~ /^## /) known[substr(l, 4)] = 1 }
+    /^(```|~~~)/ { fence = !fence } fence { next }
+    /^## / { skip = ($0 ~ /^## Tooling fixes/); later = 0; on = 0; inp = 0; next }
+    skip { next }
+    /^### / { s = substr($0, 5); known[s] = 1; later = 0; on = (s == g); inp = 0; next }
+    /^#/ { later = 0; on = 0; inp = 0; next }
+    is_later($0) { later = 1; on = 0; inp = 0; next }
+    later && /^- [a-z0-9][a-z0-9-]*: / { s = substr($0, 3); sub(/:.*/, "", s); known[s] = 1; next }
+    on && !got && index($0, "Depends on:") == 1 { p = substr($0, 12); inp = 1; got = 1; next }
+    inp && /[^ \t\r]/ { p = p " " $0; next }
+    inp { inp = 0 }
+    END {
+      gsub(/\r/, "", p)
+      # The first sentence ends at a full stop outside parentheses and backticks that the text
+      # or a space follows; what parentheses hold is dropped from both parts.
+      depth = 0; tick = 0; first = ""; rest = ""; ended = 0; n = length(p)
+      for (i = 1; i <= n; i++) {
+        c = substr(p, i, 1)
+        if (c == "`") { tick = !tick; c = " " }
+        else if (!tick && c == "(") { depth++; continue }
+        else if (!tick && c == ")") { if (depth > 0) depth--; continue }
+        if (depth > 0) continue
+        if (!ended && !tick && c == "." && (i == n || substr(p, i + 1, 1) ~ /[ \t]/)) { ended = 1; continue }
+        if (ended) rest = rest c; else first = first c
+      }
+      t = first; gsub(/^[ \t*]+/, "", t)
+      if (part == "first") { if (tolower(t) !~ /^none([^a-z0-9-]|$)/) names(first) }
+      else { if (tolower(t) !~ /^none([^a-z0-9-]|$)/) { n0 = split(first, w0, /[^a-z0-9-]+/); for (j = 1; j <= n0; j++) said[w0[j]] = 1 } names(rest) }
+    }' "$_sb_dr"
+}
+# sb_gate_shipped GATE: GATE has an entry in the done record of this checkout.
+sb_gate_shipped() {
+  _sb_sv=$(sb_in_root "$(sb_done_view)")
+  [ -f "$_sb_sv" ] && grep -qxF -- "## $1" "$_sb_sv"
+}
+# sb_gate_unshipped GATE: the gates GATE depends on that have not shipped, one per line. A gate
+# starts only when this is empty: one still in flight does not count as shipped, since its work
+# is not accepted and may change under its own red lane.
+sb_gate_unshipped() {
+  sb_gate_deps "$1" | while IFS= read -r _sb_ud; do
+    [ -n "$_sb_ud" ] || continue
+    sb_gate_shipped "$_sb_ud" || printf '%s\n' "$_sb_ud"
+  done
+}
+
 # A per-user, per-project scratch directory for markers and stamps. It lives in
 # the temp directory, never in the project, so nothing needs gitignoring and a
 # reboot only costs one re-run of the checks.
