@@ -131,13 +131,16 @@ case "${1:-}" in park|answer|mark-brief|mark-agent-demo|spend|drift|owed) mode=$
 if [ "$mode" = step ]; then root=${1:-$(sb_project_root)}; else root=$(sb_project_root); fi
 cd "$root" || exit 1
 SB_ROOT=$(pwd)
-plan=docs/plan.md roadmap=docs/roadmap.md
+# The ledger, by lib.sh: the files written, and the views read (the whole plan, the roadmap, the
+# open questions).
+plan=$(sb_plan_file) plan_demo=$(sb_demo_file) planv=$(sb_plan_view)
+roadmap=$(sb_roadmap_file) roadmapv=$(sb_roadmap_view) openv=$(sb_open_view)
 refuse() { printf 'next-step: %s\n' "$1" >&2; exit 1; }
 in_git() { git rev-parse -q --verify HEAD >/dev/null 2>&1; }
-# commit_plan MESSAGE: commits docs/plan.md alone, where there is a history to commit to.
+# commit_plan MESSAGE: commits the plan alone, where there is a history to commit to.
 commit_plan() {
   in_git || return 0
-  git add -- "$plan" && git commit -q -m "$1" -- "$plan" || refuse "docs/plan.md is changed but could not be committed; commit it yourself"
+  git add -- "$plan" && git commit -q -m "$1" -- "$plan" || refuse "$plan is changed but could not be committed; commit it yourself"
 }
 # The plan's top block. ASKED is an awk test for a parked question's line, read
 # loosely: "Ask first", "ask first:", "**Ask first:**", or indented.
@@ -153,14 +156,14 @@ fi
 # no_demo WHAT: refuses a demo mark on a plan that says Demo by: agent.
 no_demo() {
   [ -f "$plan" ] && [ "$(sb_demo_by < "$plan")" = agent ] || return 0
-  refuse "docs/plan.md says Demo by: agent, so there is no $1: such a gate is accepted on its proofs once the red lane is clear (next-step.sh names the step). A demo is the owner's call, made by changing that line."
+  refuse "$plan says Demo by: agent, so there is no $1: such a gate is accepted on its proofs once the red lane is clear (next-step.sh names the step). A demo is the owner's call, made by changing that line."
 }
 
 if [ "$mode" = drift ]; then
-  [ -f "$plan" ] || refuse "no docs/plan.md, so no gate in flight"
+  [ -f "$plan" ] || refuse "no $plan, so no gate in flight"
   in_git || refuse "not a git repository, so there is no commit to compare with"
-  b=$(sed -n 's/^Refreshed: red clear at \([0-9a-f]\{7,40\}\)\.$/\1/p' "$plan" | tail -n 1)
-  a=$(sed -n 's/^Agent demo ran at \([0-9a-f]\{7,40\}\): .*/\1/p' "$plan" | tail -n 1)
+  b=$(sed -n 's/^Refreshed: red clear at \([0-9a-f]\{7,40\}\)\.$/\1/p' "$planv" | tail -n 1)
+  a=$(sed -n 's/^Agent demo ran at \([0-9a-f]\{7,40\}\): .*/\1/p' "$planv" | tail -n 1)
   printf 'brief refreshed at: %s\nagent demo ran at: %s\n' "${b:-never}" "${a:-never}"
   base=${a:-$b}
   if [ -z "$base" ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
@@ -221,22 +224,22 @@ fi
 
 if [ "$mode" = park ]; then
   [ -n "${1:-}" ] || refuse 'usage: next-step.sh park "<the question, its options, and what happens on each>"'
-  [ -s "$plan" ] || refuse "no docs/plan.md; with no gate in flight a question is an open question, filed through /serial-build:intake"
+  [ -s "$plan" ] || refuse "no $plan; with no gate in flight a question is an open question, filed through /serial-build:intake"
   Q=$(printf '%s' "$1" | tr '\n' ' ') awk 'NR == 1 { print; print ""; print "Ask first: " ENVIRON["Q"]; next } { print }' "$plan" > "$plan.sb-tmp" && mv "$plan.sb-tmp" "$plan"
   commit_plan "serial-build: ask the owner"
-  echo "next-step: the question is parked at the top of docs/plan.md; work on this gate waits for the owner's answer."
+  echo "next-step: the question is parked at the top of $plan; work on this gate waits for the owner's answer."
   exit 0
 fi
 
 if [ "$mode" = answer ]; then
   [ -n "${1:-}" ] || refuse 'usage: next-step.sh answer "<the owner'"'"'s words, verbatim>"'
-  [ -f "$plan" ] && [ -n "$(top | awk "$ASKED"' asked($0) { print; exit }')" ] || refuse "docs/plan.md has no \"Ask first:\" line to answer"
+  [ -f "$plan" ] && [ -n "$(top | awk "$ASKED"' asked($0) { print; exit }')" ] || refuse "$plan has no \"Ask first:\" line to answer"
   A=$(printf '%s' "$1" | tr '\n' ' ') awk "$ASKED"'
     /^## / { body = 1 }
     !done && !body && asked($0) { q = $0; sub(/^[ \t*]*[Aa]sk first[*:]*[ \t]*/, "", q); print "Answered: " q " The owner said: \"" ENVIRON["A"] "\""; done = 1; next }
     { print }' "$plan" > "$plan.sb-tmp" && mv "$plan.sb-tmp" "$plan"
   commit_plan "serial-build: owner answered"
-  echo "next-step: the owner's answer is recorded in docs/plan.md."
+  echo "next-step: the owner's answer is recorded in $plan."
   exit 0
 fi
 
@@ -253,11 +256,11 @@ red_record() { LC_ALL=C awk -f "$SB_SCRIPTS/red-record.awk" | grep -v "^TRIED" |
 # fresh PREFIX [SUFFIX]: the commit named on the last "PREFIX <commit>SUFFIX." line of the plan,
 # when no file outside docs/ changed since; empty otherwise. SUFFIX is a basic regex.
 fresh() {
-  _r=$(sed -n "s/^$1 \([0-9a-f]\{7,40\}\)${2:-}\.\$/\1/p" "$plan" | tail -n 1)
+  _r=$(sed -n "s/^$1 \([0-9a-f]\{7,40\}\)${2:-}\.\$/\1/p" "$planv" | tail -n 1)
   if in_git; then
     [ -n "$_r" ] && git cat-file -e "$_r^{commit}" 2>/dev/null && git diff --quiet "$_r" -- . ':(exclude)docs' 2>/dev/null && [ -z "$(code_changes)" ] || _r=
   else
-    grep -q "^$1 no-commit${2:-}\.\$" "$plan" && _r=no-commit
+    grep -q "^$1 no-commit${2:-}\.\$" "$planv" && _r=no-commit
   fi
   printf '%s' "$_r"
 }
@@ -269,13 +272,13 @@ mark() {
     held && !NF { next }
     held { print ""; held = 0 }
     { print }
-    $0 == head { print ""; print mark; held = 1 }' "$plan" > "$plan.sb-tmp" && mv "$plan.sb-tmp" "$plan"
+    $0 == head { print ""; print mark; held = 1 }' "$plan_demo" > "$plan_demo.sb-tmp" && mv "$plan_demo.sb-tmp" "$plan_demo"
 }
 
 if [ "$mode" = mark-agent-demo ]; then
   case "${1:-}" in passed|failed) ;; *) refuse 'usage: next-step.sh mark-agent-demo passed|failed' ;; esac
   no_demo "demo-runner run to mark"
-  [ -f "$plan" ] && grep -qx '## Agent demo' "$plan" || refuse "docs/plan.md has no \"## Agent demo\" section holding the demo-runner's report"
+  [ -f "$plan" ] && grep -qx '## Agent demo' "$plan_demo" 2>/dev/null || refuse "$plan_demo has no \"## Agent demo\" section holding the demo-runner's report"
   [ -n "$(fresh 'Refreshed: red clear at')" ] || refuse "the demo brief is not marked fresh on this code; refresh it and run mark-brief first, so the agent ran the brief the owner reads"
   if in_git; then at=$(git rev-parse HEAD); else at=no-commit; fi
   mark "## Agent demo" "Agent demo ran at " "Agent demo ran at $at: $1."
@@ -285,7 +288,7 @@ fi
 
 if [ "$mode" = mark-brief ]; then
   no_demo "demo brief to refresh"
-  [ -f "$plan" ] && grep -q '^## Demo brief' "$plan" || refuse "docs/plan.md has no \"## Demo brief\" section to mark"
+  [ -f "$plan" ] && grep -q '^## Demo brief' "$plan_demo" 2>/dev/null || refuse "$plan_demo has no \"## Demo brief\" section to mark"
   red_clear || refuse "the red lane's record is not clear, so the brief the owner reads is not the refreshed one yet (red-status.sh says why)"
   if in_git; then
     [ -z "$(code_changes)" ] || refuse "files outside docs/ are not committed; commit the gate's work, then refresh and mark the brief"
@@ -315,14 +318,14 @@ if [ -f "$plan" ]; then
   gate=$(awk '/^# /{print substr($0, 3); exit}' "$plan")
   asked=$(top | awk "$ASKED"' asked($0) { sub(/^[ \t*]*[Aa]sk first[*:]*[ \t]*/, ""); print; exit }')
   if [ -n "$(top | awk "$ASKED"' asked($0) { print "y"; exit }')" ]; then
-    say ask yes "docs/plan.md opens with a question only the owner can answer" \
-      "sh \"$SB_PLUGIN/scripts/next-step.sh\" answer \"<the owner's words, verbatim>\"" "${asked:-see the Ask first line in docs/plan.md}"
+    say ask yes "$plan opens with a question only the owner can answer" \
+      "sh \"$SB_PLUGIN/scripts/next-step.sh\" answer \"<the owner's words, verbatim>\"" "${asked:-see the Ask first line in $plan}"
   fi
   # A blocking open question the plan names, still open: the build waits on the owner.
   # The line reads "Blocking open questions: <slug, what it is>, <slug, ...> | none"
   # and may wrap onto indented lines; each item's first word is its slug.
-  if [ -f docs/open.md ]; then
-    still=$(top | awk -v openf=docs/open.md '
+  if [ -f "$openv" ]; then
+    still=$(top | awk -v openf="$openv" '
       BEGIN { while ((getline l < openf) > 0) if (l ~ /^## /) open[substr(l, 4)] = 1 }
       /^Blocking open questions:/ { v = $0; sub(/^Blocking open questions:[ \t]*/, "", v); on = 1; next }
       on && /^[ \t]+[^ \t]/ { v = v " " $0; next }
@@ -346,7 +349,7 @@ if [ -f "$plan" ]; then
   # one only a person can do, so it holds acceptance, not the red lane or the demo brief.
   left=$(sb_unticked < "$plan" | grep -v 'serial-build:red' | grep -c -v '^(owner)')
   if [ "$left" -gt 0 ]; then
-    say build no "$left task(s) in docs/plan.md are not ticked" "build: work through the unticked tasks in docs/plan.md, ticking each as it is done"
+    say build no "$left task(s) in $plan are not ticked" "build: work through the unticked tasks in $plan, ticking each as it is done"
   fi
   if in_git; then
     dirty=$(sb_changed_files | grep -c .)
@@ -354,11 +357,11 @@ if [ -f "$plan" ]; then
       # The red lane's own uncommitted work: its record in the plan, a test under
       # red.test_paths, or the raw output it filed. Anything else is the builder's.
       reds=
-      [ "$(red_record < "$plan")" = "$(git show "HEAD:./$plan" 2>/dev/null | red_record)" ] || reds=1
+      [ "$(red_record < "$planv")" = "$(sb_plan_at HEAD | red_record)" ] || reds=1
       sb_changed_files | grep -q '^docs/decisions/sources/' && reds=1
       cfg=$(sb_flatten < .claude/serial-build.json 2>/dev/null)
       if sb_get "$cfg" 'red.test_paths.#' >/dev/null 2>&1 && sb_changed_files | sb_filter "$cfg" red.test_paths | grep -q .; then reds=1; fi
-      if [ -n "$reds" ] && grep -q '^Red run:' "$plan"; then
+      if [ -n "$reds" ] && grep -q '^Red run:' "$planv"; then
         say red-commit yes "the red lane recorded a run and $dirty file(s) are not committed; it asks the owner before committing failing tests where they would fail the default branch" \
           "commit the red lane's tests, raw output and plan where the owner says, then /serial-build:red goes on to the fix" \
           "The red lane's findings for $gate are recorded but not committed, and its failing tests will fail the checks until the fixes land. Commit them on this branch, or on a new branch for the gate?"
@@ -373,7 +376,7 @@ if [ -f "$plan" ]; then
         if ($0 ~ / Partial run\./) { n = 0; afterpartial = 1; next }
         if ($0 !~ / Delta run\./) { n = 0; afterpartial = 0; next }
         if ($0 !~ / 0 findings\./ && !afterpartial) n++
-        afterpartial = 0 } END { print n + 0 }' "$plan")
+        afterpartial = 0 } END { print n + 0 }' "$planv")
     if [ "$deltas" -ge 2 ]; then
       say red-stop yes "two fix rounds on $gate still found failures, and a third would only patch the next neighbour" \
         "/serial-build:red, once the owner has chosen" \
@@ -404,13 +407,13 @@ if [ -f "$plan" ]; then
     # working, so a plan without one has nothing a script could accept it on.
     if [ -z "$(top | sb_plan_proofs)" ]; then
       say proof-missing yes "the plan says Demo by: agent, and its Proof block holds no command, so there is nothing to accept the gate on" \
-        "the owner decides, and a session records it in docs/plan.md: the commands that show the acceptance sentence on the running product go into the Proof block, or the Demo by line becomes owner and they run its demo" \
+        "the owner decides, and a session records it in $plan: the commands that show the acceptance sentence on the running product go into the Proof block, or the Demo by line becomes owner and they run its demo" \
         "The plan for $gate says Demo by: agent, but its Proof block has no command, so no script can accept it. Which commands show this is true, or will you demo it yourself: $acc"
     fi
     owner_left=$(sb_unticked < "$plan" | sed -n 's/^(owner)[[:space:]]*//p')
     if [ -n "$owner_left" ]; then
       say owner-task yes "the gate is built and attacked, and $(printf '%s\n' "$owner_left" | grep -c .) task(s) only the owner can do are not ticked" \
-        "the owner does each, then ticks it in docs/plan.md (or says the result, and a session records it and ticks it)" \
+        "the owner does each, then ticks it in $plan (or says the result, and a session records it and ticks it)" \
         "Before $gate can be accepted, these wait on you: $(printf '%s' "$owner_left" | tr '\n' ';' | sed 's/;/; /g')"
     fi
     # The standing order covers the gate when its confirmed brief lists it: then the accepting
@@ -442,20 +445,20 @@ if [ -f "$plan" ]; then
   if [ -z "$(fresh 'Agent demo ran at' ': [a-z]*\( (whole demo)\)\{0,1\}')" ]; then
     say agent-demo no "the demo brief is fresh, and the demo-runner agent has not run its mechanical steps on this code" "/serial-build:demo-brief"
   fi
-  if grep '^Agent demo ran at ' "$plan" | tail -n 1 | grep -q ': failed'; then
+  if grep '^Agent demo ran at ' "$planv" | tail -n 1 | grep -q ': failed'; then
     say agent-demo-failed yes "the demo-runner agent ran the demo brief on this code and a step failed" \
-      "read the report under \"## Agent demo\" in docs/plan.md: a brief that is wrong is fixed and /serial-build:demo-brief run again; a product that is wrong is a red finding, through /serial-build:red" \
-      "A newcomer agent ran the demo and a step failed; its report is under \"## Agent demo\" in docs/plan.md. Is the brief wrong, or the product?"
+      "read the report under \"## Agent demo\" in $plan_demo: a brief that is wrong is fixed and /serial-build:demo-brief run again; a product that is wrong is a red finding, through /serial-build:red" \
+      "A newcomer agent ran the demo and a step failed; its report is under \"## Agent demo\" in $plan_demo. Is the brief wrong, or the product?"
   fi
   owner_left=$(sb_unticked < "$plan" | sed -n 's/^(owner)[[:space:]]*//p')
   if [ -n "$owner_left" ]; then
     say owner-task yes "the gate is built, attacked and briefed, and $(printf '%s\n' "$owner_left" | grep -c .) task(s) only the owner can do are not ticked" \
-      "the owner does each, then ticks it in docs/plan.md (or says the result, and a session records it and ticks it)" \
+      "the owner does each, then ticks it in $plan (or says the result, and a session records it and ticks it)" \
       "Before $gate can be accepted, these wait on you: $(printf '%s' "$owner_left" | tr '\n' ';' | sed 's/;/; /g')"
   fi
   say demo yes "the gate is built, attacked and briefed, and its mechanical steps passed; only the owner accepts it" \
-    "the owner runs the steps left for them in the Demo brief of docs/plan.md, break step included; on their acceptance sentence, /serial-build:handoff in that same session ships it" \
-    "Run the steps left for you in the Demo brief of docs/plan.md (the mechanical ones passed under \"## Agent demo\"), try to break it, and say whether this is true: $acc"
+    "the owner runs the steps left for them in the Demo brief of $plan_demo, break step included; on their acceptance sentence, /serial-build:handoff in that same session ships it" \
+    "Run the steps left for you in the Demo brief of $plan_demo (the mechanical ones passed under \"## Agent demo\"), try to break it, and say whether this is true: $acc"
 fi
 
 # stage_demo [ALSO]: a finished stage's demo, owed by the owner, as the step. It holds nothing,
@@ -466,30 +469,30 @@ stage_demo() {
   stage=$(sb_stages_owed | head -n 1)
   [ -n "$stage" ] || return 0
   sb_order_live && return 0
-  goal=$(awk -v h="## Stage: $stage" '$0 == h { on = 1; next } on && /^## / { exit } on && /^Goal:/ { sub(/^Goal:[ \t]*/, ""); print; exit }' "$roadmap")
+  goal=$(awk -v h="## Stage: $stage" '$0 == h { on = 1; next } on && /^## / { exit } on && /^Goal:/ { sub(/^Goal:[ \t]*/, ""); print; exit }' "$roadmapv")
   gate=
   say stage-demo yes "every gate of the stage $stage has shipped, and the owner has not run the stage's demo${1:+; $1}" \
     "/serial-build:demo-brief stage $stage writes the stage's brief from its shipped gates; the owner runs it on the running product, break step included; on their sentence, /serial-build:handoff in that same session records it (ship-gate.sh --stage-demo)" \
     "Every gate of the stage $stage has shipped. Run the stage's demo on the running product (/serial-build:demo-brief stage $stage writes its brief), try to break it, and say whether this is true: ${goal:-the stage does what its gates promised}"
 }
 
-[ -f "$roadmap" ] || say scope yes "there is no docs/roadmap.md" "/serial-build:scope" "The project has a config but no roadmap; scope it?"
+[ -f "$roadmap" ] || say scope yes "there is no $roadmap" "/serial-build:scope" "The project has a config but no roadmap; scope it?"
 # Gates end where the tooling fixes begin, and a one-line gate is a bullet of a
 # stage's "Later:" list: a tooling fix is written as the same kind of bullet.
 # The tooling-fixes section is skipped, not taken as the end: a stage may follow it.
 # A "Later" heading is read loosely ("Later:", "**Later:**", "Later (in order):").
-first=$(awk '/^## Tooling fixes/ { skip = 1; next } /^## / { skip = 0 } !skip && /^### / { print substr($0, 5); exit }' "$roadmap")
+first=$(awk '/^## Tooling fixes/ { skip = 1; next } /^## / { skip = 0 } !skip && /^### / { print substr($0, 5); exit }' "$roadmapv")
 later=$(awk '/^## Tooling fixes/ { skip = 1; next } /^## / { skip = 0 } skip { next }
   { t = tolower($0); gsub(/^[ \t*]+/, "", t) }
   t ~ /^later[ \t]*(\([^)]*\))?[ \t]*:/ { on = 1; next } /^#/ { on = 0 }
-  on && /^- [a-z0-9][a-z0-9-]*: / { sub(/^- /, ""); sub(/:.*/, ""); print; exit }' "$roadmap")
+  on && /^- [a-z0-9][a-z0-9-]*: / { sub(/^- /, ""); sub(/:.*/, ""); print; exit }' "$roadmapv")
 if [ -n "$first" ]; then
   gate=$first
   if git rev-parse --is-inside-work-tree >/dev/null 2>&1 && in_git; then
     # A plan is drafted from the last commit, so a gate not committed yet cannot be drafted.
-    if ! git show "HEAD:./$roadmap" 2>/dev/null | grep -qx "### $first"; then
+    if ! sb_roadmap_at HEAD "$first" | grep -qx "### $first"; then
       say intake yes "the gate $first is in the roadmap but that change is not committed, and a plan is drafted from the last commit" \
-        "commit docs/roadmap.md once the owner has approved the change (intake holds a commit for a new glossary entry or a contradiction of what they stated; a gate moved back by ship-gate.sh --regress is committed with the handoff)" \
+        "commit $(sb_roadmap_file "$first") once the owner has approved the change (intake holds a commit for a new glossary entry or a contradiction of what they stated; a gate moved back by ship-gate.sh --regress is committed with the handoff)" \
         "The gate $first is written out in the roadmap, but that change is not committed. Is it right as written, so it can be committed and planned?"
     fi
     sh "$SB_PLUGIN/scripts/plan-draft.sh" status "$first" >/dev/null 2>&1
@@ -499,7 +502,7 @@ if [ -n "$first" ]; then
          # "Owner only": each is then taken, and the driver records it (advance.sh). Approved only
          # on positive proof: both question lists present, each saying none or questions that read
          # so, and no "Ask first" line.
-         questions=; sb_order_live && questions=$(sh "$SB_PLUGIN/scripts/plan-draft.sh" take "$first" 2>/dev/null | sb_plan_questions docs/open.md)
+         questions=; sb_order_live && questions=$(sh "$SB_PLUGIN/scripts/plan-draft.sh" take "$first" 2>/dev/null | sb_plan_questions "$openv")
          if [ -n "$questions" ] && printf '%s\n' "$questions" | awk -F '\t' '
               $1 == "LIST" { have[$2] = 1 } $1 == "ASK" || ($1 == "Q" && $4 != "take") { q = 1 }
               END { exit (q || !have["blocking"] || !have["new"]) }'; then
@@ -535,7 +538,7 @@ if [ -n "$later" ]; then
   gate=$later
   say intake no "no roadmap gate is written out; the next one-line gate is $later" "/serial-build:intake Write out the next one-line roadmap gate, $later, in full, with every section."
 fi
-fixes=$(awk '/^## Tooling fixes/ { on = 1; next } on && /^## / { on = 0 } on && /^- / { n++ } END { print n + 0 }' "$roadmap")
+fixes=$(awk '/^## Tooling fixes/ { on = 1; next } on && /^## / { on = 0 } on && /^- / { n++ } END { print n + 0 }' "$roadmapv")
 if [ "$fixes" -gt 0 ]; then
   say tooling-fix no "no gate is active and $fixes tooling fixes are queued" "/serial-build:tooling-fix"
 fi

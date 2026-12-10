@@ -25,7 +25,8 @@ sb_red_clone "$path" >/dev/null && exit 0
 # the owner's demo is expected to be re-verified at handoff rather than found refused there.
 notice=
 case "$rel" in docs/*) ;; *)
-  if [ -f "$SB_ROOT/docs/plan.md" ] && at=$(sed -n 's/^Refreshed: red clear at \([0-9a-f]\{7,40\}\)\.$/\1/p' "$SB_ROOT/docs/plan.md" | tail -n 1) && [ -n "$at" ]; then
+  demof=$(sb_in_root "$(sb_demo_file)")
+  if [ -f "$demof" ] && at=$(sed -n 's/^Refreshed: red clear at \([0-9a-f]\{7,40\}\)\.$/\1/p' "$demof" | tail -n 1) && [ -n "$at" ]; then
     seen="$(sb_state_dir)/drift-noticed-$at"
     if [ ! -f "$seen" ]; then
       mkdir -p "$(sb_state_dir)" 2>/dev/null && : > "$seen" 2>/dev/null

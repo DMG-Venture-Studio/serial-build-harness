@@ -232,7 +232,7 @@ if [ -n "$until" ]; then
       || { printf 'advance: %s is not a pending gate by the project'"'"'s own reckoning (%s gate %s); name the gate to build until.\n' "$until" "$SB_NEXT" "$until" >&2; exit 1; }
   else
     sb_roadmap_gate "$until" \
-      || { printf 'advance: %s is not a gate in docs/roadmap.md, written out or as a Later line; name the gate to build until.\n' "$until" >&2; exit 1; }
+      || { printf 'advance: %s is not a gate in %s, written out or as a Later line; name the gate to build until.\n' "$until" "$(sb_roadmap_file)" >&2; exit 1; }
   fi
   # Giving the same order again (to raise its budget, say) keeps its start, so what was
   # recorded under it still counts.
@@ -271,10 +271,10 @@ if sb_order_live; then budget=$(sed -n 's/^budget=//p' "$order"); fi
 since=$(date +%s)
 [ -f "$order" ] && since=$(sed -n 's/^since=//p' "$order") && since=${since:-0}
 total() { total_since "$since"; }
-# order_shipped: the order's gate has shipped, by docs/done.md or by the project's own command.
+# order_shipped: the order's gate has shipped, by the done record or by the project's own command.
 order_shipped() {
   if [ -n "$SB_NEXT" ]; then [ "$(sb_next_gate "$SB_ORDER_GATE")" = shipped ]
-  else [ -f docs/done.md ] && grep -qx "## $SB_ORDER_GATE" docs/done.md; fi
+  else _dv=$(sb_done_view); [ -f "$_dv" ] && grep -qx "## $SB_ORDER_GATE" "$_dv"; fi
 }
 # billing: the end-of-run line naming what still bills, so the owner hears of it afterwards.
 billing() { _b=$(sb_spend_running | tr '\n' ';' | sed 's/;$//; s/;/; /g'); [ -z "$_b" ] || printf ' Still billing: %s.' "$_b"; }
@@ -322,13 +322,13 @@ plan_scope() {
 # red record, only the red lane) changes, as it stands on disk now, committed or not.
 owner_state() {
   { [ -d docs/decisions ] && find docs/decisions -type f ! -path 'docs/decisions/sources/*' 2>/dev/null
-    for _f in docs/open.md docs/glossary.md docs/design.md docs/roadmap.md; do [ -f "$_f" ] && printf '%s\n' "$_f"; done
+    for _f in "$(sb_open_file)" docs/glossary.md docs/design.md "$(sb_roadmap_file)"; do [ -f "$_f" ] && printf '%s\n' "$_f"; done
   } | LC_ALL=C sort | while IFS= read -r _f; do printf '%s\t%s\n' "$_f" "$(sb_sum "$_f")"; done
-  if [ -f docs/plan.md ]; then
-    printf '%s\t%s\n' "$PLAN_TOP" "$(plan_scope < docs/plan.md | sb_hash)"
-    printf 'docs/plan.md (the red lane'"'"'s record, which only /serial-build:red writes)\t%s\n' "$(LC_ALL=C awk -f "$SB_SCRIPTS/red-record.awk" docs/plan.md | grep -v "^TRIED$TAB" | sb_hash)"
+  if [ -f "$(sb_plan_file)" ]; then
+    printf '%s\t%s\n' "$PLAN_TOP" "$(plan_scope < "$(sb_plan_file)" | sb_hash)"
+    printf '%s (the red lane'"'"'s record, which only /serial-build:red writes)\t%s\n' "$(sb_red_file)" "$(LC_ALL=C awk -f "$SB_SCRIPTS/red-record.awk" "$(sb_plan_view)" | grep -v "^TRIED$TAB" | sb_hash)"
   else
-    printf 'docs/plan.md (the plan itself)\tgone\n'
+    printf '%s (the plan itself)\tgone\n' "$(sb_plan_file)"
   fi
   # A project with its own step command reports, when asked "owner-state", what else only the
   # owner decides in its own files, one "name<TAB>checksum" line each (a section of a file the
@@ -338,10 +338,15 @@ owner_state() {
 # The plan's top block as owner_state names it, and the two names a build's change to it is
 # held under: what a build may adjust in its own approved plan (held for acceptance), and what it
 # may not (stops everything).
-PLAN_TOP='docs/plan.md (a task, the acceptance, the proof, the attack list, or a recorded answer; ticking and parking a question are not changes)'
-PLAN_SOFT='docs/plan.md, its top block: a task reworded or added, a figure, a note, a proof replaced (the acceptance, Demo by, every attack, proof, task and recorded answer kept)'
-# plan_top: the top block of docs/plan.md as it stands, raw.
-plan_top() { awk '/^## / { exit } { print }' docs/plan.md 2>/dev/null; }
+# plan_names sets both from the plan's file as lib.sh names it, before each step.
+plan_names() {
+  _pf=$(sb_plan_file)
+  PLAN_TOP="$_pf (a task, the acceptance, the proof, the attack list, or a recorded answer; ticking and parking a question are not changes)"
+  PLAN_SOFT="$_pf, its top block: a task reworded or added, a figure, a note, a proof replaced (the acceptance, Demo by, every attack, proof, task and recorded answer kept)"
+}
+plan_names
+# plan_top: the top block of the plan as it stands, raw.
+plan_top() { awk '/^## / { exit } { print }' "$(sb_plan_file)" 2>/dev/null; }
 # plan_hard BEFORE AFTER: what a change between two top blocks did that only the owner decides,
 # whatever a build meant by it, comma-separated; nothing when it only adjusted the plan's means.
 # The acceptance sentence, the Demo by line and a recorded answer (an "Answered:" line, or a
@@ -413,10 +418,10 @@ names_slug() {
 }
 # ordered NAME: the approved plan ordered this change of the step that just ran: a decision
 # record new in it whose slug (its file name less the date in front) the plan's top block names,
-# or docs/open.md changed only by removing whole questions the plan's top block names. Reads
-# what the step started from: before (owner_state) and open_before (docs/open.md).
+# or the open questions changed only by removing whole questions the plan's top block names. Reads
+# what the step started from: before (owner_state) and open_before (the open questions).
 ordered() {
-  _top=$(awk '/^## / { exit } { print }' docs/plan.md 2>/dev/null)
+  _top=$(plan_top); _of=$(sb_open_file)
   case "$1" in
     docs/decisions/*/*) return 1 ;;
     docs/decisions/*.md)
@@ -424,8 +429,8 @@ ordered() {
       printf '%s\n' "$before" | grep -q "^$1$TAB" && return 1
       _s=${1##*/}; _s=$(printf '%s' "${_s%.md}" | sed 's/^[0-9]\{4\}-[0-9]\{2\}-[0-9]\{2\}-//')
       names_slug "$_top" "$_s" ;;
-    docs/open.md)
-      [ -f docs/open.md ] && [ -n "$open_before" ] || return 1
+    "$_of")
+      [ -f "$_of" ] && [ -n "$open_before" ] || return 1
       OB=$open_before T=$_top awk '
         function named(s) { return s ~ /^[a-z0-9][a-z0-9-]*$/ && ENVIRON["T"] ~ ("(^|[^a-z0-9-])" s "([^a-z0-9-]|$)") }
         { a[++na] = $0; if ($0 ~ /^## /) now[substr($0, 4)] = 1 }
@@ -437,14 +442,14 @@ ordered() {
           for (i = 1; i <= nb; i++) { if (b[i] ~ /^## /) skip = (substr(b[i], 4) in gone); if (!skip && b[i] ~ /[^ \t]/) x = x b[i] "\n" }
           for (i = 1; i <= na; i++) if (a[i] ~ /[^ \t]/) y = y a[i] "\n"
           exit !(x == y)
-        }' docs/open.md ;;
+        }' "$_of" ;;
     *) return 1 ;;
   esac
 }
 # progress: the commit checked out, the plan's open tasks, and the new files left untracked by
 # rule (a commit session that only left files moved the work: the ledger no longer waits on
 # them), so a step's progress can be told.
-progress() { printf '%s %s %s' "$(git rev-parse -q --verify HEAD 2>/dev/null)" "$([ -f docs/plan.md ] && sb_unticked < docs/plan.md | grep -c .)" "$([ -f "$aside" ] && grep -c . "$aside")"; }
+progress() { printf '%s %s %s' "$(git rev-parse -q --verify HEAD 2>/dev/null)" "$([ -f "$(sb_plan_file)" ] && sb_unticked < "$(sb_plan_file)" | grep -c .)" "$([ -f "$aside" ] && grep -c . "$aside")"; }
 # The rule for new files (see the top of this file). new_files: the project's untracked files that
 # are not ignored and not already left alone, one per line.
 aside=$(sb_aside_file)
@@ -466,6 +471,7 @@ left_summary() {
 # each as a "Taken:" line under the plan's title, rewrites the plan's blocking line when a
 # blocking question was taken, commits the plan alone, and adds each to the --taken record.
 record_taken() {
+  _pf=$(sb_plan_file)
   _lines=$(printf '%s\n' "$take_rows" | awk -F '\t' -v d="$SB_ORDER_DATE" '{ printf "Taken: %s: \"%s\" Taken on its recommendation under the standing order of %s; not answered by the owner, who may overrule it through /serial-build:intake.\n", $3, $6, d }')
   _blocking=$(printf '%s\n' "$take_rows" | awk -F '\t' '$2 == "blocking" { printf "%s%s", (n++ ? ", " : ""), $3 }')
   L=$_lines B=$_blocking awk '
@@ -477,16 +483,16 @@ record_taken() {
       skip = 0; t = $0; gsub(/[*`]/, "", t); sub(/^[ \t]+/, "", t)
       if (t ~ /^Blocking open questions:/) { print "Blocking open questions: none (taken at approval: " ENVIRON["B"] ")"; skip = 1; next }
     }
-    { print }' docs/plan.md > docs/plan.md.sb-tmp && mv docs/plan.md.sb-tmp docs/plan.md
+    { print }' "$_pf" > "$_pf.sb-tmp" && mv "$_pf.sb-tmp" "$_pf"
   if git rev-parse -q --verify HEAD >/dev/null 2>&1; then
-    git add -- docs/plan.md && git commit -q -m "serial-build: recommendations taken at approval of $gate" -- docs/plan.md \
-      || echo "advance: the Taken lines are written in docs/plan.md but could not be committed; the next commit carries them."
+    git add -- "$_pf" && git commit -q -m "serial-build: recommendations taken at approval of $gate" -- "$_pf" \
+      || echo "advance: the Taken lines are written in $_pf but could not be committed; the next commit carries them."
   fi
   mkdir -p "${taken%/*}" 2>/dev/null
   printf '%s\n' "$take_rows" | awk -F '\t' -v e="$(date +%s)" -v d="$(date +%Y-%m-%d)" -v g="$gate" '{ printf "%s\t%s\t%s\t%s\t%s\n", e, d, g, $3, $6 }' >> "$taken"
   _names=$(printf '%s\n' "$take_rows" | awk -F '\t' '{ printf "%s%s", (n++ ? ", " : ""), $3 }')
-  printf 'advance: the plan for %s was approved under the standing order with %s recommendation(s) taken that the owner did not answer: %s. Each is a "Taken:" line at the top of docs/plan.md and in advance.sh --taken; the owner overrules one through /serial-build:intake.\n' "$gate" "$(printf '%s\n' "$take_rows" | grep -c .)" "$_names"
-  notify "The plan for $gate was approved under your standing order, taking its recommendation on each question you did not answer: $_names. Each is a \"Taken:\" line at the top of docs/plan.md; overrule one through /serial-build:intake."
+  printf 'advance: the plan for %s was approved under the standing order with %s recommendation(s) taken that the owner did not answer: %s. Each is a "Taken:" line at the top of %s and in advance.sh --taken; the owner overrules one through /serial-build:intake.\n' "$gate" "$(printf '%s\n' "$take_rows" | grep -c .)" "$_names" "$_pf"
+  notify "The plan for $gate was approved under your standing order, taking its recommendation on each question you did not answer: $_names. Each is a \"Taken:\" line at the top of $_pf; overrule one through /serial-build:intake."
 }
 # run_step DIR PROMPT: one headless session in DIR; its output goes to a log. The session is
 # never capped or charged against the budget: on the owner's Claude login it bills nothing.
@@ -609,8 +615,8 @@ while :; do
   case "${SB_NEXT:+own}$step" in
     own*) prompt=$(field run)
       [ -n "$prompt" ] || { printf 'advance: %s named the step %s for %s with no run line, so there is nothing to give its session:\n%s\n' "$SB_NEXT" "$step" "$gate" "$state"; exit 1; } ;;
-    build) prompt="Continue the active gate in docs/plan.md: work through its unticked tasks in order, tick each one when it is done, and commit per the project's commit policy. Do not run /serial-build:red or /serial-build:handoff in this session; a separate session attacks the gate, and it ships only on the owner's acceptance or, where the approved plan says Demo by: agent, on its proofs, in a session of its own. Where it helps you get the work right, run a research agent, the adversarial-reviewer agent on your own approach, or a recursive scoping pass on a task that turns out bigger than it looked. If a task needs a decision only the product owner can make, or meets a fork the plan did not foresee, do not guess: run sh \"$SB_PLUGIN/scripts/next-step.sh\" park \"<the question, its options, and what happens on each>\" and stop." ;;
-    commit) prompt="Every task of the active gate in docs/plan.md is ticked, but files are not committed, and the red lane attacks only committed work. Commit the gate's work per the project's commit policy. A new file that is not the gate's work (a tool's or a demo's own output, a scratch file) is not committed: leave it exactly where it is, and never delete, move or ignore it; the driver then leaves it untracked by rule and names it to the owner. Change nothing else, and do not run /serial-build:red or /serial-build:handoff in this session." ;;
+    build) prompt="Continue the active gate in $(sb_plan_file): work through its unticked tasks in order, tick each one when it is done, and commit per the project's commit policy. Do not run /serial-build:red or /serial-build:handoff in this session; a separate session attacks the gate, and it ships only on the owner's acceptance or, where the approved plan says Demo by: agent, on its proofs, in a session of its own. Where it helps you get the work right, run a research agent, the adversarial-reviewer agent on your own approach, or a recursive scoping pass on a task that turns out bigger than it looked. If a task needs a decision only the product owner can make, or meets a fork the plan did not foresee, do not guess: run sh \"$SB_PLUGIN/scripts/next-step.sh\" park \"<the question, its options, and what happens on each>\" and stop." ;;
+    commit) prompt="Every task of the active gate in $(sb_plan_file) is ticked, but files are not committed, and the red lane attacks only committed work. Commit the gate's work per the project's commit policy. A new file that is not the gate's work (a tool's or a demo's own output, a scratch file) is not committed: leave it exactly where it is, and never delete, move or ignore it; the driver then leaves it untracked by rule and names it to the owner. Change nothing else, and do not run /serial-build:red or /serial-build:handoff in this session." ;;
     draft)
       if [ -z "$dry" ]; then
         started=$(sh "$SB_PLUGIN/scripts/plan-draft.sh" start "$gate" 2>&1) || { printf '%s\n' "$started"; exit 1; }
@@ -628,9 +634,10 @@ while :; do
   fi
   printf 'advance: step %s: %s for %s (%s)\n' "$n" "$step" "$gate" "$why"
   before= top_before= order_before= open_before= plan_before=
+  plan_names
   case "${SB_NEXT:+own}$step" in
     # Under the project's own command the step names are its own: every session is checked.
-    own*|build|commit) before=$(owner_state); open_before=$(cat docs/open.md 2>/dev/null); plan_before=$(plan_top) ;;
+    own*|build|commit) before=$(owner_state); open_before=$(cat "$(sb_open_view)" 2>/dev/null); plan_before=$(plan_top) ;;
     # These sessions may write the plan's lower sections, never its top block.
     draft|approve|accept) ;;
     *) top_before=$(owner_state | grep -F "$PLAN_TOP") ;;
@@ -642,7 +649,7 @@ while :; do
   # The questions an approval under the order takes on their recommendations, read from the
   # draft before its session drops it.
   take_rows=
-  [ -n "$SB_NEXT" ] || [ "$step" != approve ] || take_rows=$(sh "$SB_PLUGIN/scripts/plan-draft.sh" take "$gate" 2>/dev/null | sb_plan_questions docs/open.md | awk -F '\t' '$1 == "Q" && $4 == "take"')
+  [ -n "$SB_NEXT" ] || [ "$step" != approve ] || take_rows=$(sh "$SB_PLUGIN/scripts/plan-draft.sh" take "$gate" 2>/dev/null | sb_plan_questions "$(sb_open_view)" | awk -F '\t' '$1 == "Q" && $4 == "take"')
   run_step "$dir" "$prompt"; rc=$?
   # Anything the session started that keeps billing more than a dollar a day: the owner hears now.
   over=$(tail -n "+$((spend_lines + 1))" "$(sb_spend_file)" 2>/dev/null | awk -F '\t' '$4 == "per-day" && $3 + 0 > 1 { printf "%s%s ($%s/day)", (n++ ? "; " : ""), $5, $3 }')
@@ -673,7 +680,7 @@ while :; do
         printf '%s\n' "$decided" | while IFS= read -r _n; do
           if [ "$_n" = "$PLAN_TOP" ] && [ -n "$plan_before" ] && [ -z "$SB_NEXT" ]; then
             _w=$(plan_hard "$plan_before" "$plan_after")
-            if [ -n "$_w" ]; then printf 'hard\tdocs/plan.md (%s)\n' "$_w"; else printf 'unplanned\t%s\n' "$PLAN_SOFT"; fi
+            if [ -n "$_w" ]; then printf 'hard\t%s (%s)\n' "$(sb_plan_file)" "$_w"; else printf 'unplanned\t%s\n' "$PLAN_SOFT"; fi
           elif ordered "$_n"; then printf 'planned\t%s\n' "$_n"
           else printf 'unplanned\t%s\n' "$_n"; fi
         done
@@ -710,7 +717,7 @@ while :; do
       printf 'advance: left untracked by rule (the commit session did not take them as the gate'"'"'s work): %s\n' "$(printf '%s' "$_l" | tr '\n' ' ')"
     fi
   fi
-  if [ -n "$take_rows" ] && sb_order_live && [ -f docs/plan.md ] && [ "$(awk '/^# /{print substr($0, 3); exit}' docs/plan.md)" = "$gate" ]; then
+  if [ -n "$take_rows" ] && sb_order_live && [ "$(sb_active_gate)" = "$gate" ]; then
     record_taken
   fi
   # The order accepted a held gate: ship-gate.sh wrote the held changes into its done entry and
@@ -718,7 +725,7 @@ while :; do
   if [ -n "$held" ] && [ "$step" = accept ] && [ ! -f "$hold" ]; then
     held=
     printf 'advance: %s shipped under the standing order with changes the owner has not read; its done entry lists them under "Unread when accepted".\n' "$gate"
-    notify "$gate shipped under your standing order with changes you have not read yet; its entry in docs/done.md lists them under \"Unread when accepted\"."
+    notify "$gate shipped under your standing order with changes you have not read yet; its entry in $(sb_done_file "$gate") lists them under \"Unread when accepted\"."
   fi
   # A gate just shipped: everything accepted so far can be released. The owner decides releases,
   # so this is a proposal they hear about, never a stop and never a tag.

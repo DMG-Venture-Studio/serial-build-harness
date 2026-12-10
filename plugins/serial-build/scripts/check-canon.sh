@@ -9,7 +9,11 @@ SB_PLUGIN=$(cd "$(dirname "$0")/.." && pwd)
 . "$SB_PLUGIN/scripts/lib.sh"
 root=${1:-$(sb_project_root)}
 cd "$root" || exit 1
+SB_ROOT=$(pwd)
 docs=docs
+# The ledger, by lib.sh: each file as a message names it, and the view each check reads.
+roadmap=$(sb_roadmap_file) roadmapv=$(sb_roadmap_view) done=$(sb_done_file) donev=$(sb_done_view)
+open=$(sb_open_file) openv=$(sb_open_view) plan=$(sb_plan_file) planv=$(sb_plan_view)
 failed=0
 
 report() { # report NAME PROBLEMS
@@ -29,7 +33,7 @@ done
 report "every standing doc exists" "$(printf '%s' "${missing:-}" | sed '/^$/d')"
 
 # Roadmap gates carry the full section set, and every demo has the owner's break step.
-problems=$([ -f "$docs/roadmap.md" ] && awk -v file="$docs/roadmap.md" '
+problems=$([ -f "$roadmapv" ] && awk -v file="$roadmap" '
   function flush(   i) {
     if (gate == "") return
     for (i = 1; i <= nlab; i++) if (!(lab[i] in seen)) printf "%s:%d gate %s has no \"%s:\" section\n", file, line, gate, lab[i]
@@ -42,11 +46,11 @@ problems=$([ -f "$docs/roadmap.md" ] && awk -v file="$docs/roadmap.md" '
     for (i = 1; i <= nlab; i++) if (index($0, lab[i] ":") == 1) seen[lab[i]] = 1
     if (index($0, "Break it:") > 0) brk = 1
   }
-  END { flush() }' "$docs/roadmap.md")
+  END { flush() }' "$roadmapv")
 report "every roadmap gate has Builds, Demo (with a Break it: step), Depends on, Decided, Decide by proof, Open, QA, Tried to break, Acceptance" "$problems"
 
 # Done entries carry their proof, the red lane's record, and the owner's words.
-problems=$([ -f "$docs/done.md" ] && awk -v file="$docs/done.md" '
+problems=$([ -f "$donev" ] && awk -v file="$done" '
   function flush(   i) {
     if (gate == "") return
     if (!(("Proof") in seen) && !(("Manual") in seen)) printf "%s:%d %s has neither Proof: nor Manual:\n", file, line, gate
@@ -55,11 +59,11 @@ problems=$([ -f "$docs/done.md" ] && awk -v file="$docs/done.md" '
   BEGIN { nlab = split("Date|Tried to break|Accepted", lab, "|") }
   /^## / { flush(); gate = substr($0, 4); line = NR; delete seen; next }
   gate != "" { if (match($0, /^[A-Z][A-Za-z ]*:/)) seen[substr($0, 1, RLENGTH - 1)] = 1 }
-  END { flush() }' "$docs/done.md")
+  END { flush() }' "$donev")
 report "every done entry has Date, Proof or Manual, Tried to break, Accepted" "$problems"
 
 # Every done entry was written by ship-gate.sh: its closing checksum matches.
-if [ -f "$docs/done.md" ]; then
+if [ -f "$donev" ]; then
   tmpd=$(mktemp -d "${TMPDIR:-/tmp}/sb-canon.XXXXXX")
   awk -v dir="$tmpd" '
     function close_entry() { if (slug != "") printf "%d\t%s\t%s\n", n, slug, (sum == "" ? "none" : sum); slug = ""; sum = ""; held = "" }
@@ -67,12 +71,12 @@ if [ -f "$docs/done.md" ]; then
     on && /^<!-- ship-gate [0-9-]+ -->$/ { sum = $3; on = 0; close(f); next }
     on && !NF { held = held "\n"; next }
     on { printf "%s%s\n", held, $0 > f; held = ""; next }
-    END { close_entry() }' "$docs/done.md" > "$tmpd/index"
+    END { close_entry() }' "$donev" > "$tmpd/index"
   problems=$(while IFS="$(printf '\t')" read -r k slug sum; do
     if [ "$sum" = none ]; then
-      printf '%s: entry %s has no ship-gate checksum; only scripts/ship-gate.sh writes done entries\n' "$docs/done.md" "$slug"
+      printf '%s: entry %s has no ship-gate checksum; only scripts/ship-gate.sh writes done entries\n' "$done" "$slug"
     elif [ "$(cksum < "$tmpd/$k" | awk '{print $1 "-" $2}')" != "$sum" ]; then
-      printf '%s: entry %s changed after ship-gate.sh wrote it\n' "$docs/done.md" "$slug"
+      printf '%s: entry %s changed after ship-gate.sh wrote it\n' "$done" "$slug"
     fi
   done < "$tmpd/index")
   rm -rf "$tmpd"
@@ -81,25 +85,25 @@ fi
 
 # One slug, one thing: no gate both pending and done, no duplicate headings.
 problems=$( {
-  [ -f "$docs/roadmap.md" ] && awk '/^### /{print substr($0, 5) "\troadmap"}' "$docs/roadmap.md"
-  [ -f "$docs/done.md" ] && awk '/^## /{print substr($0, 4) "\tdone"}' "$docs/done.md"
-  [ -f "$docs/open.md" ] && awk '/^## /{print substr($0, 4) "\topen"}' "$docs/open.md"
+  [ -f "$roadmapv" ] && awk '/^### /{print substr($0, 5) "\troadmap"}' "$roadmapv"
+  [ -f "$donev" ] && awk '/^## /{print substr($0, 4) "\tdone"}' "$donev"
+  [ -f "$openv" ] && awk '/^## /{print substr($0, 4) "\topen"}' "$openv"
 } | awk -F '\t' '{ if ($1 in at) printf "slug %s appears in %s and in %s\n", $1, at[$1], $2; else at[$1] = $2 }')
 report "every gate and open-question slug is unique" "$problems"
 
 # Every task line in the plan is one the scripts read: a near miss would be skipped, and the
 # driver would take the gate for built and start the red lane on unfinished work.
-problems=$([ -f "$docs/plan.md" ] && sb_task_shapes < "$docs/plan.md" | while IFS="$(printf '\t')" read -r n l; do
-  printf '%s:%s "%s" looks like a task but is not one: write it "- [ ] <task>"\n' "$docs/plan.md" "$n" "$l"; done)
-report "every task line in docs/plan.md is one the scripts read" "$problems"
+problems=$([ -f "$plan" ] && sb_task_shapes < "$plan" | while IFS="$(printf '\t')" read -r n l; do
+  printf '%s:%s "%s" looks like a task but is not one: write it "- [ ] <task>"\n' "$plan" "$n" "$l"; done)
+report "every task line in $plan is one the scripts read" "$problems"
 
 # Every "See `slug`" resolves to a decision record, an open question, or a gate.
 slugs=$( {
   for f in "$docs"/decisions/*.md; do [ -f "$f" ] && basename "$f" .md | sed 's/^[0-9]\{4\}-[0-9]\{2\}-[0-9]\{2\}-//'; done
-  [ -f "$docs/open.md" ] && awk '/^## /{print substr($0, 4)}' "$docs/open.md"
-  [ -f "$docs/roadmap.md" ] && awk '/^### /{print substr($0, 5)}' "$docs/roadmap.md"
-  [ -f "$docs/done.md" ] && awk '/^## /{print substr($0, 4)}' "$docs/done.md"
-  [ -f "$docs/plan.md" ] && awk '/^# /{print substr($0, 3); exit}' "$docs/plan.md"
+  [ -f "$openv" ] && awk '/^## /{print substr($0, 4)}' "$openv"
+  [ -f "$roadmapv" ] && awk '/^### /{print substr($0, 5)}' "$roadmapv"
+  [ -f "$donev" ] && awk '/^## /{print substr($0, 4)}' "$donev"
+  sb_active_gate
 } | sort -u)
 files=$(find "$docs" -name '*.md' ! -path '*/decisions/sources/*' 2>/dev/null | sort)
 problems=$(for f in $files; do
@@ -155,16 +159,16 @@ if [ -f "$docs/glossary.md" ]; then
 fi
 
 # The active plan names its gate, its acceptance, and what the red lane must try.
-if [ -f "$docs/plan.md" ]; then
-  problems=$(awk -v file="$docs/plan.md" '
+if [ -f "$plan" ]; then
+  problems=$(awk -v file="$plan" '
     NR == 1 && !/^# [a-z0-9][a-z0-9-]*$/ { printf "%s:1 the first line must be \"# <gate-slug>\"\n", file }
     /^Acceptance:/ { acc = 1 } /^Tried to break/ { tried = 1 } /^Proof/ || /^Manual:/ { proof = 1 }
     END { if (!acc) printf "%s has no Acceptance: line\n", file; if (!tried) printf "%s has no \"Tried to break\" list for the red lane\n", file
-          if (!proof) printf "%s has no Proof block (indented commands) or Manual: line for done to re-run\n", file }' "$docs/plan.md")
+          if (!proof) printf "%s has no Proof block (indented commands) or Manual: line for done to re-run\n", file }' "$planv")
   # A plan that leaves the demo to nobody ("Demo by: agent") is accepted on its Proof block alone,
   # so that block must hold the commands that show the gate working: with none, nothing accepts it.
-  if [ "$(sb_demo_by < "$docs/plan.md")" = agent ] && [ -z "$(sb_plan_proofs < "$docs/plan.md")" ]; then
-    problems=$(printf '%s\n%s' "$problems" "$docs/plan.md says Demo by: agent, and its Proof block holds no command: such a gate has no demo and is accepted on its proofs, so the Proof block carries the commands that show the acceptance sentence on the running product (a Manual: line needs a person; then the demo is the owner's)" | sed '/^$/d')
+  if [ "$(sb_demo_by < "$plan")" = agent ] && [ -z "$(sb_plan_proofs < "$plan")" ]; then
+    problems=$(printf '%s\n%s' "$problems" "$plan says Demo by: agent, and its Proof block holds no command: such a gate has no demo and is accepted on its proofs, so the Proof block carries the commands that show the acceptance sentence on the running product (a Manual: line needs a person; then the demo is the owner's)" | sed '/^$/d')
   fi
   report "the active plan names its gate, acceptance, proof, and tried-to-break list" "$problems"
 fi

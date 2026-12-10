@@ -492,15 +492,24 @@ fails, the stop hook points it out once per change to the code, not at every tur
 ## Developing the plugin
 
 ```
-sh tests/all.sh          # every hook and script, under sh and dash at once (the merge check)
-sh tests/run.sh dash     # one shell only: the shell under test is the argument, not the interpreter
+sh tests/all.sh          # every test file, under sh and dash at once (the merge check)
+sh tests/run.sh dash     # one file, one shell: the shell under test is the argument, not the interpreter
 claude plugin validate --strict .
 claude plugin validate --strict plugins/serial-build
 ```
 
-`tests/` sits outside `plugins/serial-build/`, so none of it is installed with the plugin. The suite
+`tests/` sits outside `plugins/serial-build/`, so none of it is installed with the plugin. Each
+`tests/*.sh` is a test file of its own (they share `tests/helpers.sh`, which a new one sources
+first and ends with `finish`), and `tests/all.sh` runs every one under both shells side by side,
+printing one `<n> passed, 0 failed` line per file and shell. `tests/run.sh`, the first and largest,
 runs its sections in order on shared fixtures (a gate is built, attacked, shipped, released), so it
-has no way to run one section alone; `tests/all.sh` runs the two shells side by side instead.
+has no way to run one section alone.
+
+Scripts and hooks name no ledger path of their own. Where the roadmap, the plan, the done record
+and the open questions live is decided by the ledger functions in `scripts/lib.sh` (`sb_plan_file`,
+`sb_roadmap_view` and their neighbours): a "file" is what a script writes and a message names, a
+"view" is what it reads. `gate-items.sh` and `release-check.sh` are the exception, since each is
+copied into projects and runs there without the plugin.
 
 Once per release, never on a schedule, the model evals in `plugins/serial-build/evals/` run the
 agents for real on the smallest model: the demo-runner runs a brief whose break step fails, and

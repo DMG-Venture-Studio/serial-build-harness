@@ -59,8 +59,8 @@ SB_ROOT=$(pwd)
 refuse() { printf 'tooling-merge: %s\n' "$1" >&2; exit 1; }
 usage() { refuse 'usage: tooling-merge.sh check [<branch>] | merge "<message>" [<branch>] | allow --said "<the owner'"'"'s words, verbatim>" | withdraw'; }
 git rev-parse --is-inside-work-tree >/dev/null 2>&1 || refuse "$SB_ROOT is not in a git work tree"
-plan=docs/plan.md
-gate=; [ -f "$plan" ] && gate=$(awk '/^# /{print substr($0, 3); exit}' "$plan")
+plan=$(sb_plan_file)
+gate=$(sb_active_gate) || gate=
 # The record of the owner's words, beside the standing order: gate=, date=, words=.
 words=$(sb_order_file); _w=${words##*/}; words="${words%/*}/tooling-merge${_w#order}"
 recorded() { sed -n "s/^$1=//p" "$words" 2>/dev/null | head -n 1; }
@@ -70,7 +70,7 @@ mode=${1:-}
 case "$mode" in
   allow)
     [ "${2:-}" = --said ] && [ -n "${3:-}" ] || usage
-    [ -n "$gate" ] || refuse "no gate is active (no docs/plan.md), so there is nothing to allow: the pass merges now without it"
+    [ -n "$gate" ] || refuse "no gate is active (no $plan), so there is nothing to allow: the pass merges now without it"
     mkdir -p "${words%/*}" 2>/dev/null
     printf 'gate=%s\ndate=%s\nwords=%s\n' "$gate" "$(date +%Y-%m-%d)" "$(printf '%s' "$3" | tr '\n' ' ')" > "$words"
     echo "tooling-merge: recorded: a tooling fix may merge while $gate is in flight, on the owner's words of $(date +%Y-%m-%d). The record ends when $gate ships; withdraw takes it back."
@@ -124,8 +124,8 @@ else
   fi
   dirty=$(sb_changed_files)
   [ -z "$dirty" ] || refuse "$gate has uncommitted work in this checkout ($(printf '%s' "$dirty" | tr '\n' ' ' | sed 's/ $//')). A merge now would land in the middle of it, and undoing a merge whose proofs fail would lose it. Merge between the driver's steps, when the gate's work is committed and no session is building here"
-  owned=$( { printf '%s\n' "$plan" docs/done.md
-    LC_ALL=C awk -f "$SB_SCRIPTS/red-record.awk" "$plan" | awk -F '\t' '
+  owned=$( { sb_plan_paths; sb_done_file "$gate"
+    LC_ALL=C awk -f "$SB_SCRIPTS/red-record.awk" "$(sb_plan_view)" | awk -F '\t' '
       $1 == "RUN" && $5 != "-" { print "docs/decisions/sources/" $5 ".md" }
       $1 == "FIND" && $4 != "-" { p = $4; sub(/@[^@]*$/, "", p); print p }
       $1 == "REPIN" && $3 != "-" { p = $3; sub(/@[^@]*$/, "", p); print p }'; } | LC_ALL=C sort -u)
