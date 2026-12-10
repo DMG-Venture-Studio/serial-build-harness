@@ -19,7 +19,7 @@ if ! cfg=$(sb_flatten < "$file" 2>&1); then
   exit 1
 fi
 
-known="version enabled hooks driver owner inbox generated checks red threat_model standing release ledger short_lane score"
+known="version enabled hooks driver owner inbox generated checks red threat_model standing release ledger short_lane score lanes"
 for key in $(printf '%s\n' "$cfg" | cut -f 1 | cut -d . -f 1 | sort -u); do
   case " $known " in *" $key "*) ;; *) warn "unknown key \"$key\" is ignored" ;; esac
 done
@@ -214,6 +214,21 @@ if printf '%s\n' "$cfg" | grep -q '^score'; then
   for k in $(printf '%s\n' "$cfg" | sed -n 's/^score\.\([A-Za-z_]*\).*/\1/p' | sort -u); do
     [ "$k" = command ] || err "\"score\" has an unknown key \"$k\" (command)"
   done
+fi
+
+# Several gates in flight: "lanes" is an object, and switches it on by being there. Scripts that
+# run without the plugin (release-check.sh) find it with a one-line pattern, as lib.sh does, so
+# the pattern and the config must agree; "lanes" under "red" is a list, which the pattern passes over.
+lanes_seen=; grep -q '"lanes"[[:space:]]*:[[:space:]]*{' "$file" && lanes_seen=1
+if printf '%s\n' "$cfg" | grep -q '^lanes\.' && [ -z "$lanes_seen" ]; then
+  err "write \"lanes\": { on one line: the scripts find the key with a one-line pattern, which does not see it here, so several gates in flight stay off"
+fi
+if [ -n "$lanes_seen" ]; then
+  if [ "$ly" != files ]; then
+    err "\"lanes\" (several gates in flight) needs \"ledger\": {\"layout\": \"files\"}: only there does a ship edit no file two gates share (ledger-migrate.sh moves a project to it)"
+  else
+    say "lanes: several gates may be in flight at once; a gate starts (its plan approved, its tasks built) only when every gate the first sentence of its \"Depends on:\" names has shipped, and next-step.sh says waits until then"
+  fi
 fi
 
 [ "$errors" -eq 0 ] && printf 'OK    %s\n' "$file"

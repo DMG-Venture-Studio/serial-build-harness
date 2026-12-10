@@ -315,4 +315,15 @@ elif [ -n "$files" ] && [ "$plans" != - ]; then
   [ "$(printf '%s\n' "$plans" | grep -c .)" -le 1 ] || printf 'NOTE  %s gates are in flight (%s); a script that works on one is told which with SB_GATE=<gate>\n' "$(printf '%s\n' "$plans" | grep -c .)" "$(printf '%s' "$plans" | tr '\n' ' ')"
 fi
 
+# Several gates in flight: what a gate depends on decides when it may start, and only the first
+# sentence of its "Depends on:" is read for it (lib.sh sb_gate_deps). A gate named further on is
+# prose, which is worth a look: it may be one the gate does depend on.
+if sb_lanes_on && [ -f "$roadmapv" ]; then
+  for g in $(awk '/^## / { skip = /^## Tooling fixes/; next } !skip && /^### / { print substr($0, 5) }' "$roadmapv"); do
+    more=$(sb_gate_deps_later "$g" | tr '\n' ' ' | sed 's/ $//; s/ /, /g')
+    [ -z "$more" ] || printf 'NOTE  %s: "Depends on:" names %s after its first sentence, which is read as prose: the gate waits only for %s. A gate it does depend on goes in the first sentence.\n' \
+      "$(sb_roadmap_file "$g")" "$more" "$(sb_gate_deps "$g" | tr '\n' ' ' | sed 's/ $//; s/ /, /g; s/^$/no gate/')"
+  done
+fi
+
 exit $failed
