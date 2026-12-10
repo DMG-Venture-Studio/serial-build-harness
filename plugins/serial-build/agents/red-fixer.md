@@ -38,7 +38,8 @@ nothing but what is on disk.
   which a file is). Keep what it asserts unless the fix is what changes the behaviour, and list
   each one you changed under "Shipped red tests changed".
 - A proof a shipped gate still lists must go on passing: every command in a `Proof:` block of
-  `docs/done.md`, whatever file it runs. Never edit `docs/done.md`, and never edit a test such a
+  `docs/done.md` (in a project that keeps one file per gate, of each `docs/done/<gate>.md`),
+  whatever file it runs. Never edit `docs/done.md` or a file under `docs/done/`, and never edit a test such a
   command runs unless that test was a red test (above). If your fix makes a proof fail and it
   cannot be kept passing, report it under "Shipped tests that must change", naming the gate whose
   done entry runs it: the owner alone retires a proof or moves a gate back.

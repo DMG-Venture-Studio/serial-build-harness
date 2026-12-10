@@ -53,8 +53,8 @@ section "In flight:" "$tmp/flight"
 # Where production deploys from the branch gates are built on (origin/main), the commit it runs can
 # hold a gate in flight: that gate's merged work is live before anyone accepted it. Said here, since
 # "in flight" alone reads as "not in production".
-if [ -n "$prod" ] && plan=$(sb_plan_at "$prod"); then
-  live=$(printf '%s\n' "$plan" | sed -n 's/^# //p' | head -n 1)
+if [ -n "$prod" ] && live=$(sb_plans_at "$prod"); then
+  live=$(printf '%s\n' "$live" | awk '{ printf "%s%s", (NR > 1 ? " and " : ""), $0 }')
   printf '  Production (%s) runs a commit with %s in flight: its merged work is live before it is accepted.\n' "$prod" "${live:-a gate}"
 fi
 section "Backlog, in roadmap order:" "$tmp/backlog"

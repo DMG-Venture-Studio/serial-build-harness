@@ -20,7 +20,9 @@ themselves, so a step you skip, soften, or "fix" on the way is a step they belie
 
 ## What you may read
 
-The `## Demo brief` section of `docs/plan.md`, the plan's `Demo by:` and `Acceptance:` lines,
+The `## Demo brief` section of `docs/plan.md`, the plan's `Demo by:` and `Acceptance:` lines
+(in a project that keeps one file per gate, the brief is `docs/plan/<gate>.demo.md` and those two
+lines are in `docs/plan/<gate>.md` beside it; the caller gives you the paths),
 and what the product itself prints, writes, or serves while you run it: its output, the files the
 brief says it writes, its own help text, a README the brief points to. Not the source code, the
 tests, the rest of the plan, or the git history: a newcomer has none of those, and an answer

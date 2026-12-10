@@ -302,6 +302,10 @@ if [ "$mode" = mark-brief ]; then
 fi
 
 [ -f .claude/serial-build.json ] || refuse "no .claude/serial-build.json here, so this is not a serial-build project; /serial-build:scope sets one up"
+# Several gates in flight (one plan each, in the files layout): which one this checkout works on
+# is said, never guessed.
+sb_active_gate >/dev/null 2>&1
+[ $? -ne 2 ] || refuse "several gates are in flight ($(sb_plans | tr '\n' ' ' | sed 's/ $//')), and nothing says which one this checkout works on: set SB_GATE=<gate> to one of them"
 gate=
 # say STEP OWNER WHY RUN [ASK]: prints the step and exits with its status.
 say() {

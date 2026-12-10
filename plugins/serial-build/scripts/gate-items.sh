@@ -10,6 +10,31 @@
 #   sh gate-items.sh [--production <ref>] [--releases] [project-dir]   print the items
 #   sh gate-items.sh --install [project-dir]   copy this file to scripts/serial-build/gate-items.sh
 #   sh gate-items.sh --version                 print the contract version
+#   sh gate-items.sh --stream roadmap|done|open [project-dir]
+#                                              print that part of the ledger as one text (below)
+#
+# The ledger has two layouts, and the items printed for the same gates, questions and stages are
+# the same bytes under either. "single", the default: docs/roadmap.md, docs/done.md, docs/open.md
+# and docs/plan.md. "files", switched on by "ledger": {"layout": "files"} in
+# .claude/serial-build.json: one file per gate and per question, so two branches that each touch
+# one gate never edit the same file:
+#   docs/roadmap.md           the index: the stages, and one "- <slug>: <sentence>" line per
+#                             pending gate under a stage's "Later:" list, in order
+#   docs/roadmap/<gate>.md    a gate written out ("# <gate>", then its sections); it exists from
+#                             the time the gate is planned until it ships
+#   docs/plan/<gate>.md       the plan of a gate in flight (its top block), with its demo
+#                             sections in <gate>.demo.md and its red record in <gate>.red.md
+#   docs/done/<gate>.md       a shipped gate's entry, as ship-gate.sh wrote it
+#   docs/open/<slug>.md       an open question ("# <slug>", then its text)
+#   docs/done/ORDER, docs/open/ORDER   the order the migration found (one slug per line); an
+#                             entry not listed sorts after them, done entries by date then slug,
+#                             questions by slug
+# --stream prints one part in the single-file form, whichever layout holds it: the roadmap with
+# each written-out gate as a "### <gate>" section in the place of its index line, the done record
+# and the open questions as "## <slug>" entries. Every reader of the plugin parses that form, and
+# so does this file, which is why the items do not change with the layout. An index line whose
+# gate has shipped is left out (it is pruned from the index later); a written-out gate that
+# carries a "Stage: regressions" line (ship-gate.sh --regress) is shown under that stage.
 #
 # Contract version 1. Every line is one object, keys always in this order:
 #   v            1
@@ -22,7 +47,7 @@
 #                sentence of its Builds, its Later line's text, or its done entry's Summary
 #                line (the bare slug when it has none); for a question, its first sentence
 #   state        "planned" (a one-line gate under Later), "ready" (written out),
-#                "active" (the gate docs/plan.md is for), "shipped" (in docs/done.md and not back
+#                "active" (a gate with a plan: docs/plan.md, or docs/plan/<gate>.md), "shipped" (in docs/done.md and not back
 #                in the roadmap); a stage takes the most advanced state among its open gates, or
 #                "shipped" when it has none left (its gates shipped and left the roadmap)
 #   parent       a stage key, or null: no stage, or a gate shipped before done entries named one
@@ -58,9 +83,10 @@
 set -eu
 
 VERSION=1
-prodref= releases=
+prodref= releases= stream=
 while :; do
   case "${1:-}" in
+    --stream) case "${2:-}" in roadmap|done|open) stream=$2; shift 2 ;; *) echo "usage: sh gate-items.sh --stream roadmap|done|open [project-dir]" >&2; exit 2 ;; esac ;;
     --production) [ -n "${2:-}" ] || { echo "usage: sh gate-items.sh [--production <ref>] [--releases] [project-dir]" >&2; exit 2; }; prodref=$2; shift 2 ;;
     --releases) releases=1; shift ;;
     *) break ;;
@@ -74,7 +100,7 @@ case "${1:-}" in
     cmp -s "$0" "$to" || cp "$0" "$to"
     echo "gate-items: $to is contract $VERSION; commit it so the projector can run it."
     exit 0 ;;
-  -*) echo "usage: sh gate-items.sh [--production <ref>] [--releases] [project-dir] | --install [project-dir] | --version" >&2; exit 2 ;;
+  -*) echo "usage: sh gate-items.sh [--production <ref>] [--releases] [project-dir] | --stream roadmap|done|open [project-dir] | --install [project-dir] | --version" >&2; exit 2 ;;
 esac
 if [ -n "${1:-}" ]; then
   cd "$1"
@@ -89,51 +115,211 @@ export LC_ALL=C
 # this file runs without the plugin; check-config.sh warns when that reading would miss it.
 tagp=$(sed -n 's/.*"tag_prefix"[[:space:]]*:[[:space:]]*"\([A-Za-z0-9._/-]*\)".*/\1/p' .claude/serial-build.json 2>/dev/null | head -n 1)
 
-roadmap=docs/roadmap.md done=docs/done.md plan=docs/plan.md open=docs/open.md
-for f in "$roadmap" "$done" "$plan" "$open"; do
+# The layout, read with a pattern for the same reason; check-config.sh warns when that reading
+# differs from the config's "ledger.layout".
+layout=$(sed -n 's/.*"layout"[[:space:]]*:[[:space:]]*"\([a-z]*\)".*/\1/p' .claude/serial-build.json 2>/dev/null | head -n 1)
+[ "$layout" = files ] || layout=single
+
+for f in docs/roadmap.md docs/done.md docs/plan.md docs/open.md; do
   if [ -e "$f" ] && ! [ -r "$f" ]; then echo "gate-items: $f exists but cannot be read" >&2; exit 1; fi
 done
-[ -f "$roadmap" ] || [ -f "$done" ] || exit 0
-[ -f "$roadmap" ] || roadmap=/dev/null
-[ -f "$done" ] || done=/dev/null
-[ -f "$open" ] || open=/dev/null
-active=
-[ -f "$plan" ] && active=$(awk '/^# / { print substr($0, 3); exit }' "$plan")
-# The active gate's step, read from its plan: its demo brief marked fresh, its red lane run (or
-# every task ticked, so the red lane is next), or still being built.
-gstep=
-if [ -n "$active" ]; then
-  if grep -q -e '^Refreshed' -e '^Agent demo ran at ' "$plan"; then gstep=demo
+
+# listed DIR: the slugs of DIR's files (<slug>.md), one per line: those its ORDER file names, in
+# that order, then the rest as sort_rest orders them (stdin: "<slug>" lines; stdout the same).
+listed() {
+  ls "$1" 2>/dev/null | sed -n 's/^\([a-z0-9][a-z0-9-]*\)\.md$/\1/p' | LC_ALL=C sort > "$tmp/have"
+  [ -f "$1/ORDER" ] && sed 's/\r$//' "$1/ORDER" | grep -xF -f "$tmp/have" | awk '!seen[$0]++' > "$tmp/first" || : > "$tmp/first"
+  cat "$tmp/first"
+  grep -vxF -f "$tmp/first" "$tmp/have" | sort_rest "$1"
+}
+# stream_roadmap: the roadmap in the single-file form (see the top of this file).
+stream_roadmap() {
+  [ -f docs/roadmap.md ] || return 0
+  if [ "$layout" != files ]; then cat docs/roadmap.md; return 0; fi
+  written=$(ls docs/roadmap 2>/dev/null | sed -n 's/^\([a-z0-9][a-z0-9-]*\)\.md$/\1/p' | LC_ALL=C sort | tr '\n' ' ')
+  shipped=$(ls docs/done 2>/dev/null | sed -n 's/^\([a-z0-9][a-z0-9-]*\)\.md$/\1/p' | tr '\n' ' ')
+  awk -v written="$written" -v shipped="$shipped" '
+    function is_later(line,   t) { t = tolower(line); gsub(/^[ \t*]+/, "", t); return t ~ /^later[ \t]*(\([^)]*\))?[ \t]*:/ }
+    # A Later line is held until a one-line gate follows it, so a list whose gates are all
+    # written out leaves none behind.
+    function flush() { if (pend != "") { print pend; pend = "" } }
+    # gate SLUG: the gate as a section; a Later line is owed after it, so the index lines that
+    # follow still read as one-line gates.
+    function gate(slug,   f, l, n) {
+      f = "docs/roadmap/" slug ".md"; n = 0
+      print "### " slug
+      while ((getline l < f) > 0) {
+        n++
+        if (n == 1 && l ~ /^# /) continue
+        if (l ~ /^Stage: regressions[ \t\r]*$/) { drop = 1; continue }
+        if (drop && l ~ /^[ \t\r]*$/) { drop = 0; continue }
+        drop = 0; print l
+      }
+      close(f); print ""; if (pend == "") pend = "Later:"
+    }
+    # orphans: the written-out gates the index has no line for, which belong to no stage; they
+    # come first, so none is lost from sight (check-canon.sh reports each).
+    function orphans(   i) {
+      if (oput) return
+      oput = 1
+      for (i = 1; i <= nw; i++) if (!(w[i] in inindex) && !(w[i] in reg)) gate(w[i])
+    }
+    # regressions HEADING: the gates moved back from done (ship-gate.sh --regress), at the top of
+    # the regressions stage; under a heading of their own when the index has no such stage.
+    function regressions(heading,   i, any) {
+      if (rput) return
+      rput = 1
+      for (i = 1; i <= nw; i++) if (w[i] in reg) {
+        if (heading && !any) { print "## Stage: regressions"; print ""; print "Goal: every shipped gate\047s proof passes again."; print "" }
+        any = 1; gate(w[i])
+      }
+    }
+    BEGIN {
+      nw = split(written, w, " "); for (i = 1; i <= nw; i++) iswritten[w[i]] = 1
+      n = split(shipped, x, " "); for (i = 1; i <= n; i++) isshipped[x[i]] = 1
+      for (i = 1; i <= nw; i++) {
+        f = "docs/roadmap/" w[i] ".md"
+        while ((getline l < f) > 0) if (l ~ /^Stage: regressions[ \t\r]*$/) reg[w[i]] = 1
+        close(f)
+      }
+    }
+    # The first pass finds the gates the index lists and whether it has a regressions stage.
+    NR == FNR {
+      t = $0; sub(/\r$/, "", t)
+      if (t ~ /^(```|~~~)/) { fence1 = !fence1; next }
+      if (fence1) next
+      if (t ~ /^## /) { later1 = 0; skip1 = (t ~ /^## Tooling fixes/); if (t == "## Stage: regressions") hasreg = 1; next }
+      if (skip1) next
+      if (t ~ /^#/) { later1 = 0; next }
+      if (is_later(t)) { later1 = 1; next }
+      if (later1 && t ~ /^- [a-z0-9][a-z0-9-]*: /) { u = substr(t, 3); sub(/:.*/, "", u); inindex[u] = 1 }
+      next
+    }
+    { t = $0; sub(/\r$/, "", t) }
+    t ~ /^(```|~~~)/ { fence = !fence; flush(); print; next }
+    fence { print; next }
+    t ~ /^## / {
+      orphans()
+      if (inreg) regressions(0)
+      if (!hasreg) regressions(1)
+      later = 0; gone = 0; pend = ""; skip = (t ~ /^## Tooling fixes/); inreg = (t == "## Stage: regressions")
+      print; next
+    }
+    skip { print; next }
+    t ~ /^#/ { later = 0; gone = 0; pend = ""; print; next }
+    is_later(t) {
+      if (inreg) regressions(0)
+      later = 1; gone = 0; pend = $0; next
+    }
+    later && t ~ /^- [a-z0-9][a-z0-9-]*: / {
+      u = substr(t, 3); sub(/:.*/, "", u); gone = 1
+      # A gate moved back from done stands with the regressions; one written out, as its section;
+      # one shipped is gone from the roadmap (its line waits for ledger-migrate.sh --prune).
+      if (u in reg) next
+      if (u in iswritten) { gate(u); next }
+      if (u in isshipped) next
+      gone = 0; flush(); print; next
+    }
+    # The line a one-line gate was filed as goes with its gate: a written-out gate carries its
+    # own in its file.
+    later && gone && t ~ /^[ \t]+Filed as: / { next }
+    t ~ /[^ \t]/ { gone = 0; flush() }
+    { print }
+    END { orphans(); regressions(!hasreg) }' docs/roadmap.md docs/roadmap.md
+}
+# stream_done: the done record in the single-file form: what docs/done.md still holds, then
+# each docs/done/<slug>.md.
+stream_done() {
+  [ -f docs/done.md ] && cat docs/done.md
+  [ "$layout" = files ] && [ -d docs/done ] || return 0
+  sort_rest() {
+    while IFS= read -r s; do printf '%s\t%s\n' "$(sed -n 's/^Date: //p' "$1/$s.md" | head -n 1)" "$s"; done | LC_ALL=C sort | cut -f 2
+  }
+  listed docs/done | while IFS= read -r s; do echo; cat "docs/done/$s.md"; done
+}
+# stream_open: the open questions in the single-file form: what docs/open.md still holds, then
+# each docs/open/<slug>.md under a "## <slug>" heading.
+stream_open() {
+  [ -f docs/open.md ] && cat docs/open.md
+  [ "$layout" = files ] && [ -d docs/open ] || return 0
+  sort_rest() { cat; }
+  listed docs/open | while IFS= read -r s; do
+    printf '\n## %s\n' "$s"
+    awk 'NR == 1 && /^# / { next } { print }' "docs/open/$s.md"
+  done
+}
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/sb-items.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+if [ -n "$stream" ]; then "stream_$stream"; exit 0; fi
+
+[ -f docs/roadmap.md ] || [ -f docs/done.md ] || [ -d docs/done ] || exit 0
+roadmap="$tmp/roadmap.md" done="$tmp/done.md" open="$tmp/open.md"
+stream_roadmap > "$roadmap"; stream_done > "$done"; stream_open > "$open"
+# The gates in flight, each with its step, read from its plan: its demo brief marked fresh, its
+# red lane run (or every task ticked, so the red lane is next), or still being built. One plan
+# in the single layout; one per gate in the files layout, where a plan is kept in three files.
+step_of() {
+  if grep -q -e '^Refreshed' -e '^Agent demo ran at ' "$1"; then echo demo
   # An open task is any list item opening with an empty checkbox (lib.sh's SB_TASK_RE, kept here
   # because this file runs without the plugin); one marked (owner) waits on a person, not the build.
-  elif grep -qx '## Red' "$plan" || ! awk '/^## / { exit } match($0, /^[ \t]*([-*+]|[0-9]+[.)])[ \t]+\[[ \t]*\]/) { t = substr($0, RLENGTH + 1); if (t !~ /serial-build:red/ && t !~ /^[ \t]*\(owner\)/) f = 1 } END { exit !f }' "$plan"; then gstep=red
-  else gstep=building; fi
+  elif grep -qx '## Red' "$1" || ! awk '/^## / { exit } match($0, /^[ \t]*([-*+]|[0-9]+[.)])[ \t]+\[[ \t]*\]/) { t = substr($0, RLENGTH + 1); if (t !~ /serial-build:red/ && t !~ /^[ \t]*\(owner\)/) f = 1 } END { exit !f }' "$1"; then echo red
+  else echo building; fi
+}
+active=
+if [ "$layout" = files ]; then
+  for f in docs/plan/*.md; do
+    [ -f "$f" ] || continue
+    case "$f" in *.demo.md|*.red.md) continue ;; esac
+    a=$(awk '/^# / { print substr($0, 3); exit }' "$f")
+    [ -n "$a" ] || continue
+    cat "$f" > "$tmp/plan"
+    for x in "${f%.md}.demo.md" "${f%.md}.red.md"; do [ -f "$x" ] && { echo; cat "$x"; } >> "$tmp/plan"; done
+    active="$active$a	$(step_of "$tmp/plan")	$f
+"
+  done
+elif [ -f docs/plan.md ]; then
+  a=$(awk '/^# / { print substr($0, 3); exit }' docs/plan.md)
+  [ -z "$a" ] || active="$a	$(step_of docs/plan.md)	docs/plan.md
+"
 fi
+printf '%s' "$active" > "$tmp/active"
 # Where each shipped gate is, and each release, from git: the commit that first added a gate's
 # done entry, the first v* tag holding it, and whether production's ref holds it.
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/sb-items.XXXXXX")
 # gates_of: the gates of the done record on stdin, one slug per line: its "## <slug>" headings,
 # less the entries that record the owner's demo of a stage, which are not gates.
 gates_of() { awk '/^## / { if (on && !sd) print h; h = substr($0, 4); on = 1; sd = 0; next } /^Stage demo: / { sd = 1 } END { if (on && !sd) print h }'; }
-trap 'rm -rf "$tmp"' EXIT
 : > "$tmp/ship"; : > "$tmp/rel"
 if git rev-parse -q --verify HEAD >/dev/null 2>&1; then
   if [ -n "$prodref" ] && ! git rev-parse -q --verify "$prodref^{commit}" >/dev/null 2>&1; then
     echo "gate-items: no ref named $prodref" >&2; exit 1
   fi
   where_of() { [ -n "$prodref" ] || return 0; if git merge-base --is-ancestor "$1" "$prodref" 2>/dev/null; then echo production; else echo staging; fi; }
-  if [ "$done" != /dev/null ]; then
-    gates_of < "$done" | while IFS= read -r slug; do
-      c=$(git log --format=%H --reverse -G"^## $slug\$" -- "$done" 2>/dev/null | head -n 1)
-      [ -n "$c" ] || continue
-      r=$(git tag --contains "$c" --list "${tagp}v*" --sort=v:refname 2>/dev/null | head -n 1)
-      printf '%s\t%s\t%s\n' "$slug" "$r" "$(where_of "$c")"
-    done > "$tmp/ship"
-  fi
+  # A gate shipped when its entry first entered docs/done.md; one that never was there (shipped
+  # under the files layout) when its docs/done/<slug>.md was added.
+  gates_of < "$done" > "$tmp/gates"
+  while IFS= read -r slug; do
+    c=$(git log --format=%H --reverse -G"^## $slug\$" -- docs/done.md 2>/dev/null | head -n 1)
+    [ -n "$c" ] || c=$(git log --format=%H --reverse --diff-filter=A -- "docs/done/$slug.md" 2>/dev/null | head -n 1)
+    [ -n "$c" ] || continue
+    r=$(git tag --contains "$c" --list "${tagp}v*" --sort=v:refname 2>/dev/null | head -n 1)
+    printf '%s\t%s\t%s\n' "$slug" "$r" "$(where_of "$c")"
+  done < "$tmp/gates" > "$tmp/ship"
+  # gates_at REF: the gates REF's done record held: those of its docs/done.md, then each
+  # docs/done/<slug>.md it had, in the order the done record has them now (a slug it no longer
+  # has, last). An entry that records a stage's demo is no gate.
+  gates_at() {
+    git show "$1:./docs/done.md" 2>/dev/null | gates_of || :
+    git ls-tree --name-only "$1" docs/done/ 2>/dev/null | sed -n 's|^docs/done/\([a-z0-9][a-z0-9-]*\)\.md$|\1|p' > "$tmp/names"
+    [ -s "$tmp/names" ] || return 0
+    { grep -xF -f "$tmp/names" "$tmp/gates"; grep -vxF -f "$tmp/gates" "$tmp/names"; } | while IFS= read -r slug; do
+      git show "$1:./docs/done/$slug.md" 2>/dev/null | grep -q '^Stage demo: ' || printf '%s\n' "$slug"
+    done
+  }
   prev=
   [ -n "$releases" ] && for t in $(git tag --list "${tagp}v*" --sort=v:refname); do
-    git show "$t:./docs/done.md" 2>/dev/null | gates_of > "$tmp/now" || :
-    if [ -n "$prev" ]; then git show "$prev:./docs/done.md" 2>/dev/null | gates_of > "$tmp/was" || :; else : > "$tmp/was"; fi
+    gates_at "$t" > "$tmp/now" || :
+    if [ -n "$prev" ]; then cp "$tmp/now.prev" "$tmp/was"; else : > "$tmp/was"; fi
+    cp "$tmp/now" "$tmp/now.prev"
     gates=$(grep -vxF -f "$tmp/was" "$tmp/now" 2>/dev/null | tr '\n' ' ' | sed 's/ $//') || gates=
     [ -s "$tmp/was" ] || gates=$(tr '\n' ' ' < "$tmp/now" | sed 's/ $//')
     [ -n "$gates" ] && printf '%s\t%s\t%s\n' "$t" "$(where_of "$t^{commit}")" "$gates" >> "$tmp/rel"
@@ -144,7 +330,7 @@ design= arch=
 [ -f docs/design.md ] && design=docs/design.md
 [ -f docs/tech/architecture.md ] && arch=docs/tech/architecture.md
 
-awk -v active="$active" -v gstep="$gstep" -v shipf="$tmp/ship" -v relf="$tmp/rel" -v design="$design" -v arch="$arch" -v donef="$done" -v openf="$open" '
+awk -v activef="$tmp/active" -v shipf="$tmp/ship" -v relf="$tmp/rel" -v design="$design" -v arch="$arch" -v donef="$done" -v openf="$open" '
 function esc(s,   out) {
   gsub(/\\/, "\\\\", s); gsub(/"/, "\\\"", s)
   gsub(/\n/, "\\n", s); gsub(/\t/, "\\t", s); gsub(/\r/, "\\r", s)
@@ -181,6 +367,7 @@ function exists(f,   l, r) { r = (getline l < f); close(f); return r >= 0 }
 BEGIN {
   for (i = 1; i < 32; i++) ord[sprintf("%c", i)] = i
   while ((getline l < shipf) > 0) { split(l, sa, "\t"); srel[sa[1]] = sa[2]; swhere[sa[1]] = sa[3] }
+  while ((getline l < activef) > 0) { split(l, sa, "\t"); astep[sa[1]] = sa[2]; aplan[sa[1]] = sa[3] }
   while ((getline l < relf) > 0) { split(l, sa, "\t"); nr++; rtag[nr] = sa[1]; rwhere[nr] = sa[2]; rgates[nr] = sa[3] }
 }
 
@@ -228,14 +415,14 @@ fence { if (g != "") gbody[g] = add(gbody[g], $0); next }
 skip { next }
 /^### / {
   g = substr($0, 5); later = 0; cap = ""; sbodyon = 0
-  newgate(g, st, g == active ? "active" : "ready"); next
+  newgate(g, st, (g in astep) ? "active" : "ready"); next
 }
 /^#/ { g = ""; later = 0; cap = ""; sbodyon = 0; next }
 { if (is_later($0)) { g = ""; later = 1; lastl = ""; cap = ""; sbodyon = 0; next } }
 later {
   if ($0 ~ /^- [a-z0-9][a-z0-9-]*: /) {
     s = substr($0, 3); sub(/:.*/, "", s)
-    newgate(s, st, s == active ? "active" : "planned")
+    newgate(s, st, (s in astep) ? "active" : "planned")
     b = substr($0, 3); sub(/^[^:]*: /, "", b); gbody[s] = b; gsum[s] = b; lastl = s
   } else if (lastl != "" && $0 ~ /^[ \t]+Filed as: /) {
     # A Later gate is one line, so the issue or work item it was filed as sits on an indented
@@ -321,7 +508,7 @@ END {
   }
   for (i = 1; i <= ng; i++) {
     s = gorder[i]; state = gstate[s]; links = ""
-    if (state == "active") { links = link("Plan", "docs/plan.md"); e_step = gstep }
+    if (state == "active") { links = link("Plan", aplan[s]); e_step = astep[s] }
     if (state == "shipped") {
       e_rel = srel[s]; e_where = swhere[s]
       p = "docs/decisions/sources/" dplan[s] ".md"

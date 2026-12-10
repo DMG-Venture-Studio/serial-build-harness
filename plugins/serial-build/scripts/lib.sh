@@ -219,58 +219,225 @@ sb_match_any() {
   return 1
 }
 
-# The ledger: the roadmap (gates pending), the plan (the gate in flight), the done record (gates
+# The ledger: the roadmap (gates pending), the plan (a gate in flight), the done record (gates
 # shipped) and the open questions. Every script and hook reads and writes it through the
 # functions below and names no ledger path of its own, so where those four live is decided in
-# one place. There is one layout today, "single": docs/roadmap.md, docs/plan.md, docs/done.md
-# and docs/open.md. Every path printed is relative to the project root, where each script works.
+# one place. Every path printed is relative to the project root, where each script works.
+#
+# There are two layouts (gate-items.sh describes both at its top, and assembles the second).
+# "single", the default: docs/roadmap.md, docs/plan.md, docs/done.md and docs/open.md.
+# "files", for a project whose config says "ledger": {"layout": "files"}: one file per gate and
+# per question (docs/roadmap/<gate>.md, docs/plan/<gate>.md with <gate>.demo.md and
+# <gate>.red.md beside it, docs/done/<gate>.md, docs/open/<slug>.md), docs/roadmap.md being the
+# index of one line per pending gate. ledger-migrate.sh moves a project from the first to the second.
 #
 # Two kinds of path. A "file" is where a script writes (and what a message names). A "view" is
 # what a script reads: a file holding the text in the single-file form every reader parses
 # ("### <gate>" sections and Later lines for the roadmap, "## <slug>" entries for the done
 # record and the open questions, the plan with its "## Demo brief", "## Agent demo" and "## Red"
-# sections). In the single layout a view is the file itself; ask for it again after a write.
-sb_layout() { echo single; }
-# sb_roadmap_file [GATE]: the roadmap; with GATE, where that gate is written out.
-# sb_done_file [GATE]: the done record; with GATE, where its entry is written.
-# sb_open_file [SLUG]: the open questions; with SLUG, where that question is written.
-sb_roadmap_file() { echo docs/roadmap.md; }
-sb_done_file() { echo docs/done.md; }
-sb_open_file() { echo docs/open.md; }
+# sections). In the single layout a view is the file itself; in the files layout it is put
+# together in the state folder each time it is asked for, so ask for it again after a write.
+#
+# sb_layout: "single" or "files", read from the config with the pattern gate-items.sh uses (it
+# runs without this file), so the two never disagree; check-config.sh warns when the pattern
+# and the config's "ledger.layout" do.
+# The config is read once per shell and project root: a script that asks for several paths
+# calls "sb_layout >/dev/null" first, so the functions it then runs in $( ) find it read.
+sb_layout() { if sb_files_layout; then echo files; else echo single; fi; }
+# sb_files_layout: true in the files layout.
+sb_files_layout() {
+  if [ "${_SB_LY_ROOT-}" != "${SB_ROOT:-.}" ] || [ -z "${_SB_LY-}" ]; then
+    _SB_LY_ROOT=${SB_ROOT:-.}
+    _SB_LY=$(sed -n 's/.*"layout"[[:space:]]*:[[:space:]]*"\([a-z]*\)".*/\1/p' "$_SB_LY_ROOT/.claude/serial-build.json" 2>/dev/null | head -n 1)
+    [ "$_SB_LY" = files ] || _SB_LY=single
+  fi
+  [ "$_SB_LY" = files ]
+}
+# sb_roadmap_file [GATE]: the roadmap (in the files layout, its index); with GATE, where that
+# gate is written out.
+sb_roadmap_file() {
+  if [ -n "${1:-}" ] && sb_files_layout; then printf 'docs/roadmap/%s.md\n' "$1"; else echo docs/roadmap.md; fi
+}
+# sb_done_file [GATE]: the done record, as a message names it; with GATE, where its entry is
+# written, or where it is when the done record already holds it.
+sb_done_file() {
+  if ! sb_files_layout; then echo docs/done.md
+  elif [ -z "${1:-}" ]; then echo docs/done/
+  elif [ ! -f "${SB_ROOT:-.}/docs/done/$1.md" ] && grep -qx "## $1" "${SB_ROOT:-.}/docs/done.md" 2>/dev/null; then echo docs/done.md
+  else printf 'docs/done/%s.md\n' "$1"; fi
+}
+# sb_entry_file GATE: where a new done entry for GATE is written (ship-gate.sh).
+# sb_done_head, sb_open_head: the file that heads the done record and the open questions: all of
+# either in the single layout; in the files layout its header, and whatever a branch cut before
+# the migration added the old way. sb_done_order: the file listing the entries the migration
+# moved, in the order they had.
+sb_entry_file() { if sb_files_layout; then printf 'docs/done/%s.md\n' "$1"; else echo docs/done.md; fi; }
+sb_done_head() { echo docs/done.md; }
+sb_open_head() { echo docs/open.md; }
+sb_done_order() { echo docs/done/ORDER; }
+# sb_layout_words LAYOUT: a layout in words, for a message.
+sb_layout_words() {
+  case "$1" in
+    files) echo "one file per gate and per question: a gate written out is docs/roadmap/<gate>.md (docs/roadmap.md is the index, one line per pending gate), a plan is docs/plan/<gate>.md with its demo sections in <gate>.demo.md and its red record in <gate>.red.md beside it, a done entry is docs/done/<gate>.md, an open question is docs/open/<slug>.md" ;;
+    *) echo "docs/roadmap.md, docs/plan.md, docs/done.md and docs/open.md, one file each" ;;
+  esac
+}
+# sb_open_file [SLUG]: the open questions, as a message names them; with SLUG, where that
+# question is written.
+sb_open_file() {
+  if ! sb_files_layout; then echo docs/open.md
+  elif [ -z "${1:-}" ]; then echo docs/open/
+  else printf 'docs/open/%s.md\n' "$1"; fi
+}
+# sb_plans: the gates in flight, one per line: each gate with a plan.
+sb_plans() {
+  if ! sb_files_layout; then
+    [ -f "${SB_ROOT:-.}/docs/plan.md" ] && awk '/^# / { print substr($0, 3); exit }' "${SB_ROOT:-.}/docs/plan.md"
+    return 0
+  fi
+  for _sb_pf in "${SB_ROOT:-.}"/docs/plan/*.md; do
+    [ -f "$_sb_pf" ] || continue
+    case "$_sb_pf" in *.demo.md|*.red.md) continue ;; esac
+    _sb_pf=${_sb_pf##*/}; printf '%s\n' "${_sb_pf%.md}"
+  done
+}
+# sb_active_gate: the gate in flight that this checkout works on: the one SB_GATE names when it
+# has a plan, else the only gate with a plan. Status 1, printing nothing, when no gate is in
+# flight; status 2 when several are and SB_GATE names none of them.
+sb_active_gate() {
+  _sb_ps=$(sb_plans)
+  [ -n "$_sb_ps" ] || return 1
+  if [ -n "${SB_GATE:-}" ] && sb_files_layout; then
+    printf '%s\n' "$_sb_ps" | grep -qxF -- "$SB_GATE" || return 2
+    printf '%s\n' "$SB_GATE"; return 0
+  fi
+  [ "$(printf '%s\n' "$_sb_ps" | grep -c .)" -eq 1 ] || return 2
+  printf '%s\n' "$_sb_ps"
+}
 # sb_plan_file [GATE]: the plan of GATE (default: the gate in flight), which holds its top block:
 # the title, acceptance, tasks, proof, attack list and questions. It exists while the gate is in
-# flight. sb_demo_file and sb_red_file: where that plan's demo sections ("## Demo brief",
-# "## Agent demo") and its red record ("## Red") are written. sb_plan_paths: every file the plan
-# is kept in, one per line, for git (add, log).
-sb_plan_file() { echo docs/plan.md; }
-sb_demo_file() { sb_plan_file "$@"; }
-sb_red_file() { sb_plan_file "$@"; }
-sb_plan_paths() { sb_plan_file "$@"; }
+# flight; with no gate in flight the files layout names docs/plan/<gate>.md, which never exists.
+# sb_demo_file and sb_red_file: where that plan's demo sections ("## Demo brief", "## Agent
+# demo") and its red record ("## Red") are written: the plan itself in the single layout, files
+# of their own beside it in the files layout, so the plan the owner approved stays small and
+# what scripts add to it grows elsewhere. sb_plan_paths: every file the plan is kept in, one per
+# line, for git (add, log) and for removing it.
+sb_plan_file() { _sb_plan_part "" "${1:-}"; }
+sb_demo_file() { _sb_plan_part .demo "${1:-}"; }
+sb_red_file() { _sb_plan_part .red "${1:-}"; }
+_sb_plan_part() {
+  if ! sb_files_layout; then echo docs/plan.md; return 0; fi
+  _sb_pg=$2; [ -n "$_sb_pg" ] || _sb_pg=$(sb_active_gate) || _sb_pg='<gate>'
+  printf 'docs/plan/%s%s.md\n' "$_sb_pg" "$1"
+}
+sb_plan_paths() {
+  if ! sb_files_layout; then echo docs/plan.md; return 0; fi
+  # The gate is found once: a caller that removes the files as it reads them must still get all three.
+  _sb_pp=${1:-}; [ -n "$_sb_pp" ] || _sb_pp=$(sb_active_gate) || _sb_pp='<gate>'
+  printf 'docs/plan/%s.md\ndocs/plan/%s.demo.md\ndocs/plan/%s.red.md\n' "$_sb_pp" "$_sb_pp" "$_sb_pp"
+}
+# sb_plan_text [GATE]: the whole plan, as the single layout keeps it: its top block, then its
+# demo sections, then its red record. Status 1, printing nothing, when the gate has no plan.
+sb_plan_text() {
+  _sb_pt=$(sb_in_root "$(sb_plan_file "$@")")
+  [ -f "$_sb_pt" ] || return 1
+  cat "$_sb_pt"
+  sb_files_layout || return 0
+  for _sb_px in "$(sb_in_root "$(sb_demo_file "$@")")" "$(sb_in_root "$(sb_red_file "$@")")"; do
+    [ -f "$_sb_px" ] && { echo; cat "$_sb_px"; }
+  done
+  return 0
+}
 # The views (above): a file to read, which need not exist.
-sb_roadmap_view() { sb_roadmap_file; }
-sb_done_view() { sb_done_file; }
-sb_open_view() { sb_open_file; }
-sb_plan_view() { sb_plan_file "$@"; }
-# sb_plan_at COMMIT [GATE]: the plan as COMMIT held it, in the form its view has.
-# sb_roadmap_at COMMIT [GATE]: the roadmap as COMMIT held it, in the form its view has, or at
-# least the part that writes GATE out. Each gives status 1, printing nothing, when COMMIT held
-# none. Run from the project root.
-sb_plan_at() { git show "$1:./$(sb_plan_file ${2:+"$2"})" 2>/dev/null; }
-sb_roadmap_at() { git show "$1:./$(sb_roadmap_file)" 2>/dev/null; }
+# _sb_view NAME: the view's path in the state folder, and (on stdin) its text, written whole.
+_sb_view() {
+  _sb_vd="$(sb_state_dir)/ledger"
+  mkdir -p "$_sb_vd" 2>/dev/null
+  cat > "$_sb_vd/$1.$$" && mv "$_sb_vd/$1.$$" "$_sb_vd/$1"
+  printf '%s\n' "$_sb_vd/$1"
+}
+_sb_stream() { (cd "${SB_ROOT:-.}" && sh "$SB_SCRIPTS/gate-items.sh" --stream "$1" .); }
+sb_roadmap_view() {
+  if ! sb_files_layout || [ ! -f "${SB_ROOT:-.}/docs/roadmap.md" ]; then echo docs/roadmap.md; return 0; fi
+  _sb_stream roadmap | _sb_view roadmap.md
+}
+sb_done_view() {
+  if ! sb_files_layout; then echo docs/done.md; return 0; fi
+  [ -f "${SB_ROOT:-.}/docs/done.md" ] || [ -d "${SB_ROOT:-.}/docs/done" ] || { echo docs/done.md; return 0; }
+  _sb_stream done | _sb_view done.md
+}
+sb_open_view() {
+  if ! sb_files_layout; then echo docs/open.md; return 0; fi
+  [ -f "${SB_ROOT:-.}/docs/open.md" ] || [ -d "${SB_ROOT:-.}/docs/open" ] || { echo docs/open.md; return 0; }
+  _sb_stream open | _sb_view open.md
+}
+sb_plan_view() {
+  if ! sb_files_layout; then echo docs/plan.md; return 0; fi
+  _sb_pv=$(sb_plan_file "$@")
+  [ -f "$(sb_in_root "$_sb_pv")" ] || { printf '%s\n' "$_sb_pv"; return 0; }
+  _sb_pv=${_sb_pv##*/}
+  sb_plan_text "$@" | _sb_view "plan-$_sb_pv"
+}
+# sb_plan_at COMMIT [GATE]: the whole plan of GATE (default: the gate in flight) as COMMIT held
+# it, in the form sb_plan_text gives; status 1, printing nothing, when COMMIT held none.
+# sb_plans_at COMMIT: the gates in flight at COMMIT, one per line, under whichever layout it
+# had; status 1 when it held no plan. Run from the project root, as are the two below.
+sb_plans_at() {
+  _sb_pa=$( { git show "$1:./docs/plan.md" 2>/dev/null | awk '/^# / { print substr($0, 3); f = 1; exit } END { if (NR && !f) print "a gate" }'
+    git ls-tree --name-only "$1" docs/plan/ 2>/dev/null | sed -n 's|^docs/plan/\([a-z0-9][a-z0-9-]*\)\.md$|\1|p'; } )
+  [ -n "$_sb_pa" ] || return 1
+  printf '%s\n' "$_sb_pa"
+}
+sb_plan_at() {
+  if ! sb_files_layout; then git show "$1:./docs/plan.md" 2>/dev/null; return; fi
+  _sb_ag=${2:-}; [ -n "$_sb_ag" ] || _sb_ag=$(sb_active_gate) || return 1
+  git show "$1:./docs/plan/$_sb_ag.md" 2>/dev/null || return 1
+  for _sb_ax in demo red; do
+    if git cat-file -e "$1:./docs/plan/$_sb_ag.$_sb_ax.md" 2>/dev/null; then echo; git show "$1:./docs/plan/$_sb_ag.$_sb_ax.md"; fi
+  done
+  return 0
+}
+# sb_roadmap_at COMMIT [GATE]: the roadmap as COMMIT held it, in the form a view has, or (the
+# files layout, which needs GATE) only the part that writes GATE out, as its "### GATE" section.
+# Status 1, printing nothing, when COMMIT held none.
+sb_roadmap_at() {
+  if ! sb_files_layout || [ -z "${2:-}" ]; then git show "$1:./docs/roadmap.md" 2>/dev/null; return; fi
+  git cat-file -e "$1:./docs/roadmap/$2.md" 2>/dev/null || { git show "$1:./docs/roadmap.md" 2>/dev/null; return; }
+  printf '### %s\n' "$2"
+  git show "$1:./docs/roadmap/$2.md" | awk 'NR == 1 && /^# / { next } /^Stage: regressions[ \t\r]*$/ { drop = 1; next } drop && /^[ \t\r]*$/ { drop = 0; next } { drop = 0; print }'
+}
 # sb_plan_added [GATE]: the commit that added the plan in flight; empty when it was never committed.
 sb_plan_added() { git log --diff-filter=A --format=%H -1 -- "$(sb_plan_file "$@")" 2>/dev/null; }
-# sb_active_gate: the gate in flight, from its plan's "# <gate>" line; status 1 when none is.
-sb_active_gate() {
-  _sb_pf=$(sb_plan_file)
-  case "$_sb_pf" in /*) ;; *) _sb_pf="${SB_ROOT:-.}/$_sb_pf" ;; esac
-  [ -f "$_sb_pf" ] && awk '/^# / { print substr($0, 3); exit }' "$_sb_pf"
-}
 # sb_is_done_path REL: REL, a path from the project root, is one only ship-gate.sh writes: the
-# done record.
-sb_is_done_path() { [ "$1" = "$(sb_done_file)" ]; }
+# done record, and in the files layout each entry's file and their order.
+sb_is_done_path() {
+  [ "$1" = docs/done.md ] && return 0
+  sb_files_layout || return 1
+  case "$1" in docs/done/*) return 0 ;; esac
+  return 1
+}
+# sb_owner_files: the ledger files only the owner (through intake) changes, one per line: the
+# roadmap and the open questions, as files that exist.
+sb_owner_files() {
+  for _sb_of in docs/open.md docs/roadmap.md; do [ -f "${SB_ROOT:-.}/$_sb_of" ] && printf '%s\n' "$_sb_of"; done
+  sb_files_layout || return 0
+  (cd "${SB_ROOT:-.}" && find docs/open docs/roadmap -type f 2>/dev/null) | LC_ALL=C sort
+}
+# sb_open_slug REL: the slug of the open question REL is the own file of (the files layout);
+# status 1 for any other path.
+sb_open_slug() {
+  sb_files_layout || return 1
+  case "$1" in docs/open/*/*) return 1 ;; docs/open/*.md) _sb_os=${1#docs/open/}; printf '%s\n' "${_sb_os%.md}" ;; *) return 1 ;; esac
+}
 # sb_in_root PATH: a ledger path (relative to the project root, or absolute) as an absolute one,
 # for a function that may run from another folder.
 sb_in_root() { case "$1" in /*) printf '%s\n' "$1" ;; *) printf '%s/%s\n' "${SB_ROOT:-.}" "$1" ;; esac; }
+# sb_gate_bytes: the most bytes a written-out gate or a plan may hold in the files layout:
+# "ledger.gate_bytes" in the config, else 12000.
+sb_gate_bytes() {
+  _sb_gb=$(sb_flatten < "${SB_ROOT:-.}/.claude/serial-build.json" 2>/dev/null) && _sb_gb=$(sb_get "$_sb_gb" ledger.gate_bytes 2>/dev/null) || _sb_gb=
+  case "$_sb_gb" in ''|*[!0-9]*) echo 12000 ;; *) echo "$_sb_gb" ;; esac
+}
 
 # A per-user, per-project scratch directory for markers and stamps. It lives in
 # the temp directory, never in the project, so nothing needs gitignoring and a

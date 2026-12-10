@@ -3,7 +3,10 @@
 # A release (a v* tag, which a release workflow promotes to production) must carry only accepted
 # work. Gates are accepted on staging after their code is on main, so the tip of main usually holds
 # a gate still in flight; the release is therefore the newest commit with no gate in flight (no
-# docs/plan.md), where everything on it was accepted, not the tip.
+# docs/plan.md, and no plan under docs/plan/), where everything on it was accepted, not the tip.
+#
+# It reads the ledger in both layouts gate-items.sh describes, and at any commit whichever that
+# commit had: the done record is docs/done.md together with each docs/done/<gate>.md.
 #
 # It is self-contained (POSIX sh, awk and git, no other plugin file) because it is copied into
 # each project: a release workflow runs in GitHub Actions, where the plugin is not installed.
@@ -20,7 +23,7 @@
 #   sh release-check.sh --install [project-dir]   copy this file to scripts/serial-build/
 #   sh release-check.sh --version
 #
-# An entry of docs/done.md that records the owner's demo of a whole stage (ship-gate.sh
+# An entry of the done record that records the owner's demo of a whole stage (ship-gate.sh
 # --stage-demo; it carries a "Stage demo: <name>" line) is not a gate. It is checked like every
 # entry (its checksum, its Accepted line), but it is not counted as shipped, raises no version
 # number, and has no section in the notes: with only such entries since the tag, there is
@@ -34,7 +37,7 @@
 # 2: usage (an unknown tag or commit, no ledger, not a git repository).
 set -eu
 
-VERSION=4
+VERSION=5
 case "${1:-}" in
   --version) echo "$VERSION"; exit 0 ;;
   --install)
@@ -62,15 +65,36 @@ export LC_ALL=C
 # this file runs without the plugin; check-config.sh warns when that reading would miss it.
 tagp=$(sed -n 's/.*"tag_prefix"[[:space:]]*:[[:space:]]*"\([A-Za-z0-9._/-]*\)".*/\1/p' .claude/serial-build.json 2>/dev/null | head -n 1)
 git rev-parse -q --verify HEAD >/dev/null 2>&1 || { echo "release-check: not a git repository with commits; a release is a tagged commit" >&2; exit 2; }
-prefix=$(git rev-parse --show-prefix)
 [ -f docs/roadmap.md ] || [ -f docs/done.md ] || { echo "release-check: no serial-build ledger (docs/roadmap.md or docs/done.md) here or above" >&2; exit 2; }
-inflight() { git cat-file -e "$1:./${prefix}docs/plan.md" 2>/dev/null; }
+# Every path below is given to git as ./<path>, which it reads from this folder, so a project
+# that is a subfolder of its repository is read like one that is the whole of it.
+# plans_at COMMIT: the gates in flight at COMMIT, one per line; nothing when there is none.
+plans_at() {
+  git show "$1:./docs/plan.md" 2>/dev/null | awk '/^# / { print substr($0, 3); f = 1; exit } END { if (NR && !f) print "in docs/plan.md" }'
+  git ls-tree --name-only "$1" docs/plan/ 2>/dev/null | sed -n 's|^docs/plan/\([a-z0-9][a-z0-9-]*\)\.md$|\1|p'
+}
+inflight() { [ -n "$(plans_at "$1")" ]; }
+# entries_at COMMIT: the slugs of the files docs/done/ held at COMMIT, one per line.
+entries_at() { git ls-tree --name-only "$1" docs/done/ 2>/dev/null | sed -n 's|^docs/done/\([a-z0-9][a-z0-9-]*\)\.md$|\1|p'; }
+# done_at COMMIT: the done record at COMMIT as one text: docs/done.md, then each docs/done/<gate>.md,
+# those docs/done/ORDER lists first and in its order, the rest by date.
+done_at() {
+  git show "$1:./docs/done.md" 2>/dev/null || :
+  entries_at "$1" > "$tmpd/names"
+  [ -s "$tmpd/names" ] || return 0
+  { git show "$1:./docs/done/ORDER" 2>/dev/null || :; } | sed 's/\r$//' | grep -xF -f "$tmpd/names" | awk '!seen[$0]++' > "$tmpd/first" || :
+  { cat "$tmpd/first"
+    { grep -vxF -f "$tmpd/first" "$tmpd/names" || :; } | while IFS= read -r s; do
+      printf '%s\t%s\n' "$(git show "$1:./docs/done/$s.md" | sed -n 's/^Date: //p' | sed -n 1p)" "$s"
+    done | sort | cut -f 2
+  } | while IFS= read -r s; do echo; git show "$1:./docs/done/$s.md"; done
+}
 
 # The commit to release: the one named, or the newest with no gate in flight.
 if [ -n "$at" ]; then
   commit=$(git rev-parse -q --verify "$at^{commit}" 2>/dev/null) || { echo "release-check: no commit or tag named $at" >&2; exit 2; }
   if inflight "$commit"; then
-    gate=$(git show "$commit:./${prefix}docs/plan.md" | awk '/^# / { print substr($0, 3); exit }')
+    gate=$(plans_at "$commit" | tr '\n' ' ' | sed 's/ $//')
     echo "release-check: $at has the gate ${gate:-in docs/plan.md} in flight, so it may hold work nobody accepted; release the commit release-check proposes instead" >&2
     exit 1
   fi
@@ -86,13 +110,13 @@ fi
 before= prev=
 if [ "$since" != none ]; then
   git rev-parse -q --verify "refs/tags/$since" >/dev/null 2>&1 || { echo "release-check: no tag named $since" >&2; exit 2; }
-  before=$(git show "$since:./${prefix}docs/done.md" 2>/dev/null | sed -n 's/^## //p') || before=
   prev=$since
 fi
 
 tmpd=$(mktemp -d "${TMPDIR:-/tmp}/sb-release.XXXXXX")
 trap 'rm -rf "$tmpd"' EXIT
-git show "$commit:./${prefix}docs/done.md" > "$tmpd/done" 2>/dev/null || : > "$tmpd/done"
+[ -z "$prev" ] || before=$(done_at "$prev" | sed -n 's/^## //p') || before=
+done_at "$commit" > "$tmpd/done"
 # Each entry as ship-gate.sh checksummed it (blank lines before the marker dropped), with its
 # marker's sum; the same reading as the plugin's canon check.
 awk -v dir="$tmpd" '

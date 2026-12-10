@@ -301,6 +301,8 @@ folder inside the project. Run from above it, they act for the project `SB_PROJE
 | `plan-draft.sh` | The next gate's plan drafted ahead, on its own branch in a worktree outside the project: `start`, `save` (records the commit it was reviewed against), `status`, `delta` (what it depends on that changed since: its roadmap section, the files it names, the standing docs and decision records), `take`, and `drop`. |
 | `check-canon.sh` | The mechanical docs checks: every gate has every section, every reference resolves, no dates or file paths in the standing docs, decision records complete, every done entry as ship-gate wrote it, glossary additions named for approval; an active plan that says `Demo by: agent` with no command in its Proof block fails. |
 | `check-config.sh` | Validates a config and says in plain words what each hook will do with it. Run it when a guard seems not to fire. |
+| `ledger.sh` | Where this project keeps its ledger, for a session about to read or write it: `layout` (`single` or `files`), `paths [<gate>]` (each part's path and how it is written), `path <part> [<name>]`, and `show roadmap\|plan\|done\|open` (that part as one text, whichever layout holds it). See "The ledger as one file per gate" below. |
+| `ledger-migrate.sh` | Moves a ledger from one file each to one file per gate and per question, in one commit, and only if `gate-items.sh` prints the same bytes before and after. `--dry-run` reports and puts everything back; `--prune` clears the lines of shipped gates from the roadmap's index. |
 
 ## The per-project config: `.claude/serial-build.json`
 
@@ -338,6 +340,63 @@ Patterns are relative to the project root. Only `*` is a wildcard, and it also c
 and `**/` mean the same as `*`. So `src/**` matches everything under `src/`, and `**/*.test.ts`
 matches a test file at any depth. `[`, `]`, and `?` match themselves, so a route file such as
 `app/[id].ts` can be listed exactly as it is named.
+
+## The ledger as one file per gate
+
+By default the ledger is four files: `docs/roadmap.md` (every pending gate), `docs/plan.md` (the
+gate in flight), `docs/done.md` (every shipped gate) and `docs/open.md` (every open question).
+That is the simplest thing to read, and it has two costs that grow with the project. Every session
+that touches one gate reads, and every branch that touches one gate edits, a file that holds all of
+them: on one real project the roadmap had grown to 242 KB, with five of its seven written-out
+gates over 20 KB each.
+
+A project can instead keep one file per gate and per question. `"ledger": {"layout": "files"}` in
+the config switches it on, and `ledger-migrate.sh` is the way in:
+
+| Path | Holds |
+|---|---|
+| `docs/roadmap.md` | The index: the stages with their goals, and under each stage's `Later:` list one `- <gate>: <sentence>` line per pending gate, in order. Tooling fixes stay a section here. |
+| `docs/roadmap/<gate>.md` | A gate written out in full, opening `# <gate>`. Its line stays in the index, which gives it its stage and its place. |
+| `docs/plan/<gate>.md` | The plan of a gate in flight: what the owner approved, and nothing a script writes. |
+| `docs/plan/<gate>.demo.md`, `<gate>.red.md` | That plan's `## Demo brief` and `## Agent demo` sections, and its `## Red` record. |
+| `docs/done/<gate>.md` | A shipped gate's entry, written by `ship-gate.sh` only. |
+| `docs/open/<slug>.md` | One open question, opening `# <slug>`. Answered, the file is deleted. |
+| `docs/done.md`, `docs/open.md` | Their headers. They stay so their history and every link to them stay good. |
+| `docs/done/ORDER`, `docs/open/ORDER` | The order the migration found. An entry not listed sorts after them. |
+
+What it buys: a session reads the one gate it works on (a written-out gate and a plan are capped
+at 12,000 bytes, `ledger.gate_bytes`; `check-canon.sh` refuses a new or grown one over the cap and
+only reports one that was already larger); two branches that each plan, attack or ship a different
+gate edit no file in common, since `ship-gate.sh` writes only the shipped gate's files and leaves
+its line in the index for `ledger-migrate.sh --prune` to clear on the default branch; and more
+than one plan can exist, which is what several gates in flight needs (`SB_GATE=<gate>` tells a
+script which one a checkout works on; with several and none named, `next-step.sh` refuses).
+
+What it costs: the roadmap is no longer one file to scroll. `ledger.sh show roadmap` prints it as
+one text, and `ledger.sh paths` says where each part is and how it is written; session start says
+so in a project that uses this layout, and every skill reads its `docs/plan.md` as the path
+`ledger.sh` gives.
+
+Moving a project over, from its root, on the default branch, with no gate in flight:
+
+```
+sh <plugin>/scripts/gate-items.sh --install . && sh <plugin>/scripts/release-check.sh --install .   # only if scripts/serial-build/ holds copies; commit them
+sh <plugin>/scripts/ledger-migrate.sh --dry-run    # says what would move, changes nothing
+sh <plugin>/scripts/ledger-migrate.sh              # moves it, in one commit
+```
+
+The migration cannot finish unless `gate-items.sh` prints byte-identical items before and after
+(with and without `--releases`, and with `--production` where the config names a production ref),
+so the issue mirrors built on it have nothing to rewrite; on any difference it puts `docs/` and
+the config back and names the first item that differs. It refuses while a gate is in flight (the
+red lane's record is checked against the history of the plan's path), while `docs/` has
+uncommitted changes, while the canon check fails, and while the project's own copies of
+`gate-items.sh` or `release-check.sh` are older than the plugin's (an older copy would read the
+migrated ledger as holding nothing shipped). A gate already over the cap is moved as it is. A
+branch cut before the migration that adds a gate, an entry or a question the old way still reads
+correctly once merged, and running the migration again moves only that. Afterwards, change the
+project's own text wherever it names the four files (its `CLAUDE.md`, its rules, any size check
+on `docs/`).
 
 ## What `/serial-build:scope` writes
 
@@ -509,7 +568,11 @@ Scripts and hooks name no ledger path of their own. Where the roadmap, the plan,
 and the open questions live is decided by the ledger functions in `scripts/lib.sh` (`sb_plan_file`,
 `sb_roadmap_view` and their neighbours): a "file" is what a script writes and a message names, a
 "view" is what it reads. `gate-items.sh` and `release-check.sh` are the exception, since each is
-copied into projects and runs there without the plugin.
+copied into projects and runs there without the plugin, and so is `ledger-migrate.sh`, the one
+script that turns one layout into the other. In the files layout a view is put together by
+`gate-items.sh --stream` into the single-file form, which is why every reader, and the items
+`gate-items.sh` prints, are the same under both layouts. `tests/ledger.sh` keeps the seam closed;
+`tests/ledger-files.sh` covers the files layout and the migration.
 
 Once per release, never on a schedule, the model evals in `plugins/serial-build/evals/` run the
 agents for real on the smallest model: the demo-runner runs a brief whose break step fails, and

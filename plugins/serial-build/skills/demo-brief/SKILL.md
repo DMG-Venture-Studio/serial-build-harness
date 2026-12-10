@@ -12,6 +12,13 @@ a session started above it (a monorepo's root), `cd` into that folder first, bec
 scripts find the project from the working folder; the arguments may name it. When nothing says
 which project and there is more than one, ask the owner.
 
+Where the ledger is: this skill names the ledger's files as the default layout has them
+(`docs/roadmap.md`, `docs/plan.md`, `docs/done.md`, `docs/open.md`). In a project that keeps one
+file per gate and per question (`"ledger": {"layout": "files"}` in its config; session start
+says so), run `sh "${CLAUDE_PLUGIN_ROOT}/scripts/ledger.sh" paths` first and read each of those
+names as the path it prints, written the way it says; `ledger.sh show roadmap|plan|done|open`
+prints a whole part as one text.
+
 The product owner (`owner.name` in `.claude/serial-build.json`) judges every gate; the agent never
 does. A brief that tells them the wrong thing to expect is worse than no brief, so every fact in
 it (a URL, a command, an input, an expected output, a count) comes from running something or

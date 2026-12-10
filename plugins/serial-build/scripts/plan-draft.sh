@@ -91,7 +91,7 @@ case "$mode" in
       refuse "$file says Demo by: agent, and its Proof block holds no command; such a gate has no demo and is accepted on its proofs, so put the commands that show its acceptance sentence on the running product in the Proof block, or make it Demo by: owner"
     fi
     base=$(base_of); [ -n "$base" ] || base=$(git rev-parse "$branch")
-    [ "$file" = "$wt/$draftpath" ] || cp "$file" "$wt/$draftpath" || refuse "could not copy $file into the draft worktree"
+    [ "$file" = "$wt/$draftpath" ] || { mkdir -p "$(dirname "$wt/$draftpath")" && cp "$file" "$wt/$draftpath"; } || refuse "could not copy $file into the draft worktree"
     git -C "$wt" add -- "$draftpath" && git -C "$wt" commit -q -m "Draft plan: $gate
 
 Draft-base: $base" -- "$draftpath" || refuse "could not commit the draft"
