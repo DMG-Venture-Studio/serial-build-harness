@@ -7,7 +7,7 @@
 #     Prints the step as "field: value" lines:
 #       gate:  the gate the step is for, or "-"
 #       step:  scope | intake | draft | gate | ask | blocked | build | commit |
-#              red | red-commit | red-stop | red-lock | untracked | demo-brief |
+#              red | red-commit | red-stop | red-lock | demo-brief |
 #              agent-demo | agent-demo-failed | owner-task | demo | approve | accept |
 #              tooling-fix | wait | none
 #       owner: yes when only the product owner can take the step, else no
@@ -18,12 +18,19 @@
 #
 # A standing order ("build until <gate>", which the owner gives the driver with
 # advance.sh --until) turns two owner steps into ownerless ones while its gate
-# has not shipped: approving a reviewed plan draft that raises no question for
-# the owner (step approve), and accepting a gate whose approved plan says
+# has not shipped: approving a reviewed plan draft whose every question for the
+# owner carries a recommendation and none is marked "Owner only" (step approve;
+# lib.sh sb_plan_questions reads them, and advance.sh records each one taken),
+# and accepting a gate whose approved plan says
 # "Demo by: agent" once the agent's run of the whole demo passed (step accept).
 # Every other owner step still stops: a parked question, a blocking open
-# question, a draft that raises one, a red-lane choice, a failed agent demo, a
-# demo that needs the owner's judgement.
+# question, a draft that raises one with no recommendation or marked "Owner
+# only", a red-lane choice, a failed agent demo, a demo that needs the owner's
+# judgement.
+#
+# A new file that is not committed never needs the owner: it goes to the commit
+# step, whose session commits it when it is the gate's work, and the driver
+# leaves the rest untracked by rule (advance.sh), after which it no longer counts.
 #     Exit 0: a step that needs no owner. 2: the owner is needed. 3: nothing to
 #     run now. 1: this is not a serial-build project.
 #
@@ -331,16 +338,17 @@ if [ -f "$plan" ]; then
     say red no "the gate is built and the red lane's record is not clear" "/serial-build:red"
   fi
   # Work outside docs/ that is not committed: the brief cannot be refreshed on
-  # it, so it is committed first; files that are only new are the owner's to
-  # commit, ignore, or delete (a demo's own output, say).
+  # it, so it is committed first. Files that are only new go the same way, by
+  # rule and without the owner: the commit session commits each that is the
+  # gate's work and leaves the rest (a demo's own output, say) where it is, and
+  # the driver then records those as left untracked, so they stop counting here.
   if in_git && [ -n "$(code_changes)" ]; then
-    new=$(git ls-files --others --exclude-standard -- . ':(exclude)docs' 2>/dev/null | grep -v -e '^\.DS_Store$' -e '/\.DS_Store$')
+    new=$(git ls-files --others --exclude-standard -- . ':(exclude)docs' 2>/dev/null | grep -v -e '^\.DS_Store$' -e '/\.DS_Store$' | sb_drop_aside)
     if [ "$(code_changes | grep -c .)" -gt "$(printf '%s\n' "$new" | grep -c .)" ]; then
       say commit no "the red lane is clear, and files outside docs/ changed since and are not committed" "commit the gate's work per the project's commit policy"
     fi
-    say untracked yes "the gate is built and attacked, and new files outside docs/ are not committed: $(printf '%s' "$new" | tr '\n' ' ')" \
-      "commit, ignore (in .gitignore), or delete each one; the demo brief is refreshed only on committed work" \
-      "These new files are not committed: $(printf '%s' "$new" | tr '\n' ' '). Should each be committed, ignored, or deleted?"
+    say commit no "the gate is built and attacked, and new files outside docs/ are not committed: $(printf '%s' "$new" | tr '\n' ' ')" \
+      "commit each new file that is the gate's work per the project's commit policy, and leave every other exactly where it is: never delete, move or ignore one (the driver then leaves it untracked by rule and names it to the owner)"
   fi
   if [ -z "$(fresh 'Refreshed: red clear at')" ]; then
     say demo-brief no "the red lane is clear and the demo brief has not been refreshed on this code" "/serial-build:demo-brief"
@@ -402,23 +410,23 @@ if [ -n "$first" ]; then
     fi
     sh "$SB_PLUGIN/scripts/plan-draft.sh" status "$first" >/dev/null 2>&1
     case $? in
-      0) # Under a standing order, a draft that raises nothing for the owner is approved without them.
-         # Approved only on positive proof: both question lists present and each saying none.
-         if sb_order_live && sh "$SB_PLUGIN/scripts/plan-draft.sh" take "$first" 2>/dev/null | awk "$ASKED"'
-              { t = $0; gsub(/[*`]/, "", t); sub(/^[ \t]+/, "", t) }
-              function none(v) { v = tolower(v); sub(/^[^:]*:[ \t]*/, "", v); return v ~ /^none([^a-z0-9-]|$)/ }
-              t ~ /^Blocking open questions:/ { b = 1; if (!none(t)) q = 1; next }
-              t ~ /^New open questions/ { n = 1; on = 1; v = t; sub(/^[^:]*:[ \t]*/, "", v); if (v != "" && !none(t)) q = 1; next }
-              on && !NF { next }
-              on && t ~ /^[-+] / { v = t; sub(/^[-+][ \t]*/, "", v); if (tolower(v) !~ /^none([^a-z0-9-]|$)/) q = 1; next }
-              on { on = 0 }
-              asked($0) { q = 1 }
-              END { exit (q || !b || !n) }'; then
+      0) # Under a standing order, a draft is approved without the owner when it raises nothing for
+         # them, or when every question it raises carries a recommendation and none is marked
+         # "Owner only": each is then taken, and the driver records it (advance.sh). Approved only
+         # on positive proof: both question lists present, each saying none or questions that read
+         # so, and no "Ask first" line.
+         questions=; sb_order_live && questions=$(sh "$SB_PLUGIN/scripts/plan-draft.sh" take "$first" 2>/dev/null | sb_plan_questions docs/open.md)
+         if [ -n "$questions" ] && printf '%s\n' "$questions" | awk -F '\t' '
+              $1 == "LIST" { have[$2] = 1 } $1 == "ASK" || ($1 == "Q" && $4 != "take") { q = 1 }
+              END { exit (q || !have["blocking"] || !have["new"]) }'; then
+           take=$(printf '%s\n' "$questions" | awk -F '\t' '$1 == "Q" { printf "%s%s", (n++ ? ", " : ""), $3 }')
+           raises="raises no question for the owner"
+           [ -z "$take" ] || raises="raises only questions that each carry a recommendation ($take), which are taken and recorded as taken, not answered by the owner"
            # A draft that leaves the demo to an agent is approved only when the order brief the
            # owner confirmed said so for this gate: that confirmation is their per-gate yes.
            draft_demo=$(sh "$SB_PLUGIN/scripts/plan-draft.sh" take "$first" 2>/dev/null | awk '/^## / { exit } { t = tolower($0); gsub(/^[ \t*]+/, "", t) } t ~ /^demo by[*]*:/ { sub(/^demo by[*]*:[* \t]*/, "", t); split(t, w, /[^a-z]/); print w[1]; exit }')
            case "$draft_demo: $SB_ORDER_AGENT_DEMOS " in
-             agent:*" $first "*|owner:*|:*) say approve no "a reviewed draft of the plan for $first raises no question for the owner, and their standing order to build until $SB_ORDER_GATE covers approving it" "/serial-build:gate --by-order" ;;
+             agent:*" $first "*|owner:*|:*) say approve no "a reviewed draft of the plan for $first $raises, and their standing order to build until $SB_ORDER_GATE covers approving it" "/serial-build:gate --by-order" ;;
              agent:*) say gate yes "the draft for $first proposes that an agent runs its whole demo, which the order brief the owner confirmed did not say for this gate" "/serial-build:gate" \
                         "The plan for $first proposes Demo by: agent, so its demo would be accepted on an agent's run without you; the brief you confirmed did not list it. Approve that, or should it be yours?" ;;
            esac

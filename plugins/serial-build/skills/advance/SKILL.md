@@ -17,12 +17,16 @@ the order brief (below) for every gate from the next one to that gate, put each 
 finds to the owner now with AskUserQuestion (front-loading what would otherwise stop the run), and
 show them the brief. Only when they confirm it, commit it and run the driver with
 `--until <gate> --said "<their words, verbatim>" --brief <the brief's path>`. That records their
-standing order: the driver then takes the sticks until that gate has shipped. On the way it
-approves plan drafts that raise no question for them, and accepts a gate whose plan says
+standing order: the driver then takes the sticks until that gate has shipped, with no step limit
+unless `--max-steps` is given. On the way it
+approves plan drafts that raise no question for them, or whose every question carries a
+recommendation: each of those is taken on its recommendation, and the driver records it as taken
+under the order and not answered by the owner (below). It accepts a gate whose plan says
 `Demo by: agent` only when the brief they confirmed says so for that gate (that confirmation is
 their per-gate yes; a draft proposing an agent's demo the brief did not list stops for them). It
-still stops for every question only they can answer, including a fork that turns up mid-run and
-was not in the brief, every red-lane choice (a technical fork), a failed agent demo, and every
+still stops for a question that carries no recommendation or is marked `Owner only` (spend beyond
+the budget, something destroyed or not undoable, a floor), a question a builder parks mid-run,
+every red-lane choice (a technical fork), a failed agent demo, and every
 demo that needs their judgement. Its budget (`--budget <dollars>`, else `standing.spend_usd` in
 the config, optional) covers only third-party spend: money a third party bills, such as
 infrastructure and services a session creates (a Railway service, a database) and paid APIs,
@@ -129,7 +133,24 @@ It stops when:
 - **the ledger calls for a step this run already ran, a session failed, a draft session ended
   without saving its plan, or the step limit was reached** (exit 1). It names the log folder.
   Read the end of the last log and tell the owner what happened in two or three lines; never
-  restart the driver to retry a step that just failed.
+  restart the driver to retry a step that just failed. The limit is `--max-steps` when given;
+  without it a plain run stops after 12 steps, and a run under a standing order has none.
+
+Two things it settles by rule instead of stopping, and says so in its output; relay both to the
+owner with whatever it stopped for:
+
+- **A new file nobody committed.** It goes to the commit step, whose session commits it when it
+  is the gate's work. What that session leaves (a tool's or a demo's own output, a scratch file),
+  and anything in the inbox, is left untracked where it is: never deleted, moved or ignored, and
+  no longer counted as uncommitted work. The driver's last line names each such file, and
+  `advance.sh --left` lists them afterwards; the owner commits, ignores or deletes it when they
+  like.
+- **A recommendation taken at a plan's approval.** Under a standing order, a draft whose every
+  question carries a recommendation is approved, and the driver writes each as a `Taken:` line at
+  the top of `docs/plan.md` (taken under the order of that date, not answered by the owner),
+  commits it, and lists it under `advance.sh --taken`, which keeps the list after the order
+  ends. Name each one to the owner; they overrule one through `/serial-build:intake`. Never write
+  or edit a `Taken:` line yourself.
 
 ## 3. When the owner answers
 

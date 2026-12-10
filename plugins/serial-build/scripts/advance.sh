@@ -8,16 +8,36 @@
 #   advance.sh --until <gate> [--said "<the owner's words>"] [--brief <path>] [--budget USD] [...]
 #   advance.sh --order          print the standing order, if any
 #   advance.sh --stop-order     withdraw it
+#   advance.sh --taken          print every recommendation taken without the owner's answer
+#   advance.sh --left           print the new files left untracked by rule
 #
 # --until records the owner's standing order to build until <gate> has shipped,
 # and runs. While it stands (it outlives this run, until that gate ships or it is
-# withdrawn), two owner steps run without them: approving a reviewed plan draft
-# that raises no question for the owner, and accepting a gate whose approved plan
+# withdrawn), two owner steps run without them: approving a reviewed plan draft,
+# and accepting a gate whose approved plan
 # says "Demo by: agent", when the order brief the owner confirmed (--brief: the file
 # /serial-build:advance writes before an order, with each gate's expected output
 # and who runs its demo) says so too, once the agent's run of the whole demo passed (the done
 # entry says so, and that the owner did not run it). Every other owner step still
 # stops it: a question, a red-lane choice, a demo that needs their judgement.
+#
+# A draft is approved under the order when it raises no question for the owner, or
+# when every question it raises carries a recommendation (lib.sh sb_plan_questions:
+# "Recommendation:" in a new open question's bullet, or in the docs/open.md section
+# of a blocking one). Each such question is taken on its recommendation, and the
+# driver, not the session, records it once the plan is written: a line at the top
+# of docs/plan.md, "Taken: <slug>: "<the recommendation>" ...", saying it was taken
+# under the standing order of that date and not answered by the owner (a line a
+# build may no more change than a recorded answer); the plan's blocking line, when
+# a blocking question was taken, rewritten to "none (taken at approval: ...)", so
+# the build does not wait on it; a commit of its own; and a line in the record
+# --taken prints, kept after the order ends, so the owner finds each one and
+# overrules it through /serial-build:intake. A question with no recommendation
+# still stops the driver for the owner, and so does one marked "Owner only (<why>)"
+# whatever it recommends: the marker for a question no recommendation settles,
+# because it spends beyond the budget, destroys something or cannot be undone, or
+# touches a floor (a hard rule of the project). The drafter writes the marker and
+# the plan's reviewer checks it; this script only reads it.
 # Spend means money a third party bills: infrastructure and services a session creates (a
 # Railway service, a database, a domain) and paid APIs it calls, each recorded with
 # next-step.sh spend before it is created. Claude Code sessions are NOT spend: headless claude
@@ -49,7 +69,23 @@
 # calls again for a step that, in this run, ran and moved nothing (no new commit, no task
 # ticked), so no fruitless step is paid for twice; a session exits non-zero, or runs past
 # SB_STEP_TIMEOUT seconds (default 7200; 0 for none); a draft session ends
-# without saving its plan; or --max-steps (default 12) is reached.
+# without saving its plan; or the step limit is reached. The limit is --max-steps
+# when given. Without it, a plain run stops after 12 steps, and a run under a
+# standing order has no limit: the order runs until its gate ships or the owner is
+# needed, and the other stops above still bound it.
+#
+# A new file (untracked, not ignored) never stops the driver; it is handled by rule:
+#   - one in the project's inbox ("inbox" in the config) is left alone, and no
+#     session is asked about it;
+#   - any other goes to the commit step, whose session commits it when it is the
+#     gate's work under the project's commit policy;
+#   - what that session leaves untracked is left where it is. Nothing is deleted,
+#     moved or ignored. The driver records each as left untracked (lib.sh
+#     sb_aside_file), after which no script of the plugin counts it as uncommitted
+#     work, whatever its content becomes (a tool rewrites its output on every run),
+#     so it holds neither the red lane nor the demo brief, and names each in the
+#     run's last line. --left prints the record. A left file counts again once git
+#     tracks it: the owner, or a session, adds it.
 #
 # A build session is told to park a question only the owner can answer, never
 # to guess. That is an instruction, so the driver also checks what a build or
@@ -115,18 +151,18 @@ SB_ROOT=$(sb_project_root)
 cd "$SB_ROOT" || exit 1
 # total_since EPOCH: the third-party spend recorded since then, in dollars, trimmed.
 total_since() { sb_spend_total "$1" | awk '{ printf "%.2f", $1 + 0 }' | sed 's/0*$//; s/\.$//'; }
-usage() { printf 'advance: usage: advance.sh [--dry-run] [--max-steps N] [--reviewed] [--budget USD] [--until <gate> [--said "<words>"]] | --order | --stop-order\n' >&2; exit 1; }
-dry= max=12 reviewed= until= said= budget= show= brief=
+usage() { printf 'advance: usage: advance.sh [--dry-run] [--max-steps N] [--reviewed] [--budget USD] [--until <gate> [--said "<words>"]] | --order | --stop-order | --taken | --left\n' >&2; exit 1; }
+dry= max= reviewed= until= said= budget= show= brief=
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) dry=1 ;;
     --reviewed) reviewed=1 ;;
-    --max-steps) [ $# -ge 2 ] || usage; max=$2; shift ;;
+    --max-steps) [ $# -ge 2 ] || usage; max=$2; case "$max" in ''|*[!0-9]*) usage ;; esac; shift ;;
     --until) [ $# -ge 2 ] || usage; until=$2; shift ;;
     --said) [ $# -ge 2 ] || usage; said=$2; shift ;;
     --brief) [ $# -ge 2 ] || usage; brief=$2; shift ;;
     --budget) [ $# -ge 2 ] || usage; budget=$2; shift ;;
-    --order|--stop-order) show=$1 ;;
+    --order|--stop-order|--taken|--left) show=$1 ;;
     # The skill's own words, should they reach the script: "until <gate>" is --until; "advise"
     # writes advice and runs nothing, so there is nothing here to do.
     until) [ $# -ge 2 ] || usage; until=$2; shift ;;
@@ -135,13 +171,29 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
-case "$max" in ''|*[!0-9]*) usage ;; esac
 case "$budget" in ''|[0-9]*) ;; *) usage ;; esac
 case "$budget" in *[!0-9.]*) usage ;; esac
 sb_load_config || SB_CFG=
 SB_ROOT=$(pwd)
 SB_NEXT=$(sb_get "$SB_CFG" driver.next 2>/dev/null) || SB_NEXT=
 order=$(sb_order_file)
+# The recommendations taken at a plan's approval under a standing order, beside the order and
+# kept after it ends: <epoch>TAB<YYYY-MM-DD>TAB<gate>TAB<question's slug>TAB<the recommendation>.
+taken=${order##*/}; taken="${order%/*}/taken${taken#order}"
+# taken_since EPOCH: those lines from EPOCH on, as the owner reads them.
+taken_since() { [ -f "$taken" ] && awk -F '\t' -v s="$1" '$1 + 0 >= s + 0 { printf "%s  %s, %s: %s\n", $2, $3, $4, $5 }' "$taken"; }
+if [ "$show" = --taken ]; then
+  t=$(taken_since 0)
+  if [ -n "$t" ]; then printf 'advance: recommendations taken at a plan'"'"'s approval under a standing order, which the owner did not answer (each is a "Taken:" line in that gate'"'"'s plan; overrule one through /serial-build:intake):\n%s\n' "$t"
+  else echo "advance: no recommendation was taken without the owner's answer."; fi
+  exit 0
+fi
+if [ "$show" = --left ]; then
+  l=$(git -c core.quotePath=false ls-files --others --exclude-standard -- . 2>/dev/null | grep -xF -f "$(sb_aside_file)" 2>/dev/null)
+  if [ -n "$l" ]; then printf 'advance: new files left untracked by rule (never deleted or ignored, and not counted as uncommitted work; commit, ignore or delete each when you like):\n%s\n' "$l"
+  else echo "advance: no new file is left untracked by rule."; fi
+  exit 0
+fi
 if [ "$show" = --stop-order ]; then
   if [ -f "$order" ]; then rm -f "$order"; echo "advance: the standing order is withdrawn; every owner step stops the driver again."; else echo "advance: there is no standing order."; fi
   exit 0
@@ -152,6 +204,8 @@ if [ "$show" = --order ]; then
     b=$(sed -n 's/^budget=//p' "$order")
     printf 'advance: standing order of %s: build until %s has shipped (%s). Third-party spend recorded under it (services, infrastructure, paid APIs; Claude sessions bill nothing and are not counted): $%s%s.\n' "$SB_ORDER_DATE" "$SB_ORDER_GATE" "$SB_ORDER_WORDS" "$r" "${b:+ of \$$b}"
     run=$(sb_spend_running); [ -n "$run" ] && printf 'Still billing:\n%s\n' "$run"
+    t=$(taken_since "$(sed -n 's/^since=//p' "$order")")
+    [ -n "$t" ] && printf 'Recommendations taken under it, which the owner did not answer (overrule one through /serial-build:intake):\n%s\n' "$t"
   else
     echo "advance: there is no standing order."
   fi
@@ -194,6 +248,9 @@ if [ -n "$until" ]; then
 fi
 # Under a standing order its budget counts; otherwise this run's.
 if sb_order_live; then budget=$(sed -n 's/^budget=//p' "$order"); fi
+# The step limit: --max-steps when given; without it, 12 for a plain run and none while a
+# standing order stands (this run's or an earlier one's), which runs until its gate ships.
+[ -n "$max" ] || { sb_order_live || max=12; }
 # The third-party spend sessions recorded (next-step.sh spend), since the order began (or this
 # run). Claude sessions are never in it: they bill nothing.
 since=$(date +%s)
@@ -269,7 +326,8 @@ PLAN_SOFT='docs/plan.md, its top block: a task reworded or added, a figure, a no
 plan_top() { awk '/^## / { exit } { print }' docs/plan.md 2>/dev/null; }
 # plan_hard BEFORE AFTER: what a change between two top blocks did that only the owner decides,
 # whatever a build meant by it, comma-separated; nothing when it only adjusted the plan's means.
-# The acceptance sentence, the Demo by line and a recorded answer may not change at all; an
+# The acceptance sentence, the Demo by line and a recorded answer (an "Answered:" line, or a
+# "Taken:" line the driver wrote at approval) may not change at all; an
 # attack may not leave the Tried to break list; the proof commands (with Manual: lines), the
 # tasks, and the tasks marked (owner) may not grow fewer.
 plan_hard() {
@@ -291,7 +349,7 @@ plan_hard() {
         if (l ~ /^Manual:/) proofs[side]++
         if (l ~ /^Acceptance:/) acc[side] = acc[side] l "\n"
         if (t ~ /^demo by[*]*:/) demo[side] = demo[side] t "\n"
-        if (t ~ /^answered:/) ans[side] = ans[side] l "\n"
+        if (t ~ /^(answered|taken):/) ans[side] = ans[side] l "\n"
         if (match(l, ENVIRON["SB_TASK_RE"])) { tasks[side]++; r = substr(l, RLENGTH + 1); sub(/^[ \t]+/, "", r); if (r ~ /^\(owner\)/) owner[side]++ }
       }
       keep(side)
@@ -365,8 +423,53 @@ ordered() {
     *) return 1 ;;
   esac
 }
-# progress: the commit checked out and the plan's open tasks, so a step's progress can be told.
-progress() { printf '%s %s' "$(git rev-parse -q --verify HEAD 2>/dev/null)" "$([ -f docs/plan.md ] && sb_unticked < docs/plan.md | grep -c .)"; }
+# progress: the commit checked out, the plan's open tasks, and the new files left untracked by
+# rule (a commit session that only left files moved the work: the ledger no longer waits on
+# them), so a step's progress can be told.
+progress() { printf '%s %s %s' "$(git rev-parse -q --verify HEAD 2>/dev/null)" "$([ -f docs/plan.md ] && sb_unticked < docs/plan.md | grep -c .)" "$([ -f "$aside" ] && grep -c . "$aside")"; }
+# The rule for new files (see the top of this file). new_files: the project's untracked files that
+# are not ignored and not already left alone, one per line.
+aside=$(sb_aside_file)
+left_run=
+new_files() { git -c core.quotePath=false ls-files --others --exclude-standard -- . "$SB_NOT_WORKTREES" "$SB_NOT_LOCAL" 2>/dev/null | sb_drop_local | sb_drop_aside; }
+# leave LIST: records each file of LIST (one per line) as left untracked. Nothing is deleted,
+# moved or ignored.
+leave() {
+  mkdir -p "${aside%/*}" 2>/dev/null
+  printf '%s\n' "$1" >> "$aside"
+  left_run="$left_run$1
+"
+}
+# left_summary: the run's last line, when it left any: the owner hears of each file by name.
+left_summary() {
+  [ -z "$left_run" ] || printf 'advance: new files left untracked in this run, by rule (not the gate'"'"'s work by the commit session'"'"'s reading, or in the inbox; never deleted or ignored, and no longer counted as uncommitted work; commit, ignore or delete each when you like): %s\n' "$(printf '%s' "$left_run" | LC_ALL=C sort -u | tr '\n' ' ' | sed 's/ $//')"
+}
+# record_taken: after an approval that took recommendations (take_rows, from the draft): writes
+# each as a "Taken:" line under the plan's title, rewrites the plan's blocking line when a
+# blocking question was taken, commits the plan alone, and adds each to the --taken record.
+record_taken() {
+  _lines=$(printf '%s\n' "$take_rows" | awk -F '\t' -v d="$SB_ORDER_DATE" '{ printf "Taken: %s: \"%s\" Taken on its recommendation under the standing order of %s; not answered by the owner, who may overrule it through /serial-build:intake.\n", $3, $6, d }')
+  _blocking=$(printf '%s\n' "$take_rows" | awk -F '\t' '$2 == "blocking" { printf "%s%s", (n++ ? ", " : ""), $3 }')
+  L=$_lines B=$_blocking awk '
+    BEGIN { n = split(ENVIRON["L"], line, "\n") }
+    /^## / { body = 1 }
+    !put && /^# / { print; for (i = 1; i <= n; i++) if (line[i] != "") { print ""; print line[i] } put = 1; next }
+    !body && ENVIRON["B"] != "" {
+      if (skip && /^[ \t]+[^ \t]/) next
+      skip = 0; t = $0; gsub(/[*`]/, "", t); sub(/^[ \t]+/, "", t)
+      if (t ~ /^Blocking open questions:/) { print "Blocking open questions: none (taken at approval: " ENVIRON["B"] ")"; skip = 1; next }
+    }
+    { print }' docs/plan.md > docs/plan.md.sb-tmp && mv docs/plan.md.sb-tmp docs/plan.md
+  if git rev-parse -q --verify HEAD >/dev/null 2>&1; then
+    git add -- docs/plan.md && git commit -q -m "serial-build: recommendations taken at approval of $gate" -- docs/plan.md \
+      || echo "advance: the Taken lines are written in docs/plan.md but could not be committed; the next commit carries them."
+  fi
+  mkdir -p "${taken%/*}" 2>/dev/null
+  printf '%s\n' "$take_rows" | awk -F '\t' -v e="$(date +%s)" -v d="$(date +%Y-%m-%d)" -v g="$gate" '{ printf "%s\t%s\t%s\t%s\t%s\n", e, d, g, $3, $6 }' >> "$taken"
+  _names=$(printf '%s\n' "$take_rows" | awk -F '\t' '{ printf "%s%s", (n++ ? ", " : ""), $3 }')
+  printf 'advance: the plan for %s was approved under the standing order with %s recommendation(s) taken that the owner did not answer: %s. Each is a "Taken:" line at the top of docs/plan.md and in advance.sh --taken; the owner overrules one through /serial-build:intake.\n' "$gate" "$(printf '%s\n' "$take_rows" | grep -c .)" "$_names"
+  notify "The plan for $gate was approved under your standing order, taking its recommendation on each question you did not answer: $_names. Each is a \"Taken:\" line at the top of docs/plan.md; overrule one through /serial-build:intake."
+}
 # run_step DIR PROMPT: one headless session in DIR; its output goes to a log. The session is
 # never capped or charged against the budget: on the owner's Claude login it bills nothing.
 run_step() {
@@ -418,6 +521,7 @@ held_runs() { case "$1" in build|commit|red|demo-brief|agent-demo|accept) return
 # held_tail: what a stop for the owner adds while a hold stands.
 held_tail() { [ -z "$held" ] || printf '\nBefore anything ships, the owner also reads what a build changed of what only they decide (git diff and git log on docs/), then --reviewed clears the hold:\n%s\n' "$(hold_lists)"; }
 
+[ -n "$dry" ] || trap left_summary EXIT
 n=0 seen='|'
 # An order the run starts with, or one whose gate is already gone: the loop's first check
 # reports how it ended, so a later run never inherits it silently.
@@ -433,7 +537,8 @@ while :; do
     fi
     rm -f "$order"
     if order_shipped; then
-      printf 'advance: the standing order is done: %s has shipped. Third-party spend recorded under it: $%s.%s\n' "$SB_ORDER_GATE" "$(total)" "$(billing)"
+      _tk=$(taken_since "$since" | grep -c .)
+      printf 'advance: the standing order is done: %s has shipped. Third-party spend recorded under it: $%s.%s%s\n' "$SB_ORDER_GATE" "$(total)" "$(billing)" "$([ "$_tk" -eq 0 ] || printf ' %s recommendation(s) were taken under it without the owner'"'"'s answer; advance.sh --taken lists them.' "$_tk")"
       notify "The standing order is done: $SB_ORDER_GATE has shipped, with \$$(total) of third-party spend recorded.$(billing)"; exit 0
     fi
     printf 'advance: stopped for the owner: %s left the roadmap without shipping, so the standing order to build until it is over. Third-party spend recorded under it: $%s. Give a new order naming a gate that is in the roadmap.\n' "$SB_ORDER_GATE" "$(total)"
@@ -454,6 +559,16 @@ while :; do
        printf 'advance: nothing to run now: %s\n' "$why"; exit 0 ;;
     *) printf '%s\n' "$state"; exit 1 ;;
   esac
+  # The rule for new files, by path: one in the project's inbox is left alone, and no session is
+  # asked about it. The ledger is then asked again; no step was run.
+  if [ -z "$SB_NEXT" ] && [ "$step" = commit ] && [ -z "$dry" ] && _in=$(sb_inbox) && [ -n "$_in" ]; then
+    _l=$(new_files | awk -v p="${_in%/}/" 'index($0, p) == 1')
+    if [ -n "$_l" ]; then
+      leave "$_l"
+      printf 'advance: left untracked by rule, being in the inbox (%s/): %s\n' "${_in%/}" "$(printf '%s' "$_l" | tr '\n' ' ')"
+      continue
+    fi
+  fi
   case "$seen" in *"|$step:$gate|"*)
     printf 'advance: stopped: %s already ran for %s in this run without moving anything (no new commit, no task ticked), and the ledger calls for it again (%s). A step that made no progress is not paid for twice in one run; read the logs in %s\n' "$step" "$gate" "$why" "$logs"
     notify "The $step step for $gate ran and the ledger calls for it again: $why"; exit 1 ;;
@@ -466,7 +581,7 @@ while :; do
     printf 'advance: stopped at the budget: $%s of third-party spend (services, infrastructure, paid APIs) recorded, of $%s; the next would be %s for %s.%s\n' "$(total)" "$budget" "$step" "$gate" "$(billing)"
     notify "The driver reached its budget for third-party spend (\$$(total) recorded of \$$budget) before $step for $gate.$(billing)"; exit 1
   fi
-  if [ "$n" -ge "$max" ]; then
+  if [ -n "$max" ] && [ "$n" -ge "$max" ]; then
     printf 'advance: stopped at the limit of %s steps; the next would be %s for %s.\n' "$max" "$step" "$gate"; exit 1
   fi
   dir=$SB_ROOT
@@ -474,7 +589,7 @@ while :; do
     own*) prompt=$(field run)
       [ -n "$prompt" ] || { printf 'advance: %s named the step %s for %s with no run line, so there is nothing to give its session:\n%s\n' "$SB_NEXT" "$step" "$gate" "$state"; exit 1; } ;;
     build) prompt="Continue the active gate in docs/plan.md: work through its unticked tasks in order, tick each one when it is done, and commit per the project's commit policy. Do not run /serial-build:red or /serial-build:handoff in this session; a separate session attacks the gate, and only the owner's acceptance ships it. Where it helps you get the work right, run a research agent, the adversarial-reviewer agent on your own approach, or a recursive scoping pass on a task that turns out bigger than it looked. If a task needs a decision only the product owner can make, or meets a fork the plan did not foresee, do not guess: run sh \"$SB_PLUGIN/scripts/next-step.sh\" park \"<the question, its options, and what happens on each>\" and stop." ;;
-    commit) prompt="Every task of the active gate in docs/plan.md is ticked, but files are not committed, and the red lane attacks only committed work. Commit the gate's work per the project's commit policy. Change nothing else, and do not run /serial-build:red or /serial-build:handoff in this session." ;;
+    commit) prompt="Every task of the active gate in docs/plan.md is ticked, but files are not committed, and the red lane attacks only committed work. Commit the gate's work per the project's commit policy. A new file that is not the gate's work (a tool's or a demo's own output, a scratch file) is not committed: leave it exactly where it is, and never delete, move or ignore it; the driver then leaves it untracked by rule and names it to the owner. Change nothing else, and do not run /serial-build:red or /serial-build:handoff in this session." ;;
     draft)
       if [ -z "$dry" ]; then
         started=$(sh "$SB_PLUGIN/scripts/plan-draft.sh" start "$gate" 2>&1) || { printf '%s\n' "$started"; exit 1; }
@@ -503,6 +618,10 @@ while :; do
   [ -f "$order" ] && order_before=$(grep -v '^spent=' "$order" | sb_hash)
   spend_lines=$({ wc -l < "$(sb_spend_file)"; } 2>/dev/null || echo 0)
   progress_before=$(progress)
+  # The questions an approval under the order takes on their recommendations, read from the
+  # draft before its session drops it.
+  take_rows=
+  [ -n "$SB_NEXT" ] || [ "$step" != approve ] || take_rows=$(sh "$SB_PLUGIN/scripts/plan-draft.sh" take "$gate" 2>/dev/null | sb_plan_questions docs/open.md | awk -F '\t' '$1 == "Q" && $4 == "take"')
   run_step "$dir" "$prompt"; rc=$?
   # Anything the session started that keeps billing more than a dollar a day: the owner hears now.
   over=$(tail -n "+$((spend_lines + 1))" "$(sb_spend_file)" 2>/dev/null | awk -F '\t' '$4 == "per-day" && $3 + 0 > 1 { printf "%s%s ($%s/day)", (n++ ? "; " : ""), $5, $3 }')
@@ -560,6 +679,18 @@ while :; do
     printf 'advance: stopped: the %s session exited with an error. Its output is in %s\n' "$step" "$log"
     tail -n 5 "$log" 2>/dev/null | sed 's/^/  /'
     notify "The $step step for $gate exited with an error."; exit 1
+  fi
+  # The rule for new files: what a commit session left untracked is not the gate's work by its
+  # reading, so it is left where it is and stops counting; the run's last line names each.
+  if [ -z "$SB_NEXT" ] && [ "$step" = commit ]; then
+    _l=$(new_files)
+    if [ -n "$_l" ]; then
+      leave "$_l"
+      printf 'advance: left untracked by rule (the commit session did not take them as the gate'"'"'s work): %s\n' "$(printf '%s' "$_l" | tr '\n' ' ')"
+    fi
+  fi
+  if [ -n "$take_rows" ] && sb_order_live && [ -f docs/plan.md ] && [ "$(awk '/^# /{print substr($0, 3); exit}' docs/plan.md)" = "$gate" ]; then
+    record_taken
   fi
   # The order accepted a held gate: ship-gate.sh wrote the held changes into its done entry and
   # lifted the hold, so the owner hears what to read now, after the ship.
