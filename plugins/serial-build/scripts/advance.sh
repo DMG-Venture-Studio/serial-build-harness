@@ -263,6 +263,9 @@ order_shipped() {
 }
 # billing: the end-of-run line naming what still bills, so the owner hears of it afterwards.
 billing() { _b=$(sb_spend_running | tr '\n' ';' | sed 's/;$//; s/;/; /g'); [ -z "$_b" ] || printf ' Still billing: %s.' "$_b"; }
+# owed: the end-of-run words naming a finished stage whose demo the owner still owes; it holds no
+# gate, so the driver never stops for it under an order, and says it where the run ends.
+owed() { [ -z "$SB_NEXT" ] || return 0; _o=$(sh "$SB_PLUGIN/scripts/next-step.sh" owed 2>/dev/null | tr '\n' ' ' | sed 's/ $//'); [ -z "$_o" ] || printf ' %s' "$_o"; }
 standing=$(sb_standing 2>/dev/null)
 claude=${SB_CLAUDE:-claude}
 statedir=$(sb_state_dir)
@@ -538,8 +541,8 @@ while :; do
     rm -f "$order"
     if order_shipped; then
       _tk=$(taken_since "$since" | grep -c .)
-      printf 'advance: the standing order is done: %s has shipped. Third-party spend recorded under it: $%s.%s%s\n' "$SB_ORDER_GATE" "$(total)" "$(billing)" "$([ "$_tk" -eq 0 ] || printf ' %s recommendation(s) were taken under it without the owner'"'"'s answer; advance.sh --taken lists them.' "$_tk")"
-      notify "The standing order is done: $SB_ORDER_GATE has shipped, with \$$(total) of third-party spend recorded.$(billing)"; exit 0
+      printf 'advance: the standing order is done: %s has shipped. Third-party spend recorded under it: $%s.%s%s%s\n' "$SB_ORDER_GATE" "$(total)" "$(billing)" "$([ "$_tk" -eq 0 ] || printf ' %s recommendation(s) were taken under it without the owner'"'"'s answer; advance.sh --taken lists them.' "$_tk")" "$(owed)"
+      notify "The standing order is done: $SB_ORDER_GATE has shipped, with \$$(total) of third-party spend recorded.$(billing)$(owed)"; exit 0
     fi
     printf 'advance: stopped for the owner: %s left the roadmap without shipping, so the standing order to build until it is over. Third-party spend recorded under it: $%s. Give a new order naming a gate that is in the roadmap.\n' "$SB_ORDER_GATE" "$(total)"
     notify "$SB_ORDER_GATE left the roadmap without shipping, so the standing order is over; name the gate to build until now."; exit 2
@@ -550,6 +553,7 @@ while :; do
   case $code in
     0) ;;
     2) printf 'advance: stopped for the owner at %s (%s): %s\n%s\nHow: %s\n%s' "$step" "$gate" "$why" "$ask" "$(field run)" "$(held_tail)"
+       [ "$step" = stage-demo ] || { _o=$(owed); [ -z "$_o" ] || printf '%sAlso:%s\n' "${held:+$(printf '\n ')}" "$_o"; }
        notify "$ask${held:+ Before it ships, read what a build changed of what only you decide, then clear the hold with --reviewed: $(hold_line)}"; exit 2 ;;
     3) if [ "$step" = wait ]; then
          # A draft this run did not start (the handoff and the red lane start one

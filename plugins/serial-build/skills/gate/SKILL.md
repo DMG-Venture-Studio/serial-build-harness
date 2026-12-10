@@ -159,13 +159,34 @@ overwrites something that cannot be put back, or touches a floor (a hard rule in
 CLAUDE.md, or a safety, privacy or legal line). It stops for the owner whatever it recommends.
 When unsure whether a question is one of those, mark it.
 
-`Demo by:` proposes who runs the whole demo; the owner decides by approving the plan, and may
-flip it. Propose `agent` only when nothing in the demo needs a person's judgement: no screen or
-UI, no design, wording or flow to judge by feel, no conversation with an agent or model. That is
-usually an early or programmatic gate (a command, a library, an API, a data pipeline), whose
-every step has an exact output to check. Then a newcomer agent runs the demo, break step
-included, and the owner accepts on its report. Otherwise propose `owner`: the agent still runs
-the mechanical steps, and the owner runs only the ones that need them. When unsure, `owner`.
+`Demo by:` proposes whether the gate has a demo at all; the owner decides by approving the plan,
+and may flip it. Propose `agent` only when nothing about the gate needs a person's judgement: no
+screen or UI, no design, wording or flow to judge by feel, no conversation with an agent or model.
+That is usually an early or programmatic gate (a command, a library, an API, a data pipeline),
+whose every step has an exact output to check. Such a gate has no demo brief and no demo-runner
+run: it is accepted by script once the red lane's record is clear and every command in its Proof
+block passes, and its done entry says so and that the owner did not run it. Otherwise propose
+`owner`: the demo-runner agent runs the mechanical steps, and the owner runs only the ones that
+need them and says the acceptance sentence. When unsure, `owner`. Either way the owner runs one
+demo of each roadmap stage, once its last gate has shipped.
+
+**A `Demo by: agent` plan puts the live commands in its Proof block.** With no demo, the Proof
+block is the only thing that shows the gate working, so it carries what the demo would have held:
+the commands that show the acceptance sentence on the running product, started the way a user
+would start it, each with an exact result a command can check, and the gate's Break it: step as
+a command that passes only when the product refuses the broken input (for example
+`! tally broken.csv`, or a test that asserts the refusal and its message). A unit test of an
+inner function is not a live command; neither is one that only checks a file exists. Every later
+handoff re-runs them, so each is repeatable and leaves the tree as it found it. The plan
+checks refuse such a plan with no command in its Proof block (`check-canon.sh`, and
+`plan-draft.sh save` for a draft), and `Manual:` is not a way round it: steps only a person can
+run mean the demo is the owner's. In such a plan the demo task above reads instead:
+
+```
+- [ ] Run every command of the Proof block on the running product, the break step's included,
+      and fix what the run shows. Stop the dev stack and every process it started before the
+      next task.
+```
 
 Every attack on the "Tried to break" list is one that can happen in a setup the project counts:
 when `.claude/serial-build.json` has `threat_model`, read that section, and leave off any attack
@@ -189,7 +210,8 @@ The demo task sits before the red task on purpose. Running the demo is what find
 stop a demo (a command that does not start, a stale pid file, a refusal that is not an error), and
 fixing them before red means the red lane attacks code that has already survived a real run.
 After red is clear, `/serial-build:demo-brief` re-runs only the brief's commands to refresh its
-facts. The demo cannot run while the red lane runs: the dev stack writes ignored files the red
+facts (for a gate the owner demos; a `Demo by: agent` gate goes straight from a clear red record
+to its proofs). The demo cannot run while the red lane runs: the dev stack writes ignored files the red
 guard watches, which would void the run. Every QA
 line in the gate becomes a task and a command in the Proof block, because the ship-gate script
 runs those commands before the gate can ship and `docs/done.md` re-runs them at every handoff.
@@ -220,6 +242,14 @@ attacks the acceptance sentence's surface first and the Supporting items after. 
 none of nineteen red findings were against the acceptance sentence: all were in tooling the plan
 had bundled with it, and the red rounds went there.
 
+For a draft that says `Demo by: agent`, ask the reviewer one more, and tell it to run the
+commands: does the Proof block really show the acceptance sentence? With no demo, those commands
+are all that accepts the gate. The reviewer checks that each clause of the sentence has a command
+that would fail if the clause were false, that the commands run the product the way a user would
+(not an inner function or a mock), that the break step is among them as a command that passes
+only on a correct refusal, and that nothing in the sentence needs a person to judge; a clause no
+command shows is a major finding, and a sentence that needs judgement means `Demo by: owner`.
+
 Fold in every accepted finding; the reviewer lists findings that need a setup outside the
 project's threat model unscored, under "For intake", and those are never folded (they go to
 `/serial-build:intake` after approval). Then review again with the prior findings listed as
@@ -244,13 +274,18 @@ Commit it per the project's commit policy, as "Plan: <gate-slug>, <what it build
 
 Then name the next step in one line, to run after `/clear` or in a new session, since the plan
 holds everything the builder needs: "next: `/clear`, then build `docs/plan.md`". Name the driver
-beside it: `/serial-build:advance` builds the plan, runs the red lane and refreshes the demo brief,
-each in a fresh headless session, and stops when it needs the owner.
+beside it: `/serial-build:advance` builds the plan, runs the red lane and refreshes the demo brief
+(or, for a `Demo by: agent` gate, runs its proofs and ships it), each in a fresh headless
+session, and stops when it needs the owner.
 
 ## When the gate ships
 
-A gate is done when the owner has run its demo, including its break step, and said its acceptance
-sentence; a report, a test, or a green check never accepts it. `/serial-build:handoff` ships it
-through the ship-gate script, which refuses while the red lane's record is not clear or a proof
-fails, then writes the done entry, removes the gate from the roadmap, files the plan verbatim as a
-decision source, and removes `docs/plan.md`.
+A gate the owner demos is done when they have run its demo, including its break step, and said its
+acceptance sentence; a report, a test, or a green check never accepts it. A gate whose approved
+plan says `Demo by: agent` is done when the red lane's record is clear and every command in its
+Proof block passes, which the ship-gate script decides; no demo is run. `/serial-build:handoff`
+ships either through that script, which refuses while the red lane's record is not clear or a
+proof fails, then writes the done entry, removes the gate from the roadmap, files the plan
+verbatim as a decision source, and removes `docs/plan.md`. When the gate was the last of its
+roadmap stage, the entry says the stage's demo is owed: the owner runs one demo of the whole
+stage (`/serial-build:demo-brief stage <name>` writes its brief), which holds no later gate.

@@ -376,6 +376,125 @@ sb_proof_running() {
   sb_marker_live "$_sb_m"
 }
 
+# What a plan says, read one way everywhere. Only the plan's top block, before its first "## "
+# section, counts: a line in the demo brief or the red record that happens to look the same is not one.
+# sb_demo_by: who the plan on stdin says runs its demo, "agent" or "owner", read loosely
+# ("Demo by: agent (why)", "**Demo by:** owner"); nothing when it has no such line.
+sb_demo_by() {
+  awk '/^## / { exit } { t = tolower($0); gsub(/^[ \t*]+/, "", t) }
+    t ~ /^demo by[*]*:/ { sub(/^demo by[*]*:[* \t]*/, "", t); split(t, w, /[^a-z]/); print w[1]; exit }'
+}
+# sb_plan_proofs: the commands of the Proof block of the plan on stdin (the indented lines under
+# a line starting "Proof"), one per line.
+sb_plan_proofs() {
+  awk '/^## / { exit } /^Proof/ { on = 1; next } on && /^(    |\t)/ { sub(/^(    |\t)/, ""); print; next } on && NF { on = 0 }'
+}
+
+# sb_suite_runs CMD TEST: CMD, a red finding's reproduce command, only runs the finding's own
+# test file TEST with the project's single-file test command: "red.test_command" in SB_CFG with
+# TEST (or TEST::<one test in it>) where {file} stands, TEST being under "red.test_paths". The
+# project's suite runs every file there, so such a command proves nothing the suite does not:
+# ship-gate.sh leaves it out of the done entry. A project with no "red.test_command", a command
+# with anything more in it (a variable in front, a second command), or a test outside the test
+# paths never matches, so its reproduce command is kept. Needs SB_CFG.
+sb_suite_runs() {
+  [ -n "${2:-}" ] && [ "$2" != - ] || return 1
+  _sb_tc=$(sb_get "${SB_CFG:-}" red.test_command 2>/dev/null) || return 1
+  [ "$(sb_count "$SB_CFG" red.test_paths)" -gt 0 ] || return 1
+  printf '%s\n' "$2" | sb_filter "$SB_CFG" red.test_paths | grep -q . || return 1
+  SB_C=$1 SB_TC=$_sb_tc SB_F=$2 LC_ALL=C awk 'BEGIN {
+    tc = ENVIRON["SB_TC"]; c = ENVIRON["SB_C"]; f = ENVIRON["SB_F"]
+    i = index(tc, "{file}"); if (!i) exit 1
+    pre = substr(tc, 1, i - 1); suf = substr(tc, i + 6)
+    if (length(c) < length(pre) + length(suf) || substr(c, 1, length(pre)) != pre) exit 1
+    c = substr(c, length(pre) + 1)
+    if (substr(c, length(c) - length(suf) + 1) != suf) exit 1
+    mid = substr(c, 1, length(c) - length(suf))
+    if (mid == f) exit 0
+    if (substr(mid, 1, length(f) + 2) != f "::") exit 1
+    gsub(/\[/, "", mid); gsub(/\]/, "", mid)
+    exit (mid ~ "[^A-Za-z0-9_.:/=,+@%-]")
+  }'
+}
+# sb_red_repros PLAN: the reproduce command of each red finding in PLAN the owner did not demote,
+# in the order first found, the latest command of a finding found twice: one
+# "<red-slug><TAB>suite|proof<TAB><command>" line each, "suite" where sb_suite_runs says the
+# project's suite runs it (by the test the finding recorded, or the one it was re-pinned to),
+# "proof" where it must be kept as a proof of its own. A finding with no command is left out.
+sb_red_repros() {
+  LC_ALL=C awk -f "$SB_SCRIPTS/red-record.awk" "$1" | awk -F '\t' '
+    $1 == "DEMOTE" { dem[$2] = 1 }
+    $1 == "REPIN" { rp[$2] = $3 }
+    $1 == "FIND" { t[$3] = $4; c[$3] = $5; if (!($3 in seen)) { seen[$3] = 1; order[++n] = $3 } }
+    END { for (i = 1; i <= n; i++) { s = order[i]; if (!(s in dem) && c[s] != "-" && c[s] != "")
+      printf "%s\t%s\t%s\t%s\n", s, t[s], ((s in rp) ? rp[s] : "-"), c[s] } }' |
+  while IFS="$(printf '\t')" read -r _sb_s _sb_t _sb_r _sb_c; do
+    if sb_suite_runs "$_sb_c" "${_sb_t%@*}" || sb_suite_runs "$_sb_c" "${_sb_r%@*}"; then _sb_k=suite; else _sb_k=proof; fi
+    printf '%s\t%s\t%s\n' "$_sb_s" "$_sb_k" "$_sb_c"
+  done
+}
+# sb_gate_proofs PLAN: every command that must pass before the gate of PLAN ships, one per line:
+# its Proof block's, then each red finding's reproduce command that is a proof of its own
+# (sb_red_repros). ship-gate.sh runs exactly these, and run-proofs.sh --plan records a pass of
+# exactly these, so the two never disagree on what "every proof" is.
+sb_gate_proofs() {
+  { sb_plan_proofs < "$1"; sb_red_repros "$1" | awk -F '\t' '$2 == "proof" { print $3 }'; } | sed '/^$/d; /^-$/d'
+}
+
+# The record run-proofs.sh --plan leaves when every proof of the gate in flight passed, so
+# ship-gate.sh need not run them a second time on the same commit. It is one line,
+# "pass<TAB><gate><TAB><key>", in the state folder beside red-status.sh's remembered verdicts.
+# It is only ever a pass: a run removes it before it starts and writes it only at its end, so a
+# run that failed, died, or was made while a service was still starting leaves nothing behind
+# to be believed later (the fault of a verdict remembered from a bad moment).
+sb_proofs_record() { printf '%s/proofs-passed\n' "$(sb_state_dir)"; }
+# sb_proofs_key CMDS: what a pass of the commands CMDS stands for, as
+# "<commit> <checksum of CMDS> <checksum of every file git does not track and does not ignore>".
+# Status 1, printing nothing, where no pass can be recorded or believed: outside git, with no
+# commit, or while any tracked file in the checkout differs from the commit (staged or not, in
+# this project or beside it), since that tree is one no commit names. A new commit, a proof
+# command added, dropped, reordered or reworded, and a file that appeared, changed or went all
+# give another key. What git ignores (a dependency folder, a database's files) is not seen: after
+# a change there, run the proofs again.
+sb_proofs_key() {
+  _sb_top=$(git -C "$SB_ROOT" rev-parse --show-toplevel 2>/dev/null) || return 1
+  _sb_h=$(git -C "$SB_ROOT" rev-parse -q --verify HEAD 2>/dev/null) || return 1
+  [ -z "$(git -C "$_sb_top" status --porcelain --untracked-files=no 2>/dev/null | head -n 1)" ] || return 1
+  _sb_u=$(cd "$_sb_top" && git -c core.quotePath=false ls-files --others --exclude-standard 2>/dev/null |
+    grep -v -e '\.claude/worktrees/' -e '\.claude/settings\.local\.json$' -e '^\.DS_Store$' -e '/\.DS_Store$' | LC_ALL=C sort |
+    while IFS= read -r _sb_f; do printf '%s %s\n' "$(sb_sum "$_sb_f")" "$_sb_f"; done | sb_hash)
+  printf '%s %s %s\n' "$_sb_h" "$(printf '%s\n' "$1" | sb_hash)" "$_sb_u"
+}
+
+# Stages. The roadmap groups its gates under "## Stage: <name>" headings. When ship-gate.sh ships
+# the last gate of a stage (no gate left under the heading, written out or on a Later line), the
+# gate's done entry carries "Stage demo owed: <name>": the owner runs one demo of the whole stage
+# on the running product, and ship-gate.sh --stage-demo records it as an entry carrying
+# "Stage demo: <name>". The "regressions" stage, which only holds gates moved back, has none.
+# sb_stage_open NAME [EXCEPT]: the roadmap still holds a gate of the stage NAME, other than the
+# gate EXCEPT.
+sb_stage_open() {
+  [ -f "$SB_ROOT/docs/roadmap.md" ] && awk -v h="## Stage: $1" -v x="${2:-}" '
+    /^(```|~~~)/ { fence = !fence } fence { next }
+    /^## / { on = ($0 == h); later = 0; next }
+    !on { next }
+    /^### / { later = 0; if (substr($0, 5) != x) f = 1; next }
+    { t = tolower($0); gsub(/^[ \t*]+/, "", t) }
+    t ~ /^later[ \t]*(\([^)]*\))?[ \t]*:/ { later = 1; next } /^#/ { later = 0 }
+    later && /^- [a-z0-9][a-z0-9-]*: / { s = substr($0, 3); sub(/:.*/, "", s); if (s != x) f = 1 }
+    END { exit !f }' "$SB_ROOT/docs/roadmap.md"
+}
+# sb_stages_owed: the stages whose demo the owner owes, one name per line, in the order their
+# last gates shipped: marked owed in docs/done.md with no demo of the stage recorded after it,
+# and no gate back in the roadmap under the stage (a stage given a new gate waits for that one).
+sb_stages_owed() {
+  [ -f "$SB_ROOT/docs/done.md" ] || return 0
+  awk '/^Stage demo owed: / { n = substr($0, 18); if (!(n in o)) ord[++k] = n; o[n] = 1 }
+    /^Stage demo: / { o[substr($0, 13)] = 0 }
+    END { for (i = 1; i <= k; i++) if (o[ord[i]]) print ord[i] }' "$SB_ROOT/docs/done.md" |
+  while IFS= read -r _sb_s; do sb_stage_open "$_sb_s" || printf '%s\n' "$_sb_s"; done
+}
+
 # The marker stop-checks.sh holds while it runs a checks.on_stop rule, so a
 # script can wait on the suite by its pid, which no process-list pattern can
 # match by mistake (the waiter's own command among them). Nothing waits on it

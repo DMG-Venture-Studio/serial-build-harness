@@ -7,7 +7,7 @@ printf '#!/bin/sh\nprintf "Hello, %%s\\n" "$1"\n' > greet.sh
 cat > docs/plan.md <<'PLAN'
 # greet
 
-Demo by: agent (a command with exact output, nothing judged by feel)
+Demo by: owner
 
 Acceptance: Ada runs it and can say it greets her by name.
 
