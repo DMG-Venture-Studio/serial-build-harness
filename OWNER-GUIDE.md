@@ -8,7 +8,7 @@ What you, the product owner, do with serial-build. Everything else is the agents
 The product is built one **gate** at a time: a small slice you can run and judge yourself. Each
 gate is planned, built, attacked by a separate agent that tries to break it (the **red lane**),
 and briefed for you; then you run its demo and, if it does what it promised, say its acceptance
-sentence. Only that sentence ships it, unless you approved its plan as `Demo by: agent` (below). Waiting gates live in `docs/roadmap.md`, the one in flight
+sentence. Only that sentence ships it, unless its approved plan has no demo (below). Waiting gates live in `docs/roadmap.md`, the one in flight
 in `docs/plan.md`, shipped ones in `docs/done.md`.
 
 In a repository holding several projects, start sessions at its root: the guards follow whichever
@@ -27,7 +27,8 @@ it ran, its run is kept and the next one is told to attack what changed.
    run the mechanical ones), including one where you try to break it. If the acceptance sentence
    is true, say it, and run `/serial-build:handoff` in that same session.
 
-A plan that says `Demo by: agent` (nothing to judge by feel) has no second stop: once the attack
+A plan that says `Demo by: agent` (nothing to judge by feel) or `Lane: short` (a script found it
+only adds what `short_lane` allows) has no second stop: once the attack
 finds nothing left, the gate ships when every command in its plan's Proof block passes, and its
 record says you did not run it. Instead, when a stage's last gate ships you owe one demo of the
 whole stage (`/serial-build:demo-brief stage <name>`); it holds nothing up.
@@ -50,7 +51,7 @@ waiting), `/serial-build:release` (ship what you accepted to production, on your
 
 ## What you can rely on
 
-- Nothing ships without your sentence or the `Demo by: agent` you approved in its plan, and a
+- Nothing ships without your sentence or a no-demo plan you approved, and a
   script, not an agent, decides and writes the record of it.
 - Every gate was attacked by an agent that did not build it before it reached you.
 - Spend means money a third party bills: infrastructure such as a Railway service or a database,
