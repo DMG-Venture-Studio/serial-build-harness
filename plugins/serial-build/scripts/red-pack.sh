@@ -13,9 +13,9 @@
 #     factories) under red.test_paths, so tests can reuse what exists.
 #
 # Files over 1500 lines, and anything past 200 KB in all, are named, not printed.
-# --out PATH writes the pack to PATH, which must be outside the project (the
-# red lock refuses writes inside it), so the breaker is told to read the file
-# instead of having the pack retyped into its prompt.
+# --out PATH writes the pack to PATH, which must be outside the project (nothing
+# of a red run is written into it but what red-file.sh records), so the breaker
+# is told to read the file instead of having the pack retyped into its prompt.
 # Usage: red-pack.sh [lane name] [--out PATH]    (from the project root)
 set -u
 SB_PLUGIN=$(cd "$(dirname "$0")/.." && pwd)
@@ -32,7 +32,7 @@ done
 sb_load_config || refuse "no usable .claude/serial-build.json"
 cd "$SB_ROOT" || exit 1
 if [ -n "$out" ]; then
-  sb_outside_project "$out" || refuse "--out must be an absolute path outside the project, its repository, and .git (the red lock refuses writes there): $out"
+  sb_outside_project "$out" || refuse "--out must be an absolute path outside the project, its repository, and .git: $out"
 fi
 plan=docs/plan.md
 [ -f "$plan" ] || refuse "no docs/plan.md, so no gate to pack for"

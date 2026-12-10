@@ -10,6 +10,22 @@
 #   run-proofs.sh           exit 0 when every proof passes, 1 when one fails
 #                           (its output's tail is printed for ship-gate.sh
 #                           --regress), 3 while another proof run is live.
+#   run-proofs.sh --plan    the same, then the proofs of the gate in flight: every
+#                           command ship-gate.sh would run before shipping it (the
+#                           Proof block of docs/plan.md, and each red finding's
+#                           reproduce command the project's suite does not already
+#                           run). When all of those pass, on a commit with no tracked
+#                           file changed and with no proof having left the tree
+#                           changed, it records the pass (lib.sh, sb_proofs_record),
+#                           and ship-gate.sh takes that record instead of running the
+#                           same commands again. The record names the commit, the
+#                           commands and the untracked files, so a new commit, a
+#                           changed proof line or a changed tree makes it count for
+#                           nothing; every run with --plan removes the old record
+#                           first, so only a run that ended in a pass leaves one. A
+#                           proof of the plan that fails is the gate not being done,
+#                           never a regression. With no docs/plan.md it says so and
+#                           runs the shipped gates' proofs alone.
 #   run-proofs.sh --clear   removes a marker a run left when it died. Refuses
 #                           while the run that holds it is alive.
 #
@@ -34,19 +50,46 @@ if [ "${1:-}" = --clear ]; then
   exit 0
 fi
 
-[ -f "$done" ] || { echo "run-proofs: no $done, so nothing has shipped and there is nothing to re-run"; exit 0; }
-# One row per command: gate, then the command or MANUAL. A gate with neither is
-# listed with NONE, so a done entry with nothing to re-run is not passed over.
-rows=$(awk -v tab="$TAB" '
-  function flush() { if (gate != "" && !any) print gate tab "NONE" }
-  /^## / { flush(); gate = substr($0, 4); any = 0; on = 0; next }
-  gate == "" { next }
-  /^Proof:/ { on = 1; next }
-  /^Manual:/ { print gate tab "MANUAL"; any = 1; on = 0; next }
-  on && /^    / { print gate tab substr($0, 5); any = 1; next }
-  on && NF { on = 0 }
-  END { flush() }' "$done")
-[ -n "$rows" ] || { echo "run-proofs: $done holds no shipped gate"; exit 0; }
+# --plan: the gate in flight and its proofs, as ship-gate.sh reads them. The old record goes
+# first, whatever this run comes to.
+plan=docs/plan.md planned= pgate= pcmds=
+if [ "${1:-}" = --plan ]; then
+  rm -f "$(sb_proofs_record)"
+  if [ -f "$plan" ]; then
+    sb_load_config || SB_CFG=
+    planned=1
+    pgate=$(awk '/^# /{print substr($0, 3); exit}' "$plan")
+    pcmds=$(sb_gate_proofs "$plan")
+  else
+    echo "run-proofs: no $plan, so no gate is in flight; only the shipped gates' proofs are re-run"
+  fi
+fi
+
+rows=
+if [ -f "$done" ]; then
+  # One row per command: gate, then the command or MANUAL. A gate with neither is
+  # listed with NONE, so a done entry with nothing to re-run is not passed over.
+  rows=$(awk -v tab="$TAB" '
+    function flush() { if (gate != "" && !any) print gate tab "NONE" }
+    /^## / { flush(); gate = substr($0, 4); any = 0; on = 0; next }
+    gate == "" { next }
+    /^Proof:/ { on = 1; next }
+    /^Manual:/ { print gate tab "MANUAL"; any = 1; on = 0; next }
+    on && /^    / { print gate tab substr($0, 5); any = 1; next }
+    on && NF { on = 0 }
+    END { flush() }' "$done")
+  [ -n "$rows" ] || echo "run-proofs: $done holds no shipped gate"
+else
+  echo "run-proofs: no $done, so nothing has shipped and there is nothing to re-run"
+fi
+if [ -n "$planned" ] && [ -z "$pcmds" ]; then
+  echo "run-proofs: the plan for $pgate has no proof command to run (no Proof block, or only a Manual: line), so no pass is recorded for it"
+fi
+# The plan's commands follow the shipped gates', each row marked with a gate name no done entry
+# can have (a slug holds no space).
+prows=$(printf '%s\n' "$pcmds" | G="plan $pgate" awk -v tab="$TAB" 'NF { print ENVIRON["G"] tab $0 }')
+rows=$(printf '%s\n%s\n' "$rows" "$prows" | sed '/^$/d')
+[ -n "$rows" ] || exit 0
 
 if ! sb_proof_hold run-proofs.sh; then
   echo "run-proofs: another proof run (pid $(sb_proof_running)) is live; two at once would change the tree under each other" >&2
@@ -59,7 +102,7 @@ trap 'exit 130' INT TERM HUP
 # tree: the uncommitted files and their checksums, to see what a proof left.
 tree() { sb_changed_files | while IFS= read -r f; do printf '%s %s\n' "$(sb_sum "$f")" "$f"; done; }
 
-failed= left= status=0
+failed= left= status=0 pfailed=
 while IFS="$TAB" read -r gate cmd; do
   case "$cmd" in
     MANUAL) echo "manual, not re-run: $gate"; continue ;;
@@ -71,7 +114,7 @@ while IFS="$TAB" read -r gate cmd; do
   else
     echo "FAIL: $gate: $cmd"
     tail -n 20 "$out" | sed 's/^/    /'
-    failed="$failed $gate"
+    case "$gate" in "plan "*) pfailed=1 ;; *) failed="$failed $gate" ;; esac
     status=1
   fi
   after=$(tree)
@@ -91,5 +134,21 @@ if [ -n "$failed" ]; then
   for g in $(printf '%s\n' $failed | sort -u); do
     echo "run-proofs: $g fails its proof; move it back with: ship-gate.sh --regress $g --failed \"<the failing output above>\""
   done
+fi
+if [ -n "$pfailed" ]; then
+  echo "run-proofs: $pgate, the gate in flight, fails a proof of its own plan (above), so it does not ship; fix the product, or the proof where the proof is what is wrong. This is not a regression: nothing is moved back."
+elif [ -n "$planned" ] && [ -n "$pcmds" ]; then
+  # The pass counts for ship-gate.sh only as a pass of this exact tree: the commit, with no
+  # tracked file changed, the commands as the plan lists them now, and the untracked files as
+  # they are, none of them left behind by a proof of this run.
+  if [ -n "$left" ]; then
+    echo "run-proofs: every proof of $pgate passed, but a proof left the tree changed, so the pass is not recorded; ship-gate.sh will run them itself."
+  elif key=$(sb_proofs_key "$pcmds"); then
+    rec=$(sb_proofs_record)
+    printf 'pass\t%s\t%s\n' "$pgate" "$key" > "$rec.sb-tmp" && mv "$rec.sb-tmp" "$rec"
+    echo "run-proofs: every proof of $pgate passed at ${key%% *}; ship-gate.sh takes this pass while the commit, the tree and the plan's proof commands stay as they are."
+  else
+    echo "run-proofs: every proof of $pgate passed, but a tracked file differs from the last commit (or there is no commit), so the pass is not recorded; commit first, or ship-gate.sh will run them itself."
+  fi
 fi
 exit $status

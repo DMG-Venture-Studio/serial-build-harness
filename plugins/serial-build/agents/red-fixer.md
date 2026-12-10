@@ -1,6 +1,6 @@
 ---
 name: red-fixer
-description: Fix the red findings filed in the plan's Red section, once per kind of bug, never editing a red test. Use only from /serial-build:red.
+description: Fix the red findings filed in the plan's Red section, once per kind of bug, never editing the gate's red tests. Use only from /serial-build:red.
 model: inherit
 color: green
 tools: ["Read", "Grep", "Glob", "Bash", "Write", "Edit"]
@@ -26,19 +26,32 @@ nothing but what is on disk.
 
 ## Rules you cannot bend
 
-- Never edit a red test (any file named in a `Test:` field of the Red section), the plan's Red
-  section, or any `Demoted` or `Re-pinned` line. The handoff compares each red test with the
-  content recorded for it and reopens a finding whose test changed, so editing one fixes
-  nothing.
-- If a correct fix must change a red test (an import moved, a function was renamed), do not
+- Never edit a red test of the gate in flight (any file named in a `Test:` field of the Red
+  section), the plan's Red section, or any `Demoted` or `Re-pinned` line. Such a test is pinned
+  from the moment it is filed until the gate ships: the handoff compares each with the content
+  recorded for it and reopens a finding whose test changed, so editing one fixes nothing.
+- If a correct fix must change one of those (an import moved, a function was renamed), do not
   change it. Report which test, what must change, and why; the skill runs a re-pin judgement.
-- Never edit a test that a shipped gate's proof runs: any test file named by a command in a
-  `Proof:` block of `docs/done.md`. Those prove what already shipped, and the owner alone retires
-  or regresses them. If your fix makes one fail, report it under "Shipped tests that must change",
-  naming the gate whose done entry runs it.
+- A red test of a gate that already shipped is not pinned: it is an ordinary test, yours to change
+  like any other when a correct fix forces it, under the project's normal checks, with no re-pin
+  and no word from the owner (`red-pins.sh check <path>`, in the plugin's scripts folder, says
+  which a file is). Keep what it asserts unless the fix is what changes the behaviour, and list
+  each one you changed under "Shipped red tests changed".
+- A proof a shipped gate still lists must go on passing: every command in a `Proof:` block of
+  `docs/done.md`, whatever file it runs. Never edit `docs/done.md`, and never edit a test such a
+  command runs unless that test was a red test (above). If your fix makes a proof fail and it
+  cannot be kept passing, report it under "Shipped tests that must change", naming the gate whose
+  done entry runs it: the owner alone retires a proof or moves a gate back.
 - If a finding looks wrong (its test asserts something the product should not do), do not fix
   toward it and do not touch it. Report it with your reason; only the product owner decides.
 - Do not widen the gate. A fix is ordinary product code for the findings in front of you.
+- Do not fix how a failure is worded. A red finding counts only when the product gives or serves
+  a wrong answer, loses or half-writes data, breaks one of the project's floors, leaves work in a
+  state the next run does not repair, or makes something a user depends on fail or hang. A
+  refusal that is right but reads badly (a traceback where one line was meant, a message that
+  does not name the cause) is the owner's to schedule through intake: if a finding is only that,
+  report it under "Looks wrong" as "wording only", and neither the fix nor its test grows a case
+  for the text of a message.
 - Read the threat model first: when `.claude/serial-build.json` has `threat_model` (`<path>` or
   `<path>#<anchor>`), that section says which actors and setups the project's checks defend
   against. A finding that can only happen in a setup it excludes is not yours to fix: report it
@@ -53,10 +66,12 @@ leaves their neighbours, and the next red run finds those, round after round. So
 1. Find the one place the whole class should be handled (a reader that refuses by name, a single
    validation path, one consistency check) and fix it there, not at each reported site.
 2. Write one table-driven test, in the project's own test layout and outside the red tests, that
-   enumerates the class: for configuration errors, every variable times unset, blank, malformed,
-   and wrong-but-plausible, times every entry point. It must fail before your fix and pass after.
-   Enumerate over the setups the threat model counts; a case only an excluded setup can reach is
-   not part of the class, and neither the fix nor the test grows a branch for it.
+   enumerates the class: for a write that can be cut short, every step it can stop after, times
+   every entry point that starts it, each asserting what the next run then reads. It must fail
+   before your fix and pass after. It asserts what the product does (the answer, the data, the
+   state left behind), never the wording of a message. Enumerate over the setups the threat model
+   counts; a case only an excluded setup can reach is not part of the class, and neither the fix
+   nor the test grows a branch for it.
 3. Run every red finding's `Reproduce:` command of that kind; each must pass now.
 
 ## A structural change
@@ -86,12 +101,16 @@ Return exactly this:
 ## Tests that must change
 - red-<slug>: <test path>: <what must change, and why the fix forces it>.
 
+## Shipped red tests changed
+- <test path>: the red test of <red-slug> for <gate-slug>, which shipped: <what you changed, and
+  why the fix forced it>.
+
 ## Shipped tests that must change
 - <test path>: run by the proof of <gate-slug> in docs/done.md (`<the proof command>`): <what now
   fails, and why the fix forces it>.
 
 ## Looks wrong
-- red-<slug>: <what the test asserts, and why the product should not do it>.
+- red-<slug>: <what the test asserts, and why the product should not do it; or "wording only">.
 ```
 
 Write "none" under a heading with nothing in it.

@@ -55,7 +55,7 @@ sb_checkout_top() {
 # sb_root_of PATH: as sb_find_root, except for a file in an agent's worktree
 # (<folder>/.claude/worktrees/<name>/..., where Claude Code puts a subagent's isolated checkout,
 # such as the red-breaker's). That file belongs to the project of the same path in the checkout
-# holding the worktree, so the red fence and the red lock act for that project. A session that
+# holding the worktree, so a hook acts for that project. A session that
 # itself runs in the worktree (claude --worktree) keeps the worktree's own copy.
 sb_root_of() {
   _sb_p=$1
@@ -237,11 +237,12 @@ sb_session_file() {
   printf '%s/serial-build-%s/session-%s\n' "${_sb_dir%/}" "$(id -u)" "$1"
 }
 
-# The red lock's marker, for SB_ROOT. It lives in the repository's shared .git
-# (in a folder red-guard.sh does not watch), not the temp folder, because it is
-# written by a script the session runs and read by a hook, and the two need not
-# see the same TMPDIR. Keyed by the project's physical path, so another worktree
-# of the same repository (a plan drafted ahead) is not locked. Status 1 outside git.
+# The path the red lock's marker had up to 0.18.0. Nothing takes that lock now (the red-breaker
+# works in a clone outside the project, so nobody has to be kept out of the checkout), and
+# red-guard.sh removes a marker an older version left. The path stays because the review hold,
+# the standing order, the spend record and the proof marker are kept beside it, under the same
+# key: the repository's shared .git (kept across reboots, and one per project whichever
+# worktree asks), keyed by the project's physical path. Status 1 outside git.
 sb_red_lock() {
   _sb_c=$(cd "$SB_ROOT" 2>/dev/null && cd "$(git rev-parse --git-common-dir 2>/dev/null)" 2>/dev/null && pwd -P) || return 1
   [ -n "$_sb_c" ] || return 1
@@ -375,9 +376,129 @@ sb_proof_running() {
   sb_marker_live "$_sb_m"
 }
 
-# The marker stop-checks.sh holds while it runs a checks.on_stop rule, so
-# red-guard.sh snapshot --wait can wait on the suite by its pid, which no
-# process-list pattern can match by mistake (the waiter's own command among them).
+# What a plan says, read one way everywhere. Only the plan's top block, before its first "## "
+# section, counts: a line in the demo brief or the red record that happens to look the same is not one.
+# sb_demo_by: who the plan on stdin says runs its demo, "agent" or "owner", read loosely
+# ("Demo by: agent (why)", "**Demo by:** owner"); nothing when it has no such line.
+sb_demo_by() {
+  awk '/^## / { exit } { t = tolower($0); gsub(/^[ \t*]+/, "", t) }
+    t ~ /^demo by[*]*:/ { sub(/^demo by[*]*:[* \t]*/, "", t); split(t, w, /[^a-z]/); print w[1]; exit }'
+}
+# sb_plan_proofs: the commands of the Proof block of the plan on stdin (the indented lines under
+# a line starting "Proof"), one per line.
+sb_plan_proofs() {
+  awk '/^## / { exit } /^Proof/ { on = 1; next } on && /^(    |\t)/ { sub(/^(    |\t)/, ""); print; next } on && NF { on = 0 }'
+}
+
+# sb_suite_runs CMD TEST: CMD, a red finding's reproduce command, only runs the finding's own
+# test file TEST with the project's single-file test command: "red.test_command" in SB_CFG with
+# TEST (or TEST::<one test in it>) where {file} stands, TEST being under "red.test_paths". The
+# project's suite runs every file there, so such a command proves nothing the suite does not:
+# ship-gate.sh leaves it out of the done entry. A project with no "red.test_command", a command
+# with anything more in it (a variable in front, a second command), or a test outside the test
+# paths never matches, so its reproduce command is kept. Needs SB_CFG.
+sb_suite_runs() {
+  [ -n "${2:-}" ] && [ "$2" != - ] || return 1
+  _sb_tc=$(sb_get "${SB_CFG:-}" red.test_command 2>/dev/null) || return 1
+  [ "$(sb_count "$SB_CFG" red.test_paths)" -gt 0 ] || return 1
+  printf '%s\n' "$2" | sb_filter "$SB_CFG" red.test_paths | grep -q . || return 1
+  SB_C=$1 SB_TC=$_sb_tc SB_F=$2 LC_ALL=C awk 'BEGIN {
+    tc = ENVIRON["SB_TC"]; c = ENVIRON["SB_C"]; f = ENVIRON["SB_F"]
+    i = index(tc, "{file}"); if (!i) exit 1
+    pre = substr(tc, 1, i - 1); suf = substr(tc, i + 6)
+    if (length(c) < length(pre) + length(suf) || substr(c, 1, length(pre)) != pre) exit 1
+    c = substr(c, length(pre) + 1)
+    if (substr(c, length(c) - length(suf) + 1) != suf) exit 1
+    mid = substr(c, 1, length(c) - length(suf))
+    if (mid == f) exit 0
+    if (substr(mid, 1, length(f) + 2) != f "::") exit 1
+    gsub(/\[/, "", mid); gsub(/\]/, "", mid)
+    exit (mid ~ "[^A-Za-z0-9_.:/=,+@%-]")
+  }'
+}
+# sb_red_repros PLAN: the reproduce command of each red finding in PLAN the owner did not demote,
+# in the order first found, the latest command of a finding found twice: one
+# "<red-slug><TAB>suite|proof<TAB><command>" line each, "suite" where sb_suite_runs says the
+# project's suite runs it (by the test the finding recorded, or the one it was re-pinned to),
+# "proof" where it must be kept as a proof of its own. A finding with no command is left out.
+sb_red_repros() {
+  LC_ALL=C awk -f "$SB_SCRIPTS/red-record.awk" "$1" | awk -F '\t' '
+    $1 == "DEMOTE" { dem[$2] = 1 }
+    $1 == "REPIN" { rp[$2] = $3 }
+    $1 == "FIND" { t[$3] = $4; c[$3] = $5; if (!($3 in seen)) { seen[$3] = 1; order[++n] = $3 } }
+    END { for (i = 1; i <= n; i++) { s = order[i]; if (!(s in dem) && c[s] != "-" && c[s] != "")
+      printf "%s\t%s\t%s\t%s\n", s, t[s], ((s in rp) ? rp[s] : "-"), c[s] } }' |
+  while IFS="$(printf '\t')" read -r _sb_s _sb_t _sb_r _sb_c; do
+    if sb_suite_runs "$_sb_c" "${_sb_t%@*}" || sb_suite_runs "$_sb_c" "${_sb_r%@*}"; then _sb_k=suite; else _sb_k=proof; fi
+    printf '%s\t%s\t%s\n' "$_sb_s" "$_sb_k" "$_sb_c"
+  done
+}
+# sb_gate_proofs PLAN: every command that must pass before the gate of PLAN ships, one per line:
+# its Proof block's, then each red finding's reproduce command that is a proof of its own
+# (sb_red_repros). ship-gate.sh runs exactly these, and run-proofs.sh --plan records a pass of
+# exactly these, so the two never disagree on what "every proof" is.
+sb_gate_proofs() {
+  { sb_plan_proofs < "$1"; sb_red_repros "$1" | awk -F '\t' '$2 == "proof" { print $3 }'; } | sed '/^$/d; /^-$/d'
+}
+
+# The record run-proofs.sh --plan leaves when every proof of the gate in flight passed, so
+# ship-gate.sh need not run them a second time on the same commit. It is one line,
+# "pass<TAB><gate><TAB><key>", in the state folder beside red-status.sh's remembered verdicts.
+# It is only ever a pass: a run removes it before it starts and writes it only at its end, so a
+# run that failed, died, or was made while a service was still starting leaves nothing behind
+# to be believed later (the fault of a verdict remembered from a bad moment).
+sb_proofs_record() { printf '%s/proofs-passed\n' "$(sb_state_dir)"; }
+# sb_proofs_key CMDS: what a pass of the commands CMDS stands for, as
+# "<commit> <checksum of CMDS> <checksum of every file git does not track and does not ignore>".
+# Status 1, printing nothing, where no pass can be recorded or believed: outside git, with no
+# commit, or while any tracked file in the checkout differs from the commit (staged or not, in
+# this project or beside it), since that tree is one no commit names. A new commit, a proof
+# command added, dropped, reordered or reworded, and a file that appeared, changed or went all
+# give another key. What git ignores (a dependency folder, a database's files) is not seen: after
+# a change there, run the proofs again.
+sb_proofs_key() {
+  _sb_top=$(git -C "$SB_ROOT" rev-parse --show-toplevel 2>/dev/null) || return 1
+  _sb_h=$(git -C "$SB_ROOT" rev-parse -q --verify HEAD 2>/dev/null) || return 1
+  [ -z "$(git -C "$_sb_top" status --porcelain --untracked-files=no 2>/dev/null | head -n 1)" ] || return 1
+  _sb_u=$(cd "$_sb_top" && git -c core.quotePath=false ls-files --others --exclude-standard 2>/dev/null |
+    grep -v -e '\.claude/worktrees/' -e '\.claude/settings\.local\.json$' -e '^\.DS_Store$' -e '/\.DS_Store$' | LC_ALL=C sort |
+    while IFS= read -r _sb_f; do printf '%s %s\n' "$(sb_sum "$_sb_f")" "$_sb_f"; done | sb_hash)
+  printf '%s %s %s\n' "$_sb_h" "$(printf '%s\n' "$1" | sb_hash)" "$_sb_u"
+}
+
+# Stages. The roadmap groups its gates under "## Stage: <name>" headings. When ship-gate.sh ships
+# the last gate of a stage (no gate left under the heading, written out or on a Later line), the
+# gate's done entry carries "Stage demo owed: <name>": the owner runs one demo of the whole stage
+# on the running product, and ship-gate.sh --stage-demo records it as an entry carrying
+# "Stage demo: <name>". The "regressions" stage, which only holds gates moved back, has none.
+# sb_stage_open NAME [EXCEPT]: the roadmap still holds a gate of the stage NAME, other than the
+# gate EXCEPT.
+sb_stage_open() {
+  [ -f "$SB_ROOT/docs/roadmap.md" ] && awk -v h="## Stage: $1" -v x="${2:-}" '
+    /^(```|~~~)/ { fence = !fence } fence { next }
+    /^## / { on = ($0 == h); later = 0; next }
+    !on { next }
+    /^### / { later = 0; if (substr($0, 5) != x) f = 1; next }
+    { t = tolower($0); gsub(/^[ \t*]+/, "", t) }
+    t ~ /^later[ \t]*(\([^)]*\))?[ \t]*:/ { later = 1; next } /^#/ { later = 0 }
+    later && /^- [a-z0-9][a-z0-9-]*: / { s = substr($0, 3); sub(/:.*/, "", s); if (s != x) f = 1 }
+    END { exit !f }' "$SB_ROOT/docs/roadmap.md"
+}
+# sb_stages_owed: the stages whose demo the owner owes, one name per line, in the order their
+# last gates shipped: marked owed in docs/done.md with no demo of the stage recorded after it,
+# and no gate back in the roadmap under the stage (a stage given a new gate waits for that one).
+sb_stages_owed() {
+  [ -f "$SB_ROOT/docs/done.md" ] || return 0
+  awk '/^Stage demo owed: / { n = substr($0, 18); if (!(n in o)) ord[++k] = n; o[n] = 1 }
+    /^Stage demo: / { o[substr($0, 13)] = 0 }
+    END { for (i = 1; i <= k; i++) if (o[ord[i]]) print ord[i] }' "$SB_ROOT/docs/done.md" |
+  while IFS= read -r _sb_s; do sb_stage_open "$_sb_s" || printf '%s\n' "$_sb_s"; done
+}
+
+# The marker stop-checks.sh holds while it runs a checks.on_stop rule, so a
+# script can wait on the suite by its pid, which no process-list pattern can
+# match by mistake (the waiter's own command among them). Nothing waits on it
+# now: the red snapshot did, while a cache the suite wrote could void a red run.
 sb_suite_marker() { printf '%s/stop-suite\n' "$(sb_state_dir)"; }
 sb_suite_running() { sb_marker_live "$(sb_suite_marker)"; }
 
@@ -398,7 +519,7 @@ sb_marker_live() {
 }
 
 # sb_outside_project PATH: PATH is absolute and lies outside SB_ROOT, the
-# repository's top, and its shared .git, so writing it cannot void a red run.
+# repository's top, and its shared .git, so writing it changes nothing in the project.
 sb_outside_project() {
   case "$1" in /*) ;; *) return 1 ;; esac
   # A symlink is judged by where it points, which the caller cannot see here.
@@ -468,6 +589,88 @@ sb_task_shapes() {
     /^[ \t]*([-*+]|[0-9]+[.)])?[ \t]*\[[ \txX]*\]/ && !match($0, re) { print NR "\t" $0 }'
 }
 
+# sb_plan_questions [OPENFILE]: the questions a plan or a plan draft (stdin) puts to the owner in
+# its top block, as tab-separated rows, so the script that decides whether a standing order may
+# approve a draft (next-step.sh) and the one that records what was taken (advance.sh) read them
+# the same way. OPENFILE is the project's docs/open.md, where a blocking question's text lives.
+#
+#   LIST  blocking|new                        the list is there ("Blocking open questions:",
+#                                             "New open questions ...")
+#   ASK                                       an "Ask first" line
+#   Q     blocking|new  <slug or ->  take|stop  <why it stops, or ->  <its recommendation, or ->
+#
+# A question is "take" only on positive proof: its slug can be read, its text (the bullet for a
+# new question, its docs/open.md section for a blocking one) carries "Recommendation:" followed
+# by words, and nowhere says "Owner only (" or "Owner only:", the marker for a question no
+# recommendation settles (spend beyond the budget, something destroyed or not undoable, a floor).
+# A list that is there but says neither "none" nor a question that can be read is a "stop" row.
+sb_plan_questions() {
+  awk -v openf="${1:-}" '
+    function asked(s) { s = tolower(s); gsub(/^[ \t*]+/, "", s); return s ~ /^ask first([:*]|$)/ }
+    function clean(s) { gsub(/[*`]/, "", s); gsub(/\t/, " ", s); sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
+    function isnone(v) { return tolower(v) ~ /^none([^a-z0-9-]|$)/ }
+    # rec TEXT: the recommendation TEXT carries, to the end of its paragraph; empty for none.
+    function rec(s,   r, i) {
+      if (!match(tolower(s), /recommendation:/)) return ""
+      r = substr(s, RSTART + RLENGTH); i = index(r, "\n\n"); if (i) r = substr(r, 1, i - 1)
+      gsub(/\n/, " ", r); sub(/^[ \t]+/, "", r); sub(/[ \t]+$/, "", r); return r
+    }
+    function row(kind, slug, text,   r, why) {
+      r = rec(text)
+      if (tolower(text) ~ /owner only[ \t]*[(:]/) why = "it is marked Owner only"
+      else if (r == "") why = "it carries no recommendation"
+      else if (slug == "-") why = "its slug cannot be read"
+      printf "Q\t%s\t%s\t%s\t%s\t%s\n", kind, slug, (why == "" ? "take" : "stop"), (why == "" ? "-" : why), (r == "" ? "-" : r)
+    }
+    function flush(   slug) {
+      if (cur == "") return
+      slug = "-"; if (match(cur, /^[a-z0-9][a-z0-9-]*:/)) slug = substr(cur, 1, RLENGTH - 1)
+      row("new", slug, cur); cur = ""; read = 1
+    }
+    BEGIN {
+      if (openf != "") while ((getline l < openf) > 0) {
+        if (l ~ /^## /) { s = substr(l, 4); isopen[s] = 1; continue }
+        if (s != "") { gsub(/[*`\t]/, " ", l); sub(/[ \t]+$/, "", l); otext[s] = otext[s] l "\n" }
+      }
+    }
+    /^## / { body = 1 }
+    body { next }
+    { t = clean($0) }
+    innew && !NF { next }
+    innew && /^[ \t]*[-+*][ \t]+/ { flush(); cur = $0; sub(/^[ \t]*[-+*][ \t]+/, "", cur); cur = clean(cur); if (isnone(cur)) { cur = ""; read = 1 } next }
+    innew && /^[ \t]/ && cur != "" { cur = cur " " t; next }
+    innew { flush(); innew = 0 }
+    inblk && /^[ \t]+[^ \t]/ { blk = blk " " t; next }
+    inblk { inblk = 0 }
+    t ~ /^Blocking open questions:/ { haveb = 1; blk = t; sub(/^[^:]*:[ \t]*/, "", blk); inblk = 1; next }
+    t ~ /^New open questions/ {
+      haven = 1; innew = 1; v = t
+      if (v ~ /:/) sub(/^[^:]*:[ \t]*/, "", v); else v = ""
+      if (isnone(v)) read = 1; else if (v != "") { cur = v; flush() }
+      next
+    }
+    asked($0) { ask = 1 }
+    END {
+      flush()
+      if (haveb) {
+        print "LIST\tblocking"
+        if (!isnone(blk)) {
+          n = split(blk, item, /[,;]/)
+          for (i = 1; i <= n; i++) {
+            x = item[i]; sub(/^[ \t]+/, "", x)
+            if (match(x, /^[a-z0-9][a-z0-9-]*/)) { x = substr(x, 1, RLENGTH); if (x in isopen) { found++; row("blocking", x, otext[x]) } }
+          }
+          if (!found) print "Q\tblocking\t-\tstop\tit names no question that is open in docs/open.md\t-"
+        }
+      }
+      if (haven) {
+        print "LIST\tnew"
+        if (!read) print "Q\tnew\t-\tstop\tthe list says neither none nor a question that can be read\t-"
+      }
+      if (ask) print "ASK"
+    }'
+}
+
 # sb_hash: a short checksum of stdin.
 sb_hash() {
   cksum | awk '{print $1 "-" $2}'
@@ -494,7 +697,8 @@ sb_run_rule() {
 # subfolder of a larger repository and in a repository with no commits yet.
 # Names with a newline in them are not supported.
 # Agents' worktrees (.claude/worktrees/) and Claude Code's per-user permission
-# file (.claude/settings.local.json) are never part of the project's changes.
+# file (.claude/settings.local.json) are never part of the project's changes, and neither
+# is a new file the driver left untracked by rule (sb_drop_aside).
 sb_changed_files() {
   (
     cd "$SB_ROOT" || exit 0
@@ -505,7 +709,29 @@ sb_changed_files() {
       git -c core.quotePath=false diff --no-renames --name-only -z --relative -- . "$SB_NOT_WORKTREES" "$SB_NOT_LOCAL"
     fi
     git -c core.quotePath=false ls-files -z --others --exclude-standard -- . "$SB_NOT_WORKTREES" "$SB_NOT_LOCAL"
-  ) 2>/dev/null | tr '\0' '\n' | sed '/^$/d' | sb_drop_local | LC_ALL=C sort -u
+  ) 2>/dev/null | tr '\0' '\n' | sed '/^$/d' | sb_drop_local | sb_drop_aside | LC_ALL=C sort -u
+}
+# The new files the driver left untracked by rule, for SB_ROOT, beside the red lock for the same
+# reasons as the order: one path from the project root per line. A commit session of advance.sh
+# was shown the file and did not commit it (it is not the gate's work: a tool's or a demo's own
+# output, a scratch file), or it is in the inbox; so it stays where it is, is never deleted or
+# ignored, and stops counting as the project's uncommitted work.
+sb_aside_file() {
+  if _sb_o=$(sb_red_lock); then printf '%s/left-untracked-%s\n' "${_sb_o%/*}" "${_sb_o##*/red-lock-}"; else printf '%s/left-untracked\n' "$(sb_state_dir)"; fi
+}
+# sb_drop_aside: drops from a path list (stdin, relative to SB_ROOT) each file that is recorded
+# as left alone and is still untracked, whatever its content now (a tool's output is rewritten by
+# every run). One that git now tracks, because someone added it, counts again.
+sb_drop_aside() {
+  _sb_a=$(sb_aside_file)
+  if [ ! -s "$_sb_a" ]; then cat; return 0; fi
+  # Only a path the record names is looked at, so thousands of other new files cost nothing.
+  _sb_in=$(cat)
+  _sb_drop=$(printf '%s\n' "$_sb_in" | grep -xF -f "$_sb_a" | while IFS= read -r _sb_p; do
+    git -C "$SB_ROOT" ls-files --error-unmatch -- "$_sb_p" >/dev/null 2>&1 || printf '%s\n' "$_sb_p"
+  done)
+  if [ -z "$_sb_drop" ]; then printf '%s\n' "$_sb_in"; else printf '%s\n' "$_sb_in" | grep -vxF -e "$_sb_drop"; fi | sed '/^$/d'
+  return 0
 }
 # Drops agent worktrees and the per-user permissions file from a path list; git
 # pathspec exclusions miss a folder it has collapsed into one entry.
@@ -515,6 +741,38 @@ sb_drop_local() {
 }
 SB_NOT_WORKTREES=':(exclude).claude/worktrees'
 SB_NOT_LOCAL=':(exclude).claude/settings.local.json'
+
+# sb_tracked_changes [COMMIT]: the files git tracks under SB_ROOT whose content in the working
+# tree differs from COMMIT (default HEAD), one per line, relative to SB_ROOT. An untracked file
+# is never listed, ignored or not, so a tool cache or a stray file is not a change.
+sb_tracked_changes() {
+  (cd "$SB_ROOT" && git -c core.quotePath=false diff --no-renames --name-only -z --relative "${1:-HEAD}" -- . "$SB_NOT_WORKTREES" "$SB_NOT_LOCAL") 2>/dev/null |
+    tr '\0' '\n' | sed '/^$/d' | sb_drop_local | LC_ALL=C sort -u
+}
+# sb_drop_caches: drops from a path list what a test run or a tool leaves behind, whether or not
+# the project ignores it: Python, Node and coverage caches, virtual environments, editor litter.
+sb_drop_caches() {
+  LC_ALL=C awk '{
+    n = split($0, part, "/")
+    for (i = 1; i <= n; i++) {
+      p = part[i]
+      if (p ~ /^(__pycache__|node_modules|htmlcov|coverage\.xml|\.venv|\.tox|\.nox|\.DS_Store|\.hypothesis|\.nyc_output)$/) next
+      if (p ~ /^\.[A-Za-z0-9_-]*cache$/ || p ~ /^\.coverage(\..*)?$/ || p ~ /\.(pyc|pyo)$/) next
+    }
+    print
+  }'
+}
+# The marker red-guard.sh leaves in the .git of each clone it cuts for a red-breaker: the
+# project's physical path, then the commit the clone was cut at.
+SB_CLONE_MARK=serial-build-red-clone
+# sb_red_clone PATH: the top of the red-breaker's clone PATH lies in. Status 1 when PATH is in no
+# such clone (the project itself, a worktree of it, anywhere else).
+sb_red_clone() {
+  _sb_d=$1
+  while [ ! -d "$_sb_d" ]; do _sb_d=$(dirname "$_sb_d"); done
+  _sb_t=$(sb_checkout_top "$(cd "$_sb_d" && pwd -P)") || return 1
+  [ -f "$_sb_t/.git/$SB_CLONE_MARK" ] && printf '%s\n' "$_sb_t"
+}
 
 # sb_filter FLAT PREFIX: prints the lines of stdin (paths) that match one of the
 # patterns in the array at PREFIX, in one awk pass however many paths there

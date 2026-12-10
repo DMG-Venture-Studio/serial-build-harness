@@ -2,7 +2,8 @@
 # status.sh: where everything in the project stands, in the four places a product update or a
 # roadmap update asks about: in production (by release), staged (accepted, on staging, not in
 # production, and why), in flight (the gate being built, its step and what it waits on), and the
-# backlog; then the open questions and what is billing. One read of the ledger and git, through
+# backlog; then the open questions, what is billing, and a finished stage whose demo the owner
+# still owes. One read of the ledger and git, through
 # gate-items.sh, so the answer is the same one the GitHub and Plane mirrors show.
 #
 #   status.sh [project root]
@@ -64,4 +65,7 @@ printf 'Third-party spend recorded (services, infrastructure, paid APIs): $%s.%s
 if sb_order_live; then
   printf 'Standing order: build until %s (given %s).\n' "$SB_ORDER_GATE" "$SB_ORDER_DATE"
 fi
+# A finished stage whose demo the owner has not run: it holds no gate, so nothing above shows it.
+owed=$(sb_stages_owed | awk '{ printf "%s%s", (NR > 1 ? "; " : ""), $0 }')
+[ -z "$owed" ] || printf 'Stage demo owed by %s, every gate of the stage having shipped: %s. It holds no gate; /serial-build:demo-brief stage <name> writes its brief.\n' "${name:-the owner}" "$owed"
 exit 0

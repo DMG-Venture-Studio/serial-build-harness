@@ -5,14 +5,16 @@
 # serial-build/draft-<gate> (serial-build/<folder>/draft-<gate> for a project in
 # a subfolder of its repository, so two projects' drafts never share a branch),
 # in a worktree outside the project, so nothing the
-# draft session writes reaches the project, the red guard, or the red lock. The
+# draft session writes reaches the project. The
 # owner approves it, as any plan, when /serial-build:gate takes it.
 #
 #   start <gate>          cuts the branch at HEAD and its worktree, and prints the
 #                         command that launches the draft session there
 #   save <gate> [file]    commits the draft (default: docs/plan.md in the draft
 #                         worktree) on the branch, recording the commit it was
-#                         reviewed against
+#                         reviewed against. Refuses a draft that says "Demo by:
+#                         agent" with no command in its Proof block: such a gate
+#                         is accepted on its proofs alone
 #   status <gate>         exit 0 and the base commit when a draft is saved; 1 when
 #                         there is none; 2 when one is started but not saved
 #   delta <gate>          what changed in the project since the draft's base that
@@ -45,7 +47,7 @@ SB_ROOT=$(pwd -P)
 # one. Run from any other checkout (the project may itself be a linked
 # worktree), act for that checkout.
 # Where each draft came from is kept in .git/serial-build/ (shared by every
-# worktree, and not a file the red guard watches; .git/config is).
+# worktree).
 prefix=$(git rev-parse --show-prefix)
 meta="$(cd "$(git rev-parse --git-common-dir)" && pwd -P)/serial-build"
 case "$(git symbolic-ref -q --short HEAD 2>/dev/null)" in
@@ -83,6 +85,10 @@ case "$mode" in
     file=${3:-"$wt/$draftpath"}
     [ -f "$file" ] || refuse "no draft at $file"
     [ "$(awk '/^# /{print substr($0, 3); exit}' "$file")" = "$gate" ] || refuse "$file is not a plan for $gate (its first line must be \"# $gate\")"
+    # A gate nobody demos is accepted on its Proof block alone, so a draft of one must fill it.
+    if [ "$(sb_demo_by < "$file")" = agent ] && [ -z "$(sb_plan_proofs < "$file")" ]; then
+      refuse "$file says Demo by: agent, and its Proof block holds no command; such a gate has no demo and is accepted on its proofs, so put the commands that show its acceptance sentence on the running product in the Proof block, or make it Demo by: owner"
+    fi
     base=$(base_of); [ -n "$base" ] || base=$(git rev-parse "$branch")
     [ "$file" = "$wt/$draftpath" ] || cp "$file" "$wt/$draftpath" || refuse "could not copy $file into the draft worktree"
     git -C "$wt" add -- "$draftpath" && git -C "$wt" commit -q -m "Draft plan: $gate

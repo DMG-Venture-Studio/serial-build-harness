@@ -46,8 +46,8 @@ While gate N is in red, demo, or handoff, draft gate N+1, the next written-out r
 the active one:
 
 1. From the project, `plan-draft.sh start <gate-slug>` cuts a branch and a worktree outside the
-   project and prints the command that launches the draft session there in the background. A
-   session outside the project folder cannot void a red run or hit the red lock.
+   project and prints the command that launches the draft session there in the background, so
+   the draft touches no file of the gate in flight.
 2. In that session ("$ARGUMENTS" is `--draft <gate-slug>`): skip the rest of step 1 entirely
    (the plan there is gate N's, and the draft's status reads "in progress" because this session
    is the one making it). Run steps 2 to 4 for the named gate without plan mode (nobody is
@@ -61,8 +61,19 @@ N's demo or right after, or through their standing order (below).
 
 **Approving under a standing order (`--by-order`).** The driver runs this when the owner has
 told it to build until a later gate and `next-step.sh` shows the step `approve`: a saved draft
-that names no blocking open question, no new open question, and no "Ask first" line. Take the
-draft as above, including the one review pass on a delta. When that pass finds the delta changed
+with no "Ask first" line whose blocking and new open questions are none, or each carry a
+recommendation and no `Owner only` marker (the step's `why:` line names those). Take the
+draft as above, including the one review pass on a delta.
+
+Each question the step names is taken on its recommendation: write the plan so it builds what
+the recommendation says (a task that waited on the question now says what to build), and still
+add each new open question to `docs/open.md` under its slug, as on any approval, ending its
+entry, and the entry of a blocking question that was taken, with the line "Taken at approval of
+<gate-slug> under the standing order of <the order's date>, on its recommendation; the owner
+has not answered it." The question stays in `docs/open.md` until the owner confirms or overrules
+it through `/serial-build:intake`. Do not write the plan's `Taken:` lines or touch its
+`Blocking open questions:` line: the driver writes both from the draft once this session ends,
+in a commit of its own, so the record of what was taken is made by code. When that pass finds the delta changed
 what the plan decides (a decision the draft took no longer fits the code or records it was drafted
 against), judge the change by its effect, not by where it is:
 
@@ -134,16 +145,48 @@ Tried to break (the red lane attempts at least these):
 Blocking open questions: <slugs, each with what it is> | none
 
 New open questions (written to docs/open.md on approval):
-- <slug>: <the question, why it matters, a recommendation> | none
+- <slug>: <the question, why it matters>. Recommendation: <what to do, and why> | none
 ```
 
-`Demo by:` proposes who runs the whole demo; the owner decides by approving the plan, and may
-flip it. Propose `agent` only when nothing in the demo needs a person's judgement: no screen or
-UI, no design, wording or flow to judge by feel, no conversation with an agent or model. That is
-usually an early or programmatic gate (a command, a library, an API, a data pipeline), whose
-every step has an exact output to check. Then a newcomer agent runs the demo, break step
-included, and the owner accepts on its report. Otherwise propose `owner`: the agent still runs
-the mechanical steps, and the owner runs only the ones that need them. When unsure, `owner`.
+A question's recommendation is written after the word `Recommendation:`, in its bullet here and
+in its `docs/open.md` section, because a script reads it: under the owner's standing order a
+draft whose every question carries one is approved without them, each taken as recommended and
+recorded as taken. Leave the word out only when there is honestly nothing to recommend; that
+question stops the driver for the owner. Mark a question no recommendation may settle with
+`Owner only (<spend | destructive | floor>): <why>` in the same bullet or section: its answer
+spends third-party money beyond the standing allowance or the order's budget, deletes or
+overwrites something that cannot be put back, or touches a floor (a hard rule in the project's
+CLAUDE.md, or a safety, privacy or legal line). It stops for the owner whatever it recommends.
+When unsure whether a question is one of those, mark it.
+
+`Demo by:` proposes whether the gate has a demo at all; the owner decides by approving the plan,
+and may flip it. Propose `agent` only when nothing about the gate needs a person's judgement: no
+screen or UI, no design, wording or flow to judge by feel, no conversation with an agent or model.
+That is usually an early or programmatic gate (a command, a library, an API, a data pipeline),
+whose every step has an exact output to check. Such a gate has no demo brief and no demo-runner
+run: it is accepted by script once the red lane's record is clear and every command in its Proof
+block passes, and its done entry says so and that the owner did not run it. Otherwise propose
+`owner`: the demo-runner agent runs the mechanical steps, and the owner runs only the ones that
+need them and says the acceptance sentence. When unsure, `owner`. Either way the owner runs one
+demo of each roadmap stage, once its last gate has shipped.
+
+**A `Demo by: agent` plan puts the live commands in its Proof block.** With no demo, the Proof
+block is the only thing that shows the gate working, so it carries what the demo would have held:
+the commands that show the acceptance sentence on the running product, started the way a user
+would start it, each with an exact result a command can check, and the gate's Break it: step as
+a command that passes only when the product refuses the broken input (for example
+`! tally broken.csv`, or a test that asserts the refusal and its message). A unit test of an
+inner function is not a live command; neither is one that only checks a file exists. Every later
+handoff re-runs them, so each is repeatable and leaves the tree as it found it. The plan
+checks refuse such a plan with no command in its Proof block (`check-canon.sh`, and
+`plan-draft.sh save` for a draft), and `Manual:` is not a way round it: steps only a person can
+run mean the demo is the owner's. In such a plan the demo task above reads instead:
+
+```
+- [ ] Run every command of the Proof block on the running product, the break step's included,
+      and fix what the run shows. Stop the dev stack and every process it started before the
+      next task.
+```
 
 Every attack on the "Tried to break" list is one that can happen in a setup the project counts:
 when `.claude/serial-build.json` has `threat_model`, read that section, and leave off any attack
@@ -151,7 +194,7 @@ that needs a setup it excludes. The red lane must attempt every listed attack, s
 one buys a run that can only end in an intake item.
 
 Tasks only. Plan mode cannot write files, so a design question that comes up is drafted in the
-"New open questions" list (what it is, why it matters, a recommendation) and referenced from the
+"New open questions" list (what it is, why it matters, `Recommendation:` and what you recommend) and referenced from the
 task by its slug instead of being resolved inline; step 5 writes it to `docs/open.md`.
 
 Steps 2 to 4 never call AskUserQuestion; the owner reads the plan once, at step 5. A "Decide by
@@ -167,7 +210,8 @@ The demo task sits before the red task on purpose. Running the demo is what find
 stop a demo (a command that does not start, a stale pid file, a refusal that is not an error), and
 fixing them before red means the red lane attacks code that has already survived a real run.
 After red is clear, `/serial-build:demo-brief` re-runs only the brief's commands to refresh its
-facts. The demo cannot run while the red lane runs: the dev stack writes ignored files the red
+facts (for a gate the owner demos; a `Demo by: agent` gate goes straight from a clear red record
+to its proofs). The demo cannot run while the red lane runs: the dev stack writes ignored files the red
 guard watches, which would void the run. Every QA
 line in the gate becomes a task and a command in the Proof block, because the ship-gate script
 runs those commands before the gate can ship and `docs/done.md` re-runs them at every handoff.
@@ -185,6 +229,10 @@ three to five attack questions specific to this gate (what would make it fail it
 contradicts a record, what would not build). Tell it it may copy the repository into a scratch
 folder and try the risky parts, and must measure rather than assume.
 
+Ask the reviewer, too, whether any question on the draft's lists should carry `Owner only` and
+does not (spend beyond the allowance, something destroyed or not undoable, a floor): under a
+standing order that marker is all that keeps such a question in front of the owner.
+
 Ask the reviewer one more question for every item the gate builds: does the demo or the
 acceptance sentence need this item? An item neither needs (supporting tooling: a consistency
 check, a pre-deploy script's error handling, extra startup checks) moves to a later gate, by
@@ -193,6 +241,14 @@ in the draft; or it stays, listed under "Supporting" with the reason it cannot w
 attacks the acceptance sentence's surface first and the Supporting items after. In a measured gate
 none of nineteen red findings were against the acceptance sentence: all were in tooling the plan
 had bundled with it, and the red rounds went there.
+
+For a draft that says `Demo by: agent`, ask the reviewer one more, and tell it to run the
+commands: does the Proof block really show the acceptance sentence? With no demo, those commands
+are all that accepts the gate. The reviewer checks that each clause of the sentence has a command
+that would fail if the clause were false, that the commands run the product the way a user would
+(not an inner function or a mock), that the break step is among them as a command that passes
+only on a correct refusal, and that nothing in the sentence needs a person to judge; a clause no
+command shows is a major finding, and a sentence that needs judgement means `Demo by: owner`.
 
 Fold in every accepted finding; the reviewer lists findings that need a setup outside the
 project's threat model unscored, under "For intake", and those are never folded (they go to
@@ -218,13 +274,18 @@ Commit it per the project's commit policy, as "Plan: <gate-slug>, <what it build
 
 Then name the next step in one line, to run after `/clear` or in a new session, since the plan
 holds everything the builder needs: "next: `/clear`, then build `docs/plan.md`". Name the driver
-beside it: `/serial-build:advance` builds the plan, runs the red lane and refreshes the demo brief,
-each in a fresh headless session, and stops when it needs the owner.
+beside it: `/serial-build:advance` builds the plan, runs the red lane and refreshes the demo brief
+(or, for a `Demo by: agent` gate, runs its proofs and ships it), each in a fresh headless
+session, and stops when it needs the owner.
 
 ## When the gate ships
 
-A gate is done when the owner has run its demo, including its break step, and said its acceptance
-sentence; a report, a test, or a green check never accepts it. `/serial-build:handoff` ships it
-through the ship-gate script, which refuses while the red lane's record is not clear or a proof
-fails, then writes the done entry, removes the gate from the roadmap, files the plan verbatim as a
-decision source, and removes `docs/plan.md`.
+A gate the owner demos is done when they have run its demo, including its break step, and said its
+acceptance sentence; a report, a test, or a green check never accepts it. A gate whose approved
+plan says `Demo by: agent` is done when the red lane's record is clear and every command in its
+Proof block passes, which the ship-gate script decides; no demo is run. `/serial-build:handoff`
+ships either through that script, which refuses while the red lane's record is not clear or a
+proof fails, then writes the done entry, removes the gate from the roadmap, files the plan
+verbatim as a decision source, and removes `docs/plan.md`. When the gate was the last of its
+roadmap stage, the entry says the stage's demo is owed: the owner runs one demo of the whole
+stage (`/serial-build:demo-brief stage <name>` writes its brief), which holds no later gate.

@@ -1,10 +1,11 @@
 ---
 name: demo-brief
-description: Write a built, red-checked gate's demo brief from the project's own facts and have a newcomer agent run it. Use when a gate is about to go to the owner for acceptance.
-argument-hint: Optional gate slug, default the gate in docs/plan.md
+description: Write a built, red-checked gate's demo brief from the project's own facts and have a newcomer agent run it, or a finished stage's demo brief. Use when a gate is about to go to the owner for acceptance, or a stage's last gate has shipped.
+argument-hint: Optional gate slug, default the gate in docs/plan.md; or "stage <name>" for the demo of a finished roadmap stage
 ---
 
-Gate asked for: "$ARGUMENTS" (empty means the gate in docs/plan.md, else the first roadmap gate).
+Asked for: "$ARGUMENTS" (empty means the gate in docs/plan.md, else the first roadmap gate;
+"stage <name>" means the demo of that finished stage, under "A stage's demo" below).
 
 Which project: the folder holding `.claude/serial-build.json` that the working folder is in. In
 a session started above it (a monorepo's root), `cd` into that folder first, because the plugin's
@@ -25,12 +26,18 @@ reader meets it, whether a flow feels clunky, and any conversation with an agent
 answers vary. The demo-runner agent, which never built the gate and reads nothing but the brief,
 runs the mechanical steps; the owner runs the rest.
 
-The plan's top block says who runs the whole demo. `Demo by: agent` means the owner agreed, when
-they approved the plan, that the gate needs no judgement of theirs (an early or programmatic gate:
-no UI, no agent to talk to, nothing judged by feel), so the demo-runner runs every step, break
-step included, and the owner accepts on its report. `Demo by: owner`, or no line, means the owner
-runs the steps that need them. Never change that line yourself; it is the owner's call, and an
-unattended run that changes it stops for them.
+The plan's top block says whether the gate has a demo. `Demo by: owner`, or no line, means the
+owner runs the steps that need them, and this skill is for that gate. `Demo by: agent` means the
+owner agreed, when they approved the plan, that the gate needs no judgement of theirs (an early or
+programmatic gate: no UI, no agent to talk to, nothing judged by feel): **it has no demo brief
+and no demo-runner run.** Its Proof block carries the live commands, and it is accepted by script
+once the red lane's record is clear and every one of them passes. Asked for such a gate, write no
+brief and launch no agent (`next-step.sh mark-brief` and `mark-agent-demo` refuse it): say so in
+one line and name the step `sh "${CLAUDE_PLUGIN_ROOT}/scripts/next-step.sh"` shows, which is
+`/serial-build:handoff --by-proof` once the red lane is clear. Never change that line yourself;
+it is the owner's call, and an unattended run that changes it stops for them. An owner who wants
+to demo such a gate after all says so, the line becomes `Demo by: owner` on their words, and this
+skill then runs as for any gate they demo.
 
 ## When it runs
 
@@ -39,8 +46,8 @@ Twice per gate, and the second run is cheap:
 - **Draft, before red.** The plan's demo task (it sits before the red task) runs the demo end to
   end, writes the brief under `## Demo brief` in `docs/plan.md`, and fixes what the run shows.
   This is where the bugs that stop a demo surface, while fixing them still costs one commit and
-  not another red round. Stop the dev stack and every process it started afterwards: the red
-  guard watches ignored files, and a daemon still writing into the project voids the red run.
+  not another red round. The dev stack may stay up for the red run: the red-breaker agent works
+  in its own clone, and nothing written into the project can void its run.
 - **Refresh, after red is clear.** Re-run only the commands the drafted brief states, so every
   fact is computed now, and update any fact that moved. The brief the owner reads is this
   refreshed one. If there is no drafted brief, do the steps below in full. End the refresh with
@@ -53,9 +60,8 @@ Twice per gate, and the second run is cheap:
 ## The agent demo
 
 After the refresh is marked and committed, launch the `demo-runner` agent with the path of
-`docs/plan.md`, and tell it which steps to run: "Checked for you", plus "Try to break it" when the
-plan says `Demo by: agent`. It gets nothing else: no summary of the build, no hint of what
-should pass. Then:
+`docs/plan.md`, and tell it which steps to run: "Checked for you". It gets nothing else: no
+summary of the build, no hint of what should pass. Then:
 
 1. Write its report, verbatim, under `## Agent demo` in `docs/plan.md` (after the brief, before
    `## Red`), replacing any earlier report.
@@ -87,9 +93,9 @@ block, which the scripts read.
      command or action and the exact thing that passes. The demo-runner runs these; the owner
      reads its report.
    - **What to do**: only the steps that need the owner, numbered, at most five, each saying what
-     to judge. Write "none" when the plan says `Demo by: agent`. Never a step that re-checks what
-     a step above, or a proof command, already checks: the owner is not a test runner, and a
-     brief full of such steps is how a demo turns into pedantry.
+     to judge. Never a step that re-checks what a step above, or a proof command, already checks:
+     the owner is not a test runner, and a brief full of such steps is how a demo turns into
+     pedantry.
    - **What to look for**: one bullet per thing the gate is about, what a pass looks like and what
      a failure looks like.
    - **Try to break it**: the gate's Break it: step, as numbered actions, and what a correct
@@ -115,11 +121,47 @@ question, it becomes an open question through `/serial-build:intake`. If their b
 it, that is a red finding: write the failing test through `/serial-build:red`. Never paraphrase a
 verdict into a stronger claim than the owner made.
 
+## A stage's demo
+
+The roadmap groups its gates under `## Stage: <name>` headings. When the last gate of a stage
+ships, the owner owes one demo of the whole stage on the running product: gates accepted on their
+proofs were never run by a person, and gates that each passed alone can still fail to add up to
+what the stage promised. `sh "${CLAUDE_PLUGIN_ROOT}/scripts/next-step.sh"` shows the step
+`stage-demo` (and `next-step.sh owed` lists every stage owed). It holds no gate: the next
+stage's gates are planned and built meanwhile.
+
+Asked for `stage <name>`, write one brief for the stage, in the shape step 3 of "Steps" gives, to
+`docs/decisions/sources/stage-demo-<stage-slug>-<YYYY-MM-DD>.md` (the stage's name in lower
+case, anything but letters and digits as hyphens), headed `# Stage demo: <name>`:
+
+1. Read the stage's shipped gates: the entries of `docs/done.md` whose `Stage:` line names it,
+   and for each the plan as shipped, which its `Plan:` line names (its Acceptance sentence, its
+   Proof block, its `Demo by:` line, its demo brief where it had one). Read the stage's `Goal:`
+   line in `docs/roadmap.md`: that sentence is what the owner is asked to say is true.
+2. Draw the steps from the gates' own live commands (the Proof blocks of the `Demo by: agent`
+   gates, the briefs of the others), run now on the running product so every expected result is
+   one you saw. Order them as one walk through the stage the way its user would meet it, not
+   gate by gate; a step two gates share appears once.
+3. "Checked for you" holds what you ran and saw pass. "What to do" holds at most seven steps for
+   the owner, each something to judge across the stage: the gates working together, and anything
+   a gate accepted on its proofs left unseen by a person. "Try to break it" holds one break step
+   the stage as a whole should survive. "What to report back" asks whether the Goal is true.
+4. Commit the brief ("Stage demo brief: <name>"), then show it to the owner. No demo-runner run
+   and no mark: the owner runs this one.
+
+When the owner says the stage does what its Goal says, in this session, run
+`/serial-build:handoff` yourself, which records it with
+`ship-gate.sh --stage-demo "<name>" --accepted "<their words, verbatim>"`. A step that fails or
+breaks is a finding against the gate it belongs to, filed through `/serial-build:intake` (a
+shipped gate whose proof no longer passes moves back with `ship-gate.sh --regress`); the stage's
+demo stays owed until they say the sentence. With no owner in the session, write and commit the
+brief and end.
+
 ## Next
 
-After the agent demo passes, the owner runs the steps left for them, or, when the plan says
-`Demo by: agent`, reads the agent's report. When they say the acceptance sentence in this
-session, run `/serial-build:handoff` yourself, at once; never hand them the command to type. The
+After the agent demo passes, the owner runs the steps left for them. When they say the acceptance
+sentence in this session, run `/serial-build:handoff` yourself, at once; never hand them the
+command to type. The
 owner's acceptance words are in this session, and handoff ships only on words the owner said in
 the session that runs it. This is the one step that does not start fresh, and the session is
 small, since it began at the refresh. If they do not say it, or their break step broke it, follow

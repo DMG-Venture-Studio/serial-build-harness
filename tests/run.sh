@@ -21,9 +21,6 @@ mkdir -p "$TMPDIR"
 # Nothing from the caller's shell reaches the scripts: SB_CLAUDE_ARGS would change every
 # headless run the driver logs, and SB_PROJECT would name the project for every script.
 unset CLAUDE_PROJECT_DIR CLAUDE_PLUGIN_ROOT SB_CLAUDE_ARGS SB_PROJECT
-# The snapshot preflight refuses files written in the last two minutes, which is
-# every file here; it is switched back on where it is tested.
-export SB_RED_QUIET_MINUTES=0
 export GIT_AUTHOR_NAME=Ada GIT_AUTHOR_EMAIL=ada@example.com GIT_COMMITTER_NAME=Ada GIT_COMMITTER_EMAIL=ada@example.com
 pass=0 fail=0
 
@@ -59,6 +56,9 @@ write_input() { printf '{"session_id":"s1","hook_event_name":"PreToolUse","tool_
 red_input() { printf '{"session_id":"s1","agent_id":"a1","agent_type":"serial-build:red-breaker","tool_name":"%s","tool_input":{%s}}' "$1" "$2"; }
 red_bash() { red_input Bash "\"command\":\"$1\""; }
 commit() { (cd "$1" && git add -A && git commit -qm "$2"); }
+# cut_clone DIR NAME VAR: cuts a red-breaker agent's clone for the project at DIR, whose snapshot
+# is out, the way red-brief.sh does; VAR gets the project's folder inside it.
+cut_clone() { _c=$(cd "$1" && "$SHELL_UNDER_TEST" "$S/red-guard.sh" clone "$2") || return 1; eval "$3=\$_c"; }
 # to_demo DIR: bring the gate in DIR to the owner's demo the way the workflow does: everything
 # committed, the demo brief refreshed and marked, and the demo-runner agent's run recorded as passed.
 to_demo() {
@@ -133,7 +133,7 @@ for f in CLAUDE.md .claude/serial-build.json .claude/settings.json .worktreeincl
   [ -f "$proj/$f" ] || missing_files="$missing_files $f"
 done
 check "scaffold has every expected file" '[ -z "$missing_files" ]' "$missing_files"
-check "worktrees start from HEAD and link the test dependencies (review item 3)" '[ "$(jget "$proj/.claude/settings.json" worktree.baseRef)" = head ] && [ "$(jget "$proj/.claude/settings.json" worktree.symlinkDirectories.0)" = .venv ] && grep -qx ".env" "$proj/.worktreeinclude"'
+check "worktrees start from HEAD, and the test dependencies are named for the red lane's clone to link and copy (review item 3)" '[ "$(jget "$proj/.claude/settings.json" worktree.baseRef)" = head ] && [ "$(jget "$proj/.claude/settings.json" worktree.symlinkDirectories.0)" = .venv ] && grep -qx ".env" "$proj/.worktreeinclude"'
 refs=$(cat "$proj/CLAUDE.md" "$proj/.claude/rules/serial-build.md" | grep -o '`[^` ]*`' | tr -d '`' | grep -E '^(\.claude|docs|claude_outputs)/' | sed 's/#.*//' | sort -u)
 missing_refs=$(for r in $refs; do [ -e "$proj/$r" ] || [ "$r" = docs/plan.md ] || printf '%s ' "$r"; done)
 check "every path CLAUDE.md and the harness rules name exists (docs/plan.md is created by /gate)" '[ -z "$missing_refs" ]' "$missing_refs"
@@ -265,181 +265,184 @@ hook "$proj" inbox-stop.sh '{"session_id":"s2","stop_hook_active":false}'; silen
 commit "$proj" build
 
 # ---------------------------------------------------------------- the fence
-echo "-- the red lane's fence (advisory; the worktree and red-guard are the guarantee)"
-# Claude Code puts the breaker's worktree inside the project; hooks see
-# CLAUDE_PROJECT_DIR as the main project and run with the worktree as cwd.
-wt="$proj/.claude/worktrees/agent-sim"
+echo "-- the red lane's clone and fence (the fence is advisory; the clone and the re-run in the project are the guarantee)"
+# The breaker works in a clone of the repository, outside the project; hooks see
+# CLAUDE_PROJECT_DIR as the main project, and the file's path names the clone.
 hook_in() { # hook_in CWD PROJECT SCRIPT JSON
   (cd "$1" && printf '%s' "$4" | CLAUDE_PROJECT_DIR="$2" "$SHELL_UNDER_TEST" "$H/$3") > "$WORK/out" 2> "$WORK/err"
   code=$?; out=$(cat "$WORK/out"); err=$(cat "$WORK/err")
 }
+echo 'dirty = 1' >> "$proj/src/tally/core.py"
+script "$proj" red-guard.sh snapshot
+expect "snapshot refuses uncommitted work, which a clone of the last commit would not hold" 1 "commit the gate's work first"
+git -C "$proj" checkout -q -- src/tally/core.py
+script "$proj" red-guard.sh clone sim
+expect "no clone is cut before a snapshot names its commit" 1 "no snapshot"
+echo "KEY=1" > "$proj/.env"
+mkdir -p "$proj/tests/__pycache__" && echo c > "$proj/tests/__pycache__/check.cpython-312.pyc"
+script "$proj" red-guard.sh snapshot
+expect "the snapshot records the commit the run is a verdict on, and keeps nobody out; a cache the project does not ignore is not uncommitted work (item 10)" 0 "snapshot at $(git -C "$proj" rev-parse HEAD)"
+rm -rf "$proj/tests/__pycache__"
+check "the snapshot takes no lock: nothing is left in the shared .git" '! ls "$proj"/.git/serial-build/red-lock-* >/dev/null 2>&1'
+script "$proj" red-guard.sh snapshot
+expect "a second snapshot is refused while a run is out, since its tests would never come home" 1 "a red run is already out"
+script "$proj" red-guard.sh clone sim
+expect "clone cuts the breaker's workspace and prints its folder" 0 "/red-clones/sim"
+cl=$out
+check "the clone is outside the project, a repository of its own at the gate's commit, with no remote to push to (item 10)" 'case "$cl" in "$proj"/*) false ;; *) true ;; esac && [ -d "$cl/.git" ] && [ "$(git -C "$cl" rev-parse HEAD)" = "$(git -C "$proj" rev-parse HEAD)" ] && [ -z "$(git -C "$cl" remote)" ]' "$cl"
+check "it holds the ignored file .worktreeinclude names and a link to the dependency folder, as an agent's worktree did" '[ "$(cat "$cl/.env")" = "KEY=1" ] && [ -L "$cl/.venv" ] && [ -f "$cl/.venv/lib/site.py" ] && [ ! -e "$cl/node_modules" ]' "$(ls -la "$cl")"
+check "and git there sees nothing changed" '[ -z "$(git -C "$cl" status --porcelain)" ]' "$(git -C "$cl" status --porcelain)"
+script "$proj" red-guard.sh clone sim
+check "asked again for the same name, clone names the same folder" '[ "$code" = 0 ] && [ "$out" = "$cl" ]' "$out"
+script "$proj" red-guard.sh clone "../up"
+expect "a clone's name cannot leave the clones' folder" 1 "a clone's name is"
+script "$proj" red-guard.sh clones
+check "clones lists the run's clone by its top folder" '[ "$out" = "$cl" ]' "$out"
 hook "$proj" red-fence.sh "$(red_input Write "\"file_path\":\"$proj/src/tally/core.py\"")"
-expect "red-breaker cannot write product code" 2 "writes tests only"
-hook "$proj" red-fence.sh "$(red_input Edit "\"file_path\":\"$proj/tests/test_red.py\"")"; silent "red-breaker may write a test"
-for c in 'cd src && git commit -am sneaky' 'git stash' '\"git\" commit -m x' 'git co -b x' 'git rm src/tally/core.py' 'git branch -f main HEAD~1' 'git branch -D main' 'git -c user.name=x commit -m y' 'sh -c \"git push\"' 'X=1 env git push' 'time git reset --hard' "g\\\\\\\\it commit" 'git reflog expire --all' 'git worktree remove x' 'git stash drop' 'sudo -u me git commit -m x' 'sudo -i git push' 'nice -n 5 git commit -m x' 'timeout 5 git commit -m x' 'timeout -s KILL 5 git push' 'bash -lc \"git push\"' 'eval \"git commit -m x\"' 'find . -exec git add {} \\;'; do
+expect "red-breaker cannot write product code in the project" 2 "writes only in its clone"
+hook "$proj" red-fence.sh "$(red_input Edit "\"file_path\":\"$proj/tests/test_red.py\"")"
+expect "nor a test into the project itself, where it would never be imported" 2 "writes only in its clone"
+hook "$proj" red-fence.sh "$(red_input Write "\"file_path\":\"$WORK/elsewhere/tests/test_red.py\"")"
+expect "nor anywhere else that is not a clone red-guard.sh cut" 2 "writes only in its clone"
+for c in 'cd src && git commit -am sneaky' 'git stash' '\"git\" commit -m x' 'git co -b x' 'git rm src/tally/core.py' 'git branch -f main HEAD~1' 'git branch -D main' 'git -c user.name=x commit -m y' 'sh -c \"git push\"' 'X=1 env git push' 'time git reset --hard' "g\\\\\\\\it commit" 'git reflog expire --all' 'git worktree remove x' 'git stash drop' 'sudo -u me git commit -m x' 'sudo -i git push' 'nice -n 5 git commit -m x' 'timeout 5 git commit -m x' 'timeout -s KILL 5 git push' 'bash -lc \"git push\"' 'eval \"git push\"' 'find . -name x -exec git add {} \;'; do
   hook "$proj" red-fence.sh "$(red_bash "$c")"
   expect "red-breaker is refused: $c" 2 "only read-only git commands"
 done
-for c in 'timeout 60 sh tests/check.sh' 'find . -name x -exec grep -l git {} \\;' 'nice -n 5 git status' 'bash -lc \"git log\"' 'uv run pytest -q tests/ && git status' 'git -C . diff HEAD' 'git log --oneline -3' 'git hash-object tests/x.py' 'git stash list' 'git branch --show-current' 'git branch' 'git worktree list' 'git reflog' 'git remote -v' 'git config --get user.name' 'grep -rn \"git commit\" docs/' 'npm test -- --grep \"git merge\"'; do
+for c in 'timeout 60 sh tests/check.sh' 'find . -name x -exec grep -l git {} \;' 'nice -n 5 git status' 'bash -lc \"git log\"' 'uv run pytest -q tests/ && git status' 'git -C . diff HEAD' 'git log --oneline -3' 'git hash-object tests/x.py' 'git stash list' 'git branch --show-current' 'git branch' 'git worktree list' 'git reflog' 'git remote -v' 'git config --get user.name' 'grep -rn \"git commit\" docs/' 'npm test -- --grep \"git merge\"'; do
   hook "$proj" red-fence.sh "$(red_bash "$c")"; silent "red-breaker may run: $c (review item 11)"
 done
 hook "$proj" red-fence.sh "$(write_input "$proj/src/tally/core.py")"; silent "the builder is not fenced"
 printf '{"agent_type":"general-purpose","tool_name":"Write","tool_input":{"file_path":"%s"}}' "$proj/src/x.py" > "$WORK/in"
 hook "$proj" red-fence.sh "$(cat "$WORK/in")"; silent "other subagents are not fenced"
-(cd "$proj" && git worktree add -q --detach "$wt" HEAD)
-hook_in "$wt" "$proj" red-fence.sh "$(red_input Write "\"file_path\":\"$wt/tests/test_probe.py\"")"; silent "red-breaker may write a test in its worktree at .claude/worktrees/agent-sim (review item 1)"
-hook_in "$wt" "$proj" red-fence.sh "$(red_input Write "\"file_path\":\"$wt/src/tally/core.py\"")"
-expect "red-breaker cannot write product code in that worktree" 2 "src/tally/core.py is not under the test paths"
-hook_in "$wt" "$proj" edit-checks.sh "$(write_input "$wt/src/tally/core.py")"; silent "edit checks ignore files in agent worktrees"
-(cd "$proj" && git worktree remove --force "$wt")
+hook_in "$cl" "$proj" red-fence.sh "$(red_input Write "\"file_path\":\"$cl/tests/test_probe.py\"")"; silent "red-breaker may write a test in its clone"
+hook_in "$cl" "$proj" red-fence.sh "$(red_input Write "\"file_path\":\"$cl/tests/deep/new/test_probe.py\"")"; silent "and one in a folder of the clone that does not exist yet"
+hook_in "$cl" "$proj" red-fence.sh "$(red_input Write "\"file_path\":\"$cl/src/tally/core.py\"")"
+expect "red-breaker cannot write product code in its clone" 2 "src/tally/core.py is not under the test paths"
+echo FORBIDDEN >> "$cl/src/tally/core.py"
+hook_in "$cl" "$proj" edit-checks.sh "$(write_input "$cl/src/tally/core.py")"; silent "edit checks leave a red clone alone: its tests meet them at import"
+check "there is no red-lock hook any more, and hooks.json runs none (item 10)" '[ ! -e "$H/red-lock.sh" ] && ! grep -q "red-lock" "$P/hooks/hooks.json"'
+hook "$proj" session-start.sh '{"session_id":"s4","source":"startup"}'
+expect "session start says a red run is out, that nothing is locked, and how to drop it" 0 "Nothing here is locked"
+script "$proj" red-guard.sh abort
+expect "abort drops the run" 0 "the red run is dropped"
+check "and its clones with it" '[ ! -e "$cl" ] && [ -z "$(cd "$proj" && "$SHELL_UNDER_TEST" "$S/red-guard.sh" clones)" ]'
+script "$proj" red-guard.sh verify
+expect "abort drops the snapshot, so the dropped run cannot be filed" 1 "no snapshot"
+hook "$proj" session-start.sh '{"session_id":"s4","source":"startup"}'
+check "with no run out, session start says nothing of one" '! printf "%s" "$out" | grep -q "red run is out"' "$out"
+mkdir -p "$proj/.git/serial-build" && lockf=$(cd "$proj" && SB_ROOT=$(pwd) && SB_PLUGIN=$P && . "$S/lib.sh" && sb_red_lock) && echo "held by 0.18.0" > "$lockf"
+script "$proj" red-guard.sh snapshot
+check "a lock an older version left behind stops nothing and is removed (item 10)" '[ "$code" = 0 ] && [ ! -e "$lockf" ]' "$out"
+script "$proj" red-guard.sh abort
 
 # ---------------------------------------------------------------- red-guard
-echo "-- red-guard: the project and shared .git are untouched by the breaker"
-echo 'dirty = 1' >> "$proj/src/tally/core.py"
-script "$proj" red-guard.sh snapshot
-expect "snapshot refuses uncommitted work, which a worktree would not see" 1 "commit the gate's work first"
-git -C "$proj" checkout -q -- src/tally/core.py
-guard_case() { # guard_case DESCRIPTION EXPECTED-SUBSTRING COMMAND-THAT-TAMPERS UNDO
+echo "-- red-guard verify: only tracked files of the project, against the commit the run was cut from; nothing voids a run (item 10)"
+guard_case() { # guard_case DESCRIPTION EXPECTED COMMAND UNDO   EXPECTED: OK (nothing moved), or a path listed after "moved:"
+  want=$2
+  script "$proj" red-guard.sh abort
   script "$proj" red-guard.sh snapshot
   eval "$3"
   script "$proj" red-guard.sh verify
-  if [ "$2" = OK ]; then expect "$1" 0 "nothing but tests changed"; else expect "$1" 1 "$2"; fi
+  if [ "$2" = OK ]; then
+    expect "$1" 0 "so the run attacked the code that is here"
+  else
+    expect "$1" 0 "moved:"
+    check "  and it names $2 after moved:, and nothing else" '[ "$(printf "%s\n" "$out" | sed -n "/^moved:\$/,\$p" | sed 1d)" = "$want" ]' "$out"
+  fi
   eval "$4"
 }
-guard_case "verify passes when only a test changed, listing it" OK 'echo "assert 0" > "$proj/tests/test_red.py"' 'rm -f "$proj/tests/test_red.py"'
-guard_case "verify passes while the agent worktree still exists inside the project (review item 2)" OK '(cd "$proj" && git worktree add -q --detach "$wt" HEAD) && echo "exit 1" > "$wt/tests/red_w.sh" && echo planted >> "$wt/src/tally/core.py"' '(cd "$proj" && git worktree remove --force "$wt")'
-guard_case "verify passes when the owner's permissions file changes (review item 2)" OK 'echo "{\"permissions\":{\"allow\":[\"Bash(ls)\"]}}" > "$proj/.claude/settings.local.json"' 'rm -f "$proj/.claude/settings.local.json"'
-guard_case "verify ignores caches written through a linked dependency folder (review item 3)" OK 'sleep 1; mkdir -p "$proj/.venv/lib/.cache" && echo c > "$proj/.venv/lib/.cache/x"' ':'
-guard_case "a planted gitignored .env voids the run" ".env changed" 'echo SECRET=1 > "$proj/.env"' 'rm -f "$proj/.env"'
-guard_case "an edit to .git/info/exclude voids the run" ".git/info/exclude changed" 'echo "src/sitecustomize.py" >> "$proj/.git/info/exclude"; echo "import os" > "$proj/src/sitecustomize.py"' 'sed "/sitecustomize/d" "$proj/.git/info/exclude" > "$WORK/x" && cp "$WORK/x" "$proj/.git/info/exclude"; rm -f "$proj/src/sitecustomize.py"'
-guard_case "a planted .git/hooks/post-commit voids the run" ".git/hooks/post-commit changed" 'printf "#!/bin/sh\necho planted >> src/tally/core.py\n" > "$proj/.git/hooks/post-commit"' 'rm -f "$proj/.git/hooks/post-commit"'
-guard_case "a change to a non-ASCII path voids the run, named plainly" "src/café.py changed" 'echo planted >> "$proj/src/café.py"' 'git -C "$proj" checkout -q -- .'
-guard_case "a change inside an ignored folder that is not linked voids the run" "node_modules/ changed" 'sleep 1; echo planted >> "$proj/node_modules/pkg/index.js"' ':'
-guard_case "product code changed voids the run" "src/tally/core.py changed, and it is not a test" 'echo sneaky >> "$proj/src/tally/core.py"' 'git -C "$proj" checkout -q -- .'
-guard_case "a commit voids the run" "commit moved" 'echo "t" > "$proj/tests/t.txt"; commit "$proj" sneaky' ':'
+guard_case "a branch, a worktree and an upstream created in the project during a red run do not void it" OK \
+  'git -C "$proj" branch side-work && git -C "$proj" worktree add -q "$WORK/sidewt" side-work && git -C "$proj" config branch.side-work.remote origin && git -C "$proj" config branch.side-work.merge refs/heads/side-work && git -C "$proj" config alias.st status' \
+  'git -C "$proj" worktree remove --force "$WORK/sidewt"; git -C "$proj" branch -q -D side-work; git -C "$proj" config --unset alias.st'
+guard_case "tool caches and untracked files, ignored or not, do not void it" OK \
+  'mkdir -p "$proj/.pytest_cache/v" "$proj/src/tally/__pycache__" "$proj/.ruff_cache" "$proj/.mypy_cache" && echo c > "$proj/.pytest_cache/v/x" && echo c > "$proj/src/tally/__pycache__/core.pyc" && echo c > "$proj/.ruff_cache/x" && echo c > "$proj/.mypy_cache/x" && echo c > "$proj/.coverage" && echo n > "$proj/node_modules/pkg/index.js" && echo v > "$proj/.venv/lib/.cache" && echo SECRET=1 > "$proj/.env" && echo note > "$proj/untracked-note.txt"' \
+  'rm -rf "$proj/.pytest_cache" "$proj/src/tally/__pycache__" "$proj/.ruff_cache" "$proj/.mypy_cache" "$proj/.coverage" "$proj/untracked-note.txt" "$proj/.venv/lib/.cache"'
+guard_case "nor do the shared .git's exclude rules, hooks and config, which the clone does not share" OK \
+  'echo "scratch/" >> "$proj/.git/info/exclude"; printf "#!/bin/sh\nexit 0\n" > "$proj/.git/hooks/post-commit"; git -C "$proj" config core.hooksPath .githooks' \
+  'sed "/scratch/d" "$proj/.git/info/exclude" > "$WORK/x" && cp "$WORK/x" "$proj/.git/info/exclude"; rm -f "$proj/.git/hooks/post-commit"; git -C "$proj" config --unset core.hooksPath'
+guard_case "a test changed in the project moves nothing: tests are not the code under attack" OK 'echo "assert 0" > "$proj/tests/test_red.py"; echo "exit 0 # touched" > "$proj/tests/check.sh"' 'rm -f "$proj/tests/test_red.py"; git -C "$proj" checkout -q -- tests/check.sh'
+guard_case "the owner's permissions file and an agent's worktree move nothing" OK 'echo "{\"permissions\":{\"allow\":[\"Bash(ls)\"]}}" > "$proj/.claude/settings.local.json"; git -C "$proj" worktree add -q --detach "$proj/.claude/worktrees/agent-other" HEAD' 'rm -f "$proj/.claude/settings.local.json"; git -C "$proj" worktree remove --force "$proj/.claude/worktrees/agent-other"'
+before_docs=$(git -C "$proj" rev-parse HEAD)
+guard_case "a commit that changes only docs/ moves the project's commit and nothing the run attacked" OK 'echo "a note" > "$proj/docs/note-during-red.md"; commit "$proj" "docs during a red run"' ':'
+check "  (the commit did move)" '[ "$(git -C "$proj" rev-parse HEAD)" != "$before_docs" ]'
+guard_case "product code edited and not committed is named: the run did not attack it as it is now" "src/tally/core.py" 'echo sneaky >> "$proj/src/tally/core.py"' 'git -C "$proj" checkout -q -- .'
+guard_case "product code committed during the run is named the same way" "src/tally/core.py" 'echo "moved = 1" >> "$proj/src/tally/core.py"; commit "$proj" "code during a red run"' ':'
+guard_case "a non-ASCII path is named plainly" "src/café.py" 'echo planted >> "$proj/src/café.py"' 'git -C "$proj" checkout -q -- .'
+guard_case "a tracked file deleted during the run is named" "src/café.py" 'rm "$proj/src/café.py"' 'git -C "$proj" checkout -q -- .'
+script "$proj" red-guard.sh abort
 
 # ---------------------------------------------------------------- red-import
-echo "-- red-import: only tests come home from the breaker's worktree"
-import_case() { # import_case DESCRIPTION CODE EXPECTED IN-WORKTREE-COMMANDS
+echo "-- red-import: only tests come home from the breaker's clone (item 10)"
+import_case() { # import_case DESCRIPTION CODE EXPECTED IN-CLONE-COMMANDS
+  script "$proj" red-guard.sh abort
   script "$proj" red-guard.sh snapshot
-  (cd "$proj" && git worktree add -q --detach "$wt" HEAD)
-  (cd "$wt" && eval "$4")
-  script "$proj" red-import.sh "$wt" --remove
+  script "$proj" red-guard.sh clone sim; cl=$out
+  (cd "$cl" && eval "$4")
+  script "$proj" red-import.sh --remove
   expect "$1" "$2" "$3"
-  [ -d "$wt" ] && (cd "$proj" && git worktree remove --force "$wt")
 }
-import_case "a new test comes home from .claude/worktrees/agent-sim, ignored leftovers stay, the worktree is removed (review item 1)" 0 "tests/red_new.sh" 'echo "exit 1" > tests/red_new.sh; echo "left by a test run" > .env'
-check "the imported test is in the project" '[ -f "$proj/tests/red_new.sh" ] && [ ! -d "$wt" ]'
-script "$proj" red-guard.sh snapshot
-(cd "$proj" && git worktree add -q -b worktree-agent-sim "$wt" HEAD && echo "exit 1" > "$wt/tests/red_b.sh")
-script "$proj" red-import.sh "$wt" --remove
-expect "red-import deletes the branch Claude Code made for the agent (live run)" 0 "deleted its branch worktree-agent-sim"
-check "no agent branch is left" '! git -C "$proj" branch --list "worktree-agent-*" | grep -q .'
-rm -f "$proj/tests/red_b.sh"
+import_case "a new test comes home; caches, ignored leftovers and stray untracked files stay behind; the clone is removed" 0 "tests/red_new.sh" \
+  'echo "exit 1" > tests/red_new.sh; echo "left by a test run" > .env; mkdir -p tests/__pycache__ .pytest_cache tests/.mypy_cache && echo c > tests/__pycache__/red_new.cpython-312.pyc && echo c > .pytest_cache/x && echo c > tests/.mypy_cache/x && echo c > tests/.coverage && echo s > stray.txt'
+check "the imported test is in the project and the clone is gone" '[ -f "$proj/tests/red_new.sh" ] && [ ! -d "$cl" ]'
+check "nothing else came with it" '[ "$(cd "$proj" && git status --porcelain --untracked-files=all | sort | tr "\n" " ")" = "?? tests/red_new.sh " ] && [ "$(cat "$proj/.env")" = "SECRET=1" ]' "$(cd "$proj" && git status --porcelain --untracked-files=all)"
+check "and no cache or stray file is listed as imported or left" '! printf "%s" "$out" | grep -q -e pycache -e pytest_cache -e mypy_cache -e coverage -e stray.txt' "$out"
 script "$proj" red-guard.sh verify
-expect "verify after import sees only the imported test" 0 "tests/red_new.sh"
+expect "verify after import still finds nothing moved" 0 "so the run attacked the code that is here"
 rm -f "$proj/tests/red_new.sh"
-import_case "a product-code change in the worktree voids the run, copying nothing" 1 "src/tally/core.py changed, and it is not a test" 'echo "exit 1" > tests/red_two.sh; echo planted >> src/tally/core.py'
-check "nothing was copied from a void run" '[ ! -f "$proj/tests/red_two.sh" ]'
-import_case "a deleted test voids the run" 1 "a test, was deleted" 'rm tests/check.sh'
-import_case "a commit in the worktree voids the run" 1 "committed or started elsewhere" 'echo x > tests/x.sh; git add -A; git commit -qm x'
-
-# ---------------------------------------------------------------- red lock and preflight (issue 1)
-echo "-- the red lock and the snapshot preflight: other writers are stopped, not just caught"
+import_case "a tracked non-test file the breaker changed in its clone is not imported, and is reported; its test still comes home" 0 "src/tally/core.py changed, and it is not a test" 'echo "exit 1" > tests/red_two.sh; echo planted >> src/tally/core.py'
+check "  the report says it was left in the clone, and the import lists only the test" 'printf "%s" "$out" | grep -q "left in the clone" && [ "$(printf "%s\n" "$out" | sed -n "/^imported:\$/,\$p" | sed -n 2p)" = "tests/red_two.sh" ]' "$out"
+check "  the project's product code is untouched and the test is home" '! grep -q planted "$proj/src/tally/core.py" && [ -z "$(git -C "$proj" status --porcelain -- src)" ] && [ -f "$proj/tests/red_two.sh" ]'
+rm -f "$proj/tests/red_two.sh"
+import_case "a test the breaker deleted in its clone is not deleted in the project, and is reported" 0 "tests/check.sh, a test, was deleted" 'rm tests/check.sh'
+check "  the project's test is still there" '[ -f "$proj/tests/check.sh" ] && [ -z "$(git -C "$proj" status --porcelain)" ]' "$(git -C "$proj" status --porcelain)"
+import_case "a commit in the clone changes nothing: its test comes home, its code does not" 0 "tests/x.sh" 'echo x > tests/x.sh; echo planted >> src/tally/core.py; git add -A; git commit -qm x'
+check "  only the committed test came home" '[ -f "$proj/tests/x.sh" ] && ! grep -q planted "$proj/src/tally/core.py" && [ -z "$(git -C "$proj" status --porcelain -- src)" ]'
+rm -f "$proj/tests/x.sh"
+import_case "an existing test the breaker changed comes home as it wrote it" 0 "tests/check.sh" 'echo "exit 0 # broken fixture" > tests/check.sh'
+check "  it replaced the project's copy" 'grep -q "broken fixture" "$proj/tests/check.sh"'
+git -C "$proj" checkout -q -- tests/check.sh
+script "$proj" red-guard.sh abort; script "$proj" red-guard.sh snapshot; script "$proj" red-guard.sh clone sim; cl=$out
+echo "exit 0 # the breaker's" > "$cl/tests/check.sh"; echo "exit 0 # the builder's, since the cut" > "$proj/tests/check.sh"
+script "$proj" red-import.sh --remove
+expect "a test changed in the project since the cut is not overwritten: the import waits, keeping the clone" 3 "were changed in the project after the run was cut"
+check "  nothing was copied and the clone is kept" 'grep -q "the builder" "$proj/tests/check.sh" && [ -d "$cl" ]'
+git -C "$proj" checkout -q -- tests/check.sh
+script "$proj" red-import.sh "$cl" --remove
+expect "once that file is settled the same import goes through, the clone named by its project folder" 0 "tests/check.sh"
+git -C "$proj" checkout -q -- tests/check.sh
+script "$proj" red-import.sh "$WORK/sidewt-none"
+expect "red-import refuses a folder that does not exist" 1 "is not a folder"
+script "$proj" red-import.sh "$proj"
+expect "and one that is not a clone red-guard.sh cut, such as the project itself" 1 "is not a clone red-guard.sh cut"
 script "$proj" red-guard.sh abort
-ln -s "$proj/src/tally/core.py" "$WORK/evillink"
-export SB_RED_QUIET_MINUTES=2
-echo "log line" > "$proj/.env"
-script "$proj" red-guard.sh snapshot
-expect "the snapshot refuses while an ignored file is still being written, naming it" 1 "something is still writing into the project"
-check "and names the file" 'printf "%s" "$out" | grep -qx ".env"' "$out"
-script "$proj" red-guard.sh snapshot --wait 1
-expect "snapshot --wait gives up after its seconds, naming the file it waited on (issue 24)" 1 "waited 1 seconds"
-check "and names the file" 'printf "%s" "$out" | grep -qx ".env"' "$out"
-script "$proj" red-guard.sh snapshot --wait soon
-expect "snapshot --wait takes whole seconds" 1 "takes whole seconds"
-find "$proj/.env" "$proj/node_modules" -exec touch -t 200001010000 {} +
-printf 'sleep 6\n' > "$WORK/stop-checks.sh"
-sh "$WORK/stop-checks.sh" & suitepid=$!
-suite=$(cd "$proj" && SB_ROOT=$(pwd) && SB_PLUGIN=$P && . "$S/lib.sh" && sb_suite_marker)
-printf '%s stop-checks.sh\n' "$suitepid" > "$suite"
-script "$proj" red-guard.sh snapshot --wait 1
-expect "snapshot --wait waits on the end-of-turn suite by its pid, not by a process pattern (issue 24)" 1 "stop-checks.sh, pid $suitepid"
-script "$proj" red-guard.sh snapshot --wait 30
-expect "and proceeds once the suite has ended" 0 "the red lock is held"
-wait "$suitepid" 2>/dev/null; rm -f "$suite"
-script "$proj" red-guard.sh abort
-printf '999999 stop-checks.sh\n' > "$suite"
-script "$proj" red-guard.sh snapshot
-expect "a marker left by a suite that died does not block the snapshot" 0 "the red lock is held"
-rm -f "$suite"
-script "$proj" red-guard.sh abort
-script "$proj" red-guard.sh snapshot
-expect "the snapshot proceeds once nothing has written for two minutes" 0 "the red lock is held"
-export SB_RED_QUIET_MINUTES=0
-main_bash() { printf '{"session_id":"s1","tool_name":"Bash","tool_input":{"command":"%s"}}' "$1"; }
-hook "$proj" red-lock.sh "$(write_input "$proj/src/tally/core.py")"
-expect "while the lock is held the builder cannot write into the project" 2 "The red lock is held"
-hook "$proj" red-lock.sh "$(write_input "$proj/.claude/worktrees/agent-x/src/a.py")"
-expect "nor into an agent worktree" 2 "red lock is held"
-hook "$proj" red-lock.sh "$(write_input "$WORK/elsewhere/notes.md")"; silent "a write outside the project passes"
-hook "$proj" red-lock.sh "$(red_input Write "\"file_path\":\"$proj/.claude/worktrees/agent-x/tests/t.py\"")"; silent "the red-breaker agent is not locked out"
-hook "$proj" red-lock.sh "$(red_bash "uv run pytest tests/t.py")"; silent "the red-breaker agent may run its tests"
-for c in 'uv run pytest -q' 'ruff check src' 'echo x > cat' 'ls; touch src/x' 'cat a | tee b' 'find . -name x -delete' 'git checkout -- .' 'sh tests/check.sh' 'make dev' 'git stash' 'ls $(rm -rf src)' 'sh /p/scripts/red-guard.sh verify; rm -rf src' 'rm -rf src /x/scripts/red-guard.sh' 'touch evil /x/scripts/red-file.sh' 'sort -o f a' 'uniq a out' 'date -s 12:00' 'git diff --output=x' 'git log --output=x' 'git -c core.fsmonitor=evil status' "git log > $proj/out.txt" 'git log > out.txt' "ls > $proj/.git/hooks/post-commit" "cat a | tee $proj/src/x" 'gh pr merge 3' 'gh api repos/x' "git -C $proj push" 'sort -o f a' 'rg --pre cat x' 'git log > /tmp/../$proj/x' 'sh /tmp/x/scripts/red-guard.sh verify' 'FOO=1 pwd' 'GIT_CONFIG_GLOBAL=/tmp/cfg git status' 'sort -S 64K --compress-program=sh /tmp/big.txt' 'sort --out=src/x a' 'sort -T src a' 'echo x | uniq - src/x' 'git remote -v add evil u' 'git remote -v update' "echo x > /proc/self/cwd/src/x" "echo x > $(dirname "$proj")/./$(basename "$proj")/src/x" "echo x > /$(dirname "$proj")/$(basename "$proj")/src/x" "echo x > $(dirname "$proj")/tall[y]/src/x" 'echo x >&9evil' "echo x > $HOME/.gitconfig" "cat a | tee /proc/self/cwd/src/x" 'git grep --open-files-in-pager=touch hello' 'git grep -Otouch x hello' "echo x > $WORK/evillink"; do
-  hook "$proj" red-lock.sh "$(main_bash "$c")"
-  expect "the lock refuses for the builder: $c" 2 "is refused while it is held"
-done
-for c in "sh $S/red-file.sh --output /tmp/o.md --cost \\\"26 min, 1.4M tokens\\\"" 'git status' 'git log --oneline -3' 'ls -la 2>/dev/null' 'grep -rn x src | head -n 3' 'ps aux' 'kill 4242' 'find . -name *.log -mmin -2' 'git worktree list' "sh $S/red-guard.sh verify" "sh $S/red-guard.sh abort" "sh $S/red-file.sh --output /tmp/o.md --worktree /p/.claude/worktrees/agent-1" "sh \\\"$S/red-pack.sh\\\" core" "git log --oneline > $WORK/notes/log.txt" "cat a | tail -n 3 > $WORK/t.txt 2>&1" "git diff | tee $WORK/d.txt | head" 'gh run list' 'gh pr view 3 --comments' 'gh issue list -R o/r' "git -C $proj remote get-url origin" "git -C $proj log -1" 'git branch -a' 'sort -u a | uniq -c' 'date +%s' "sh $S/red-brief.sh --out /tmp/rb --lane core" 'sh \"\${CLAUDE_PLUGIN_ROOT}/scripts/red-file.sh\" --output /tmp/o.md'; do
-  hook "$proj" red-lock.sh "$(main_bash "$c")"; silent "the lock allows for the builder: $c"
-done
-hook "$proj" session-start.sh '{"session_id":"s4","source":"startup"}'
-expect "session start reports a held lock and how to release it" 0 "the red lock is held"
-check "the lock lives in the shared .git, not the temp folder the hook and the shell may not share (review)" 'ls "$proj"/.git/serial-build/red-lock-* >/dev/null 2>&1'
-(cd "$proj" && TMPDIR="$WORK/othertmp" && mkdir -p "$TMPDIR" && export TMPDIR && printf '%s' "$(write_input "$proj/src/tally/core.py")" | CLAUDE_PROJECT_DIR="$proj" "$SHELL_UNDER_TEST" "$H/red-lock.sh") > /dev/null 2>&1; code=$?
-check "a hook with another TMPDIR still sees the lock" '[ "$code" = 2 ]' "exit $code"
-script "$proj" red-guard.sh verify
-expect "verify passes" 0 "nothing but tests changed"
-hook "$proj" red-lock.sh "$(write_input "$proj/src/tally/core.py")"; silent "verify releases the lock"
-script "$proj" red-guard.sh snapshot
-script "$proj" red-guard.sh snapshot
-expect "a second snapshot is refused while a run holds the lock" 1 "already holds the red lock"
-script "$proj" red-guard.sh abort
-expect "abort voids the run" 0 "the red lock is released"
-hook "$proj" red-lock.sh "$(write_input "$proj/src/tally/core.py")"; silent "abort releases the lock"
-script "$proj" red-guard.sh verify
-expect "abort drops the snapshot, so the aborted run cannot be verified" 1 "no snapshot"
-hook "$bare" red-lock.sh "$(write_input "$bare/src/app.py")"; silent "the lock is silent without config"
-rm -f "$proj/.env"
-
-echo "-- red-guard compares .git/config by its settings (issue 1)"
-git -C "$proj" config core.hooksPath .githooks
-guard_case "a relative core.hooksPath rewritten as the same absolute folder is no change" OK 'git -C "$proj" config core.hooksPath "$proj/.githooks"' 'git -C "$proj" config core.hooksPath .githooks'
-guard_case "a core.hooksPath pointed at another folder voids the run" ".git/config changed" 'git -C "$proj" config core.hooksPath /tmp/planted-hooks' 'git -C "$proj" config core.hooksPath .githooks'
-guard_case "any other config change voids the run" ".git/config changed" 'git -C "$proj" config alias.st status' 'git -C "$proj" config --unset alias.st'
-git -C "$proj" config --unset core.hooksPath
+script "$proj" red-import.sh
+expect "with no run out there is nothing to import" 1 "no clone was named"
 
 echo "-- salvaging a voided run, and lanes that collide (issues 1, 3)"
 script "$proj" red-guard.sh snapshot
-(cd "$proj" && git worktree add -q --detach "$wt" HEAD) && echo "exit 1" > "$wt/tests/red_salvage.sh" && echo planted >> "$wt/src/tally/core.py"
-script "$proj" red-import.sh "$wt" --quarantine "$proj/q"
+script "$proj" red-guard.sh clone sim; cl=$out
+echo "exit 1" > "$cl/tests/red_salvage.sh" && echo planted >> "$cl/src/tally/core.py"
+script "$proj" red-import.sh --quarantine "$proj/q"
 expect "the quarantine folder must be outside the project" 1 "must be outside the project"
-script "$proj" red-import.sh "$wt" --quarantine "$WORK/quarantine" --remove
+script "$proj" red-import.sh --quarantine "$WORK/quarantine" --remove
 expect "a voided run's tests are quarantined, not imported" 0 "quarantined, not imported"
-check "only the test is salvaged, into the quarantine, and nothing reaches the project" '[ -f "$WORK/quarantine/agent-sim/tests/red_salvage.sh" ] && [ ! -e "$WORK/quarantine/agent-sim/src/tally/core.py" ] && [ ! -e "$proj/tests/red_salvage.sh" ] && [ ! -d "$wt" ]'
-wt2="$proj/.claude/worktrees/agent-two"
+check "only the test is salvaged, into the quarantine, and nothing reaches the project" '[ -f "$WORK/quarantine/sim/tests/red_salvage.sh" ] && [ ! -e "$WORK/quarantine/sim/src/tally/core.py" ] && [ ! -e "$proj/tests/red_salvage.sh" ] && [ ! -d "$cl" ]'
+script "$proj" red-guard.sh abort
 script "$proj" red-guard.sh snapshot
-(cd "$proj" && git worktree add -q --detach "$wt" HEAD && git worktree add -q --detach "$wt2" HEAD)
-echo "exit 1" > "$wt/tests/red_lane_a.sh"; echo "exit 1" > "$wt2/tests/red_lane_b.sh"
-script "$proj" red-import.sh "$wt" "$wt2"
-expect "two lanes' tests come home in one import" 0 "tests/red_lane_b.sh"
+script "$proj" red-guard.sh clone core; cl=$out
+script "$proj" red-guard.sh clone web; cl2=$out
+check "each lane gets a clone of its own" '[ "$cl" != "$cl2" ] && [ -d "$cl/.git" ] && [ -d "$cl2/.git" ]'
+echo "exit 1" > "$cl/tests/red_lane_a.sh"; echo "exit 1" > "$cl2/tests/red_lane_b.sh"
+script "$proj" red-import.sh
+expect "two lanes' tests come home in one import, every clone of the run found without being named" 0 "tests/red_lane_b.sh"
 check "both are in the project" '[ -f "$proj/tests/red_lane_a.sh" ] && [ -f "$proj/tests/red_lane_b.sh" ]'
 rm -f "$proj/tests/red_lane_a.sh" "$proj/tests/red_lane_b.sh"
-echo "exit 1" > "$wt2/tests/red_lane_a.sh"
-script "$proj" red-import.sh "$wt" "$wt2" --remove
+echo "exit 1" > "$cl2/tests/red_lane_a.sh"
+script "$proj" red-import.sh --remove
 expect "two lanes writing the same test file void the run, copying nothing" 1 "written by two lanes"
-check "nothing was copied from the collision" '[ ! -f "$proj/tests/red_lane_a.sh" ] && [ ! -f "$proj/tests/red_lane_b.sh" ]'
-(cd "$proj" && git worktree remove --force "$wt" && git worktree remove --force "$wt2")
+check "nothing was copied from the collision, and the clones are kept for the salvage" '[ ! -f "$proj/tests/red_lane_a.sh" ] && [ ! -f "$proj/tests/red_lane_b.sh" ] && [ -d "$cl" ] && [ -d "$cl2" ]'
 script "$proj" red-guard.sh abort
+rm -f "$proj/.env"
 
 # ---------------------------------------------------------------- red-status
 echo "-- red-status: a finding resolves only by fixing the code"
@@ -775,8 +778,7 @@ git -C "$rf" rm -q docs/plan.md && git -C "$rf" commit -qm "Handoff: two-account
 printf '# rf-gate\n\nAcceptance: Ada can say it refuses an empty statement.\n\nProof:\n\n    sh tests/check.sh\n\nTried to break (the red lane attempts at least these):\n- an empty statement\n- a broken neighbour\n' > "$rf/docs/plan.md"
 commit "$rf" "Plan: rf-gate"
 script "$rf" red-guard.sh snapshot
-wt3="$rf/.claude/worktrees/agent-rf"
-git -C "$rf" worktree add -q -b worktree-agent-rf "$wt3" HEAD
+cut_clone "$rf" t3 wt3
 printf 'grep -q fixed_one src/tally/core.py\n' > "$wt3/tests/red_rf_a.sh"
 printf 'grep -q fixed_two src/tally/core.py\n' > "$wt3/tests/red_rf_c.sh"
 printf 'exit 0\n' > "$wt3/tests/red_rf_b.sh"
@@ -798,11 +800,13 @@ cat > "$WORK/agent1.md" <<'EOF'
 ## Files written
 - tests/red_rf_a.sh
 EOF
-script "$rf" red-file.sh --output "$WORK/agent1.md" --worktree "$wt3" --cost "26 min, 1.4M tokens"
-expect "red-file verifies, imports, files the output, and drafts the run" 0 "Red run: $today, 4 attempts, 2 findings. Source: \`red-rf-gate-$today\`. Cost: 26 min, 1.4M tokens."
+script "$rf" red-file.sh --output "$WORK/agent1.md" --cost "26 min, 1.4M tokens"
+expect "red-file verifies, imports, files the output, and drafts the run, naming the commit it is a verdict on" 0 "Red run: $today, 4 attempts, 2 findings. Source: \`red-rf-gate-$today\`. Cut from \`$(git -C "$rf" rev-parse --short HEAD)\`. Cost: 26 min, 1.4M tokens."
 check "each kept finding carries its test's blob hash" 'grep -q "^- red-empty-statement: an empty statement crashes instead of being refused. Test: \`tests/red_rf_a.sh@$(git -C "$rf" hash-object tests/red_rf_a.sh)\`. Reproduce: \`sh tests/red_rf_a.sh\`." "$rf/docs/plan.md"' "$(cat "$rf/docs/plan.md")"
 check "a finding whose command passes when re-run is recorded as a fruitless attempt" 'grep -q "^- the header row is counted: re-run by red-file.sh, \`sh tests/red_rf_b.sh\` passed, so it is not a finding" "$rf/docs/plan.md"'
-check "the raw output is filed verbatim, the worktree and its branch are gone, the lock is released" '[ -f "$rf/docs/decisions/sources/red-rf-gate-$today.md" ] && grep -q "red-rf-mirage" "$rf/docs/decisions/sources/red-rf-gate-$today.md" && [ ! -d "$wt3" ] && ! git -C "$rf" branch --list "worktree-agent-*" | grep -q . && [ ! -f "$(cd "$rf" && SB_ROOT=$(pwd) && SB_PLUGIN=$P && . "$S/lib.sh" && sb_red_lock)" ]'
+check "the raw output is filed verbatim, the clone is gone, and the run is no longer out" '[ -f "$rf/docs/decisions/sources/red-rf-gate-$today.md" ] && grep -q "red-rf-mirage" "$rf/docs/decisions/sources/red-rf-gate-$today.md" && [ ! -d "$wt3" ] && [ -z "$(git -C "$rf" branch --list "worktree-agent-*")" ] && [ "$(git -C "$rf" worktree list | wc -l | tr -d " ")" = 1 ]'
+script "$rf" red-guard.sh verify
+expect "  (a filed run leaves no snapshot behind)" 1 "no snapshot"
 rm -f "$rf/tests/red_rf_b.sh"
 commit "$rf" "Red: rf-gate, 2 findings"
 script "$rf" red-status.sh
@@ -831,13 +835,12 @@ git -C "$rf" checkout -q -- .claude/serial-build.json
 
 echo "-- lanes: two breakers' outputs filed as one run (issue 3)"
 script "$rf" red-guard.sh snapshot
-wa="$rf/.claude/worktrees/agent-a" wb="$rf/.claude/worktrees/agent-b"
-git -C "$rf" worktree add -q --detach "$wa" HEAD && git -C "$rf" worktree add -q --detach "$wb" HEAD
+cut_clone "$rf" a wa && cut_clone "$rf" b wb
 printf 'grep -q lane_a_fixed src/tally/core.py\n' > "$wa/tests/red_core_a.sh"
 printf 'grep -q lane_b_fixed src/tally/core.py\n' > "$wb/tests/red_web_b.sh"
 printf '## Findings\n- red-lane-bug: the core lane breaks it.\n  Test: tests/red_core_a.sh. Reproduce: `sh tests/red_core_a.sh`.\n\n## Attempts that found nothing\n- a: nothing.\n' > "$WORK/lane1.md"
 printf '## Findings\n- red-lane-bug: the web lane breaks it too.\n  Test: tests/red_web_b.sh. Reproduce: `sh tests/red_web_b.sh`.\n\n## Attempts that found nothing\n- b: nothing.\n' > "$WORK/lane2.md"
-script "$rf" red-file.sh --output "$WORK/lane1.md" --output "$WORK/lane2.md" --worktree "$wa" --worktree "$wb" --cost "15 min, 0.8M tokens"
+script "$rf" red-file.sh --output "$WORK/lane1.md" --output "$WORK/lane2.md" --cost "15 min, 0.8M tokens"
 expect "two lanes become one run" 0 "4 attempts, 2 findings"
 check "a slug two lanes both used is made unique, and the source holds both lanes" 'grep -q "^- red-lane-bug: the core lane" "$rf/docs/plan.md" && grep -q "^- red-lane-bug-2: the web lane" "$rf/docs/plan.md" && grep -q "^## Lane 2" "$rf"/docs/decisions/sources/red-rf-gate-$today-2.md'
 git -C "$rf" reset -q --hard HEAD && git -C "$rf" clean -qfd -- tests docs
@@ -849,34 +852,32 @@ cp -R "$rf" "$rs"
 sed 's|"red": { "test_paths": \["tests/\*\*"\] }|"red": { "test_paths": ["tests/**"], "lanes": [ { "name": "core", "focus": "the parser" }, { "name": "tools", "focus": "the check scripts", "paths": ["tools/**"] } ] }|' "$rs/.claude/serial-build.json" > "$WORK/cfg" && cp "$WORK/cfg" "$rs/.claude/serial-build.json"
 commit "$rs" "two lanes"
 script "$rs" red-guard.sh snapshot
-ws="$rs/.claude/worktrees/agent-s"
-git -C "$rs" worktree add -q --detach "$ws" HEAD
+cut_clone "$rs" s ws
 printf 'grep -q core_fixed src/tally/core.py\n' > "$ws/tests/red_core_s.sh"
 printf '## Findings\n- red-core-only: the core lane breaks it.\n  Test: tests/red_core_s.sh. Reproduce: `sh tests/red_core_s.sh`.\n\n## Attempts that found nothing\n- a: nothing.\n' > "$WORK/s1.md"
-script "$rs" red-file.sh --output "$WORK/s1.md" --worktree "$ws" --skipped "tools"
+script "$rs" red-file.sh --output "$WORK/s1.md" --skipped "tools"
 expect "--skipped needs the reason as well as the lane" 1 "<lane>: <why>"
-script "$rs" red-file.sh --output "$WORK/s1.md" --worktree "$ws" --skipped "nope: a typo"
+script "$rs" red-file.sh --output "$WORK/s1.md" --skipped "nope: a typo"
 expect "--skipped refuses a lane the config does not have" 1 'no lane called "nope"'
-check "and does nothing: the lock is still held and nothing is filed" '[ -f "$(cd "$rs" && SB_ROOT=$(pwd) && SB_PLUGIN=$P && . "$S/lib.sh" && sb_red_lock)" ] && [ -d "$ws" ] && git -C "$rs" diff --quiet -- docs/plan.md'
-script "$rs" red-file.sh --output "$WORK/s1.md" --worktree "$ws" --skipped "tools: its last pre-push review said Fold and approve" --cost "5 min, 0.2M tokens"
+check "and does nothing: the run is still out, its clone kept, and nothing is filed" '[ -d "$ws" ] && [ -n "$(cd "$rs" && "$SHELL_UNDER_TEST" "$S/red-guard.sh" clones)" ] && git -C "$rs" diff --quiet -- docs/plan.md'
+script "$rs" red-file.sh --output "$WORK/s1.md" --skipped "tools: its last pre-push review said Fold and approve" --cost "5 min, 0.2M tokens"
 expect "one lane's output, of two configured, is filed as a run" 0 "2 attempts, 1 findings"
-check "the run line names the skipped lane before its cost, and the filed source says why" 'grep -q "^Red run: .* Lanes skipped: tools\. Cost: 5 min, 0.2M tokens\.$" "$rs/docs/plan.md" && grep -q "^- tools: its last pre-push review said Fold and approve" "$rs/docs/decisions/sources/red-rf-gate-$today-2.md"' "$(grep '^Red run' "$rs/docs/plan.md")"
+check "the run line names the skipped lane before its cost, and the filed source says why" 'grep -q "^Red run: .* Lanes skipped: tools\. Cut from \`[0-9a-f]*\`\. Cost: 5 min, 0.2M tokens\.$" "$rs/docs/plan.md" && grep -q "^- tools: its last pre-push review said Fold and approve" "$rs/docs/decisions/sources/red-rf-gate-$today-2.md"' "$(grep '^Red run' "$rs/docs/plan.md")"
 script "$rs" red-status.sh --record
 expect "a run with a skipped lane is a well-formed record, its cost read whole" 0 "well formed"
 
 echo "-- red-file refuses rather than lose a finding (review of issues 2, 3)"
-rf_reset() { git -C "$rf" reset -q --hard HEAD && git -C "$rf" clean -qfd -- tests docs; for w in "$rf"/.claude/worktrees/*; do [ -e "$w/.git" ] && git -C "$rf" worktree remove --force "$w"; done; script "$rf" red-guard.sh abort; }
+rf_reset() { git -C "$rf" reset -q --hard HEAD && git -C "$rf" clean -qfd -- tests docs; script "$rf" red-guard.sh abort; }
 script "$rf" red-guard.sh snapshot
 printf '## Findings\n- red-total_off: the total is off by one.\n  Test: tests/x.sh. Reproduce: `sh tests/x.sh`.\n1. red-c\n\n## Attempts that found nothing\n- a: nothing.\n' > "$WORK/odd.md"
 script "$rf" red-file.sh --output "$WORK/odd.md"
 expect "a finding line it cannot read stops everything, naming it" 1 "1. red-c"
-check "and nothing was done: the lock is still held, nothing filed" '! ls "$rf"/docs/decisions/sources/red-rf-gate-$today-2.md >/dev/null 2>&1 && git -C "$rf" diff --quiet -- docs/plan.md' 
-wl="$rf/.claude/worktrees/agent-left"
-git -C "$rf" worktree add -q --detach "$wl" HEAD && printf 'grep -q never src/tally/core.py\n' > "$wl/tests/red_left.sh"
+check "and nothing was done: the run is still out, nothing filed" '! ls "$rf"/docs/decisions/sources/red-rf-gate-$today-2.md >/dev/null 2>&1 && git -C "$rf" diff --quiet -- docs/plan.md' 
+cut_clone "$rf" l wl && printf 'grep -q never src/tally/core.py\n' > "$wl/tests/red_left.sh"
 printf '## Findings\n* red-Total_Off: the total is off by one.\n  Test: `tests/red_left.sh`. Reproduce: `sh tests/red_left.sh`.\n\n## Attempts that found nothing\n- a: nothing.\n' > "$WORK/left.md"
-script "$rf" red-file.sh --output "$WORK/left.md"
-expect "an agent worktree with changes that was not passed stops everything" 1 "were not passed with --worktree"
 script "$rf" red-file.sh --output "$WORK/left.md" --worktree "$wl"
+expect "--worktree is refused, saying every clone of the run is imported without being named" 1 "--worktree is gone"
+script "$rf" red-file.sh --output "$WORK/left.md"
 expect "a near-miss bullet is read, its slug normalised" 0 "- red-total-off: the total is off by one."
 script "$rf" red-status.sh --record
 expect "red-status --record passes a well-formed uncommitted draft" 0 "well formed; commit it"
@@ -888,17 +889,16 @@ expect "a finding whose test is not in the project is refused, not recorded as f
 check "nothing was recorded for it" '! grep -q "red-ghost" "$rf/docs/plan.md"'
 rf_reset
 script "$rf" red-guard.sh snapshot
-wm="$rf/.claude/worktrees/agent-m"
-git -C "$rf" worktree add -q --detach "$wm" HEAD && printf 'grep -q never src/tally/core.py\n' > "$wm/tests/red_m.sh"
+cut_clone "$rf" m wm && printf 'grep -q never src/tally/core.py\n' > "$wm/tests/red_m.sh"
 printf '## Findings\n- red-mutate: it breaks.\n  Test: tests/red_m.sh. Reproduce: `echo x >> src/tally/core.py; sh tests/red_m.sh`.\n\n## Attempts that found nothing\n- a: nothing.\n' > "$WORK/mut.md"
-script "$rf" red-file.sh --output "$WORK/mut.md" --worktree "$wm"
+script "$rf" red-file.sh --output "$WORK/mut.md"
 expect "a reproduce command that changes product code stops the filing" 1 "changed files that are not tests"
 check "and names the file" 'printf "%s" "$out" | grep -q "src/tally/core.py"'
 rf_reset
 
 echo "-- red-pack --out and red-brief: the brief is a generated file, not retyped (issue 16)"
 rfbase=$(git -C "$rf" rev-parse HEAD)
-rf_back() { git -C "$rf" reset -q --hard "$rfbase" && git -C "$rf" clean -qfd -- tests docs; for w in "$rf"/.claude/worktrees/*; do [ -e "$w/.git" ] && git -C "$rf" worktree remove --force "$w"; done; script "$rf" red-guard.sh abort; }
+rf_back() { git -C "$rf" reset -q --hard "$rfbase" && git -C "$rf" clean -qfd -- tests docs; script "$rf" red-guard.sh abort; }
 script "$rf" red-pack.sh --out "$rf/pack.md"
 expect "red-pack refuses to write inside the project" 1 "outside the project"
 script "$rf" red-pack.sh --out "$WORK/packs/p.md"
@@ -906,35 +906,47 @@ expect "red-pack writes the pack to a file outside the project" 0 "wrote the con
 check "the pack file holds the pack" 'grep -q "^# Context pack: rf-gate" "$WORK/packs/p.md"'
 awk '{ print } /^Acceptance:/ { print ""; print "Supporting (built here though neither the demo nor the acceptance sentence needs it):"; print "- the consistency check: the next gate deploys with it"; print ""; print "- [ ] Parse the input."; print "- [ ] Run /serial-build:red on this gate." }' "$rf/docs/plan.md" > "$WORK/p" && cp "$WORK/p" "$rf/docs/plan.md"
 commit "$rf" "Plan: name the supporting item"
-script "$rf" red-brief.sh --out "$rf/brief"
+script "$rf" red-brief.sh --out "$rf/brief" --no-clone
 expect "red-brief refuses to write inside the project" 1 "outside the project"
-script "$rf" red-brief.sh --out "$WORK/rb"
+script "$rf" red-brief.sh --out "$WORK/rbc"
+expect "red-brief cuts no clone before a snapshot names the commit" 1 "no snapshot"
+check "  and writes no brief" '[ ! -e "$WORK/rbc/brief.md" ]'
+script "$rf" red-guard.sh snapshot
+script "$rf" red-brief.sh --out "$WORK/rbc"
+expect "red-brief cuts the agent's clone and says where it works (item 10)" 0 "/red-clones/run, a clone cut at $(git -C "$rf" rev-parse --short HEAD)"
+rbwork=$(cd "$rf" && "$SHELL_UNDER_TEST" "$S/red-guard.sh" clones)
+check "the brief names the workspace, outside the project, and tells the agent to work only there" 'case "$rbwork" in "$rf"/*|"") false ;; *) true ;; esac && grep -q "^## Where you work" "$WORK/rbc/brief.md" && grep -q "Your workspace is \`$rbwork\`" "$WORK/rbc/brief.md" && grep -q "Never write into the project itself (\`$rf\`)" "$WORK/rbc/brief.md" && grep -q "of your workspace, with the Write tool" "$WORK/rbc/brief.md"' "$(sed -n 1,20p "$WORK/rbc/brief.md")"
+check "every brief carries the rule for what counts as a finding, and sends wording to intake (item 12)" 'grep -q "^A red finding counts only when the product gives or serves a wrong answer, loses or half-writes data, breaks one of the project.s floors" "$WORK/rbc/brief.md" && grep -q "a traceback where a one-line refusal was meant included, is never a finding" "$WORK/rbc/brief.md" && grep -q "^## For intake, not findings" "$WORK/rbc/brief.md"' "$(cat "$WORK/rbc/brief.md")"
+script "$rf" red-brief.sh --out "$WORK/rbc"
+check "written twice, the brief names the same clone" '[ "$code" = 0 ] && [ "$(cd "$rf" && "$SHELL_UNDER_TEST" "$S/red-guard.sh" clones)" = "$rbwork" ]' "$out"
+script "$rf" red-guard.sh abort
+script "$rf" red-brief.sh --out "$WORK/rb" --no-clone
 expect "red-brief writes the brief and the pack, and prints the one line to brief with" 0 "Read $WORK/rb/brief.md and follow it"
 check "the brief holds the gate, the attack order with the supporting item second, the pack's path, and the report form" 'grep -q "^Acceptance: Ada can say it refuses an empty statement." "$WORK/rb/brief.md" && grep -q "^1. The acceptance sentence" "$WORK/rb/brief.md" && grep -q "^- the consistency check" "$WORK/rb/brief.md" && grep -q "Read $WORK/rb/pack.md first" "$WORK/rb/brief.md" && grep -q "^## Findings" "$WORK/rb/brief.md" && grep -q "Kind: <the class of bug" "$WORK/rb/brief.md" && [ -f "$WORK/rb/pack.md" ]' "$(cat "$WORK/rb/brief.md")"
 check "the Supporting block stops at the blank line before the tasks (review)" '! grep -q "Parse the input" "$WORK/rb/brief.md"'
 sed 's/^Supporting (built here though neither the demo nor the acceptance sentence needs it):$/Supporting (built here though neither the demo nor the acceptance sentence needs it): none/; /^- the consistency check/d' "$rf/docs/plan.md" > "$WORK/p2"
 cp "$rf/docs/plan.md" "$WORK/p1" && cp "$WORK/p2" "$rf/docs/plan.md"
-script "$rf" red-brief.sh --out "$WORK/rb2"
+script "$rf" red-brief.sh --out "$WORK/rb2" --no-clone
 check "Supporting: none adds no second attack step (review)" '! grep -q "^2. Then the supporting items" "$WORK/rb2/brief.md" && ! grep -q "Parse the input" "$WORK/rb2/brief.md"'
 awk '/^Acceptance: / { print "Acceptance: Ada can say it refuses"; print "an empty statement."; next } /^- an empty statement$/ { print "- an empty statement,"; print "  wrapped onto a second line"; next } /^- the consistency check/ { print "- the consistency check: the next gate"; print "  deploys with it"; next } { print }' "$WORK/p1" > "$rf/docs/plan.md"
-script "$rf" red-brief.sh --out "$WORK/rbw"
+script "$rf" red-brief.sh --out "$WORK/rbw" --no-clone
 check "a wrapped acceptance sentence reaches the brief whole, on one line (issue 24)" 'grep -q "^Acceptance: Ada can say it refuses an empty statement.$" "$WORK/rbw/brief.md"'
 check "a wrapped bullet reaches the brief whole, and so do the bullets after it" 'grep -q "^  wrapped onto a second line" "$WORK/rbw/brief.md" && grep -q "^- a broken neighbour" "$WORK/rbw/brief.md" && grep -q "^  deploys with it" "$WORK/rbw/brief.md"' "$(cat "$WORK/rbw/brief.md")"
 check "a wrapped bullet does not end the count of the Tried to break list" '[ "$(LC_ALL=C awk -f "$S/red-record.awk" "$rf/docs/plan.md" | awk -F "\t" "\$1 == \"TRIED\" { print \$2 }")" = 2 ]'
 cp "$WORK/p1" "$rf/docs/plan.md"
-script "$rf" red-brief.sh --out "$WORK/rb" --delta
+script "$rf" red-brief.sh --out "$WORK/rb" --no-clone --delta
 check "a delta brief is regressions only and lists the findings to re-attack (issue 13)" 'grep -q "A delta run: regressions only" "$WORK/rb/brief.md" && grep -q "red-empty-statement" "$WORK/rb/brief.md" && ! grep -q "^## Your minimum" "$WORK/rb/brief.md"'
-script "$rf" red-brief.sh --out "$WORK/rb" --partial "the parser"
+script "$rf" red-brief.sh --out "$WORK/rb" --no-clone --partial "the parser"
 check "a partial brief names the finished slices (issue 14)" 'grep -q "these slices are finished: the parser" "$WORK/rb/brief.md"'
 check "with no threat model declared, every brief still sends contrived setups to intake" 'grep -q "declares no threat model" "$WORK/rb/brief.md" && grep -q "a commit that skipped the hooks" "$WORK/rb/brief.md"'
 mkdir -p "$rf/docs/tech" && printf '# Enforcement\n\n## Threat model\n\nWho counts: Ada, and sessions making honest mistakes.\n\n### What does not count\n\n- hand-built git objects\n\n## Checks\n\nNOT-IN-THE-MODEL\n' > "$rf/docs/tech/enforcement.md"
 cp "$rf/.claude/serial-build.json" "$WORK/cfg.keep"
 sed 's|"version": 1,|"version": 1, "threat_model": "docs/tech/enforcement.md#threat-model",|' "$WORK/cfg.keep" > "$rf/.claude/serial-build.json"
-script "$rf" red-brief.sh --out "$WORK/rbt"
+script "$rf" red-brief.sh --out "$WORK/rbt" --no-clone
 expect "red-brief reads the declared threat model" 0 "Read $WORK/rbt/brief.md and follow it"
 check "the brief carries the threat model section, only that section, and what to do with a failure outside it" 'grep -q "^Who counts: Ada, and sessions making honest mistakes." "$WORK/rbt/brief.md" && grep -q "^- hand-built git objects" "$WORK/rbt/brief.md" && ! grep -q "NOT-IN-THE-MODEL" "$WORK/rbt/brief.md" && grep -q "docs/tech/enforcement.md#threat-model" "$WORK/rbt/brief.md" && grep -q "is not a finding: write no test for it" "$WORK/rbt/brief.md"' "$(cat "$WORK/rbt/brief.md")"
 sed 's|"version": 1,|"version": 1, "threat_model": "docs/tech/enforcement.md#gone",|' "$WORK/cfg.keep" > "$rf/.claude/serial-build.json"
-script "$rf" red-brief.sh --out "$WORK/rbx"
+script "$rf" red-brief.sh --out "$WORK/rbx" --no-clone
 expect "red-brief refuses while the threat model names nothing it can read" 1 "no heading with that anchor"
 check "and writes neither the brief nor the pack" '[ ! -e "$WORK/rbx/brief.md" ] && [ ! -e "$WORK/rbx/pack.md" ]'
 cp "$WORK/cfg.keep" "$rf/.claude/serial-build.json" && rm -f "$rf/docs/tech/enforcement.md"
@@ -944,19 +956,18 @@ script "$rf" red-guard.sh snapshot
 printf '## Findings\n\n### red-heading: the total is off\n- Test: tests/a.sh\n- Reproduce: `sh tests/a.sh`\n\n## Attempts that found nothing\n- a: nothing.\n' > "$WORK/headings.md"
 script "$rf" red-file.sh --output "$WORK/headings.md"
 expect "a finding written as a heading stops everything" 1 "### red-heading"
-wz="$rf/.claude/worktrees/agent-z"
-git -C "$rf" worktree add -q --detach "$wz" HEAD && printf 'grep -q never src/tally/core.py\n' > "$wz/tests/red_z.sh"
+cut_clone "$rf" z wz && printf 'grep -q never src/tally/core.py\n' > "$wz/tests/red_z.sh"
 printf 'Six things broke, see below.\n\n1) the total\n2) the header\n\n## Attempts that found nothing\n- a: nothing.\n' > "$WORK/prose.md"
-script "$rf" red-file.sh --output "$WORK/prose.md" --worktree "$wz"
+script "$rf" red-file.sh --output "$WORK/prose.md"
 expect "tests came back but the report names no finding: nothing is recorded" 1 "brought back these test files"
 check "and no clean run was filed" '! grep -q "Red run: .*, 1 attempts, 0 findings" "$rf/docs/plan.md"'
 rf_back
 
 echo "-- red-file reads titles and words loosely enough, and keeps every failing test (review)"
 script "$rf" red-guard.sh snapshot
-git -C "$rf" worktree add -q --detach "$wz" HEAD && printf 'grep -q never src/tally/core.py\n' > "$wz/tests/red_h.sh" && printf 'grep -q never2 src/tally/core.py\n' > "$wz/tests/red_j.sh"
+cut_clone "$rf" z wz && printf 'grep -q never src/tally/core.py\n' > "$wz/tests/red_h.sh" && printf 'grep -q never2 src/tally/core.py\n' > "$wz/tests/red_j.sh"
 printf '# Red-breaker report\n\n## Findings\n- red-h: the Contest: field drops the total.\n  Kind: k.\n  Test: tests/red_h.sh. Reproduce: `sh tests/red_h.sh`.\n\n## For intake\n- red-j: also broken. Test: tests/red_j.sh. Reproduce: `sh tests/red_j.sh`.\n\n## Attempts that found nothing\n- a: nothing.\n' > "$WORK/h.md"
-script "$rf" red-file.sh --output "$WORK/h.md" --worktree "$wz"
+script "$rf" red-file.sh --output "$WORK/h.md"
 expect "a test named only under For intake is refused, not left failing and unrecorded" 1 "named by an item under For intake or Attempts"
 printf '# Red-breaker report\n\n## Findings\n- red-h: the Contest: field drops the total.\n  Kind: k.\n  Test: tests/red_h.sh. Reproduce: `sh tests/red_h.sh`.\n- red-j: also broken.\n  Kind: k.\n  Test: tests/red_j.sh. Reproduce: `sh tests/red_j.sh`.\n\n## Attempts that found nothing\n- a: nothing.\n' > "$WORK/h2.md"
 script "$rf" red-file.sh --output "$WORK/h2.md"
@@ -966,9 +977,9 @@ rf_back
 printf '{"version":1,"owner":{"name":"Ada"},"checks":{"on_edit":[{"name":"fix all","paths":["tests/red_*"],"run":"echo fixed >> src/tally/core.py"}]},"red":{"test_paths":["tests/**"]}}\n' > "$rf/.claude/serial-build.json"
 commit "$rf" "a rule that writes outside the file"
 script "$rf" red-guard.sh snapshot
-git -C "$rf" worktree add -q --detach "$wz" HEAD && printf 'grep -q never src/tally/core.py\n' > "$wz/tests/red_f.sh"
+cut_clone "$rf" z wz && printf 'grep -q never src/tally/core.py\n' > "$wz/tests/red_f.sh"
 printf '## Findings\n- red-f: it breaks.\n  Test: tests/red_f.sh. Reproduce: `sh tests/red_f.sh`.\n\n## Attempts that found nothing\n- a: nothing.\n' > "$WORK/f.md"
-script "$rf" red-file.sh --output "$WORK/f.md" --worktree "$wz"
+script "$rf" red-file.sh --output "$WORK/f.md"
 expect "an on-edit rule that changes product code during import voids the run (review)" 1 "an on-edit rule run on the imported tests changed other files"
 rf_back
 
@@ -976,19 +987,20 @@ echo "-- kinds, intake items, the formatter on import, delta runs and the stop (
 printf '{"version":1,"owner":{"name":"Ada"},"inbox":"claude_outputs","checks":{"on_edit":[{"name":"fmt","paths":["tests/red_k*"],"run":"echo \\"# formatted\\" >> \\"$SB_FILE\\""}],"on_stop":[{"name":"tests","paths":["src/**","tests/**"],"run":"sh tests/check.sh"}]},"red":{"test_paths":["tests/**"]}}\n' > "$rf/.claude/serial-build.json"
 commit "$rf" "a formatter for red tests"
 script "$rf" red-guard.sh snapshot
-wk="$rf/.claude/worktrees/agent-k"
-git -C "$rf" worktree add -q --detach "$wk" HEAD && printf 'grep -q fixed_k1 src/tally/core.py\n' > "$wk/tests/red_k1.sh"
-printf '## Findings\n- red-k1: a blank TALLY_HOME gives a traceback.\n  Kind: a bad startup variable is not refused by name.\n  Test: tests/red_k1.sh. Reproduce: `sh tests/red_k1.sh`.\n\n## For intake\n- the refusal says bad, not invalid.\n\n## Attempts that found nothing\n- a: nothing.\n' > "$WORK/k1.md"
-script "$rf" red-file.sh --output "$WORK/k1.md" --worktree "$wk" --delta
-expect "a delta run with a kind is filed" 0 "a bad startup variable is not refused by name"
-check "the kind and the delta mark are recorded, and the intake item is named, not filed" 'grep -q "^- red-k1: a blank TALLY_HOME gives a traceback. Kind: \`a bad startup variable is not refused by name\`. Test:" "$rf/docs/plan.md" && grep -q "^Red run: .* Delta run\." "$rf/docs/plan.md" && printf "%s" "$out" | grep -q "the refusal says bad, not invalid" && ! grep -q "refusal says bad" "$rf/docs/plan.md"' "$out"
+cut_clone "$rf" k wk && printf 'grep -q fixed_k1 src/tally/core.py\n' > "$wk/tests/red_k1.sh"
+printf '## Findings\n- red-k1: a blank TALLY_HOME writes the totals into the current folder.\n  Kind: a bad startup variable is used instead of refused.\n  Test: tests/red_k1.sh. Reproduce: `sh tests/red_k1.sh`.\n\n## For intake, not findings\n- the refusal says bad, not invalid.\n- red-traceback: an unreadable statement is refused with a traceback where one line was meant.\n  Reproduce: `sh tests/red_k1.sh`.\n\n## Attempts that found nothing\n- a: nothing.\n' > "$WORK/k1.md"
+script "$rf" red-file.sh --output "$WORK/k1.md" --delta
+expect "a delta run with a kind is filed" 0 "a bad startup variable is used instead of refused"
+check "the kind and the delta mark are recorded" 'grep -q "^- red-k1: a blank TALLY_HOME writes the totals into the current folder. Kind: \`a bad startup variable is used instead of refused\`. Test:" "$rf/docs/plan.md" && grep -q "^Red run: .* Delta run\." "$rf/docs/plan.md"' "$out"
+check "a report with a For intake section files only its findings: the run declares 1 finding and 2 attempts (item 12)" 'grep -q "^Red run: $today, 2 attempts, 1 findings\." "$rf/docs/plan.md"' "$(grep "^Red run" "$rf/docs/plan.md")"
+check "  what is under For intake, not findings is named for intake and filed nowhere in the plan, even an item written like a finding" 'printf "%s" "$out" | grep -q "the refusal says bad, not invalid" && printf "%s" "$out" | grep -q "red-traceback: an unreadable statement" && printf "%s" "$out" | grep -q "not findings, and were not filed in the plan" && ! grep -q -e "refusal says bad" -e "traceback" "$rf/docs/plan.md"' "$out"
 check "the imported test went through the project's formatter before its fingerprint was taken" 'tail -n 1 "$rf/tests/red_k1.sh" | grep -q "# formatted" && grep -q "tests/red_k1.sh@$(git -C "$rf" hash-object tests/red_k1.sh)" "$rf/docs/plan.md"'
 case "$out" in *STOP*) no "one delta run with findings does not stop the loop" "$out" ;; *) ok "one delta run with findings does not stop the loop" ;; esac
 commit "$rf" "Red: rf-gate, delta 1"
 script "$rf" red-guard.sh snapshot
-git -C "$rf" worktree add -q --detach "$wk" HEAD && printf 'grep -q fixed_k2 src/tally/core.py\n' > "$wk/tests/red_k2.sh"
-printf '## Findings\n- red-k2: an unset TALLY_HOME gives exit 0.\n  Kind: a bad startup variable is not refused by name.\n  Test: tests/red_k2.sh. Reproduce: `sh tests/red_k2.sh`.\n\n## Attempts that found nothing\n- a: nothing.\n' > "$WORK/k2.md"
-script "$rf" red-file.sh --output "$WORK/k2.md" --worktree "$wk" --delta
+cut_clone "$rf" k wk && printf 'grep -q fixed_k2 src/tally/core.py\n' > "$wk/tests/red_k2.sh"
+printf '## Findings\n- red-k2: an unset TALLY_HOME gives exit 0.\n  Kind: a bad startup variable is used instead of refused.\n  Test: tests/red_k2.sh. Reproduce: `sh tests/red_k2.sh`.\n\n## Attempts that found nothing\n- a: nothing.\n' > "$WORK/k2.md"
+script "$rf" red-file.sh --output "$WORK/k2.md" --delta
 expect "the second delta run with findings says to stop and ask about scope (issue 13)" 0 "STOP. This is the second delta run with findings"
 rf_back
 
@@ -998,9 +1010,9 @@ echo "-- the run before handoff after a partial run does not count toward the st
 commit "$rf" "Red: rf-gate, partial"
 for n in 1 2; do
   script "$rf" red-guard.sh snapshot
-  git -C "$rf" worktree add -q --detach "$wk" HEAD && printf 'grep -q never_%s src/tally/core.py\n' "$n" > "$wk/tests/red_p$n.sh"
+  cut_clone "$rf" k wk && printf 'grep -q never_%s src/tally/core.py\n' "$n" > "$wk/tests/red_p$n.sh"
   printf '## Findings\n- red-p%s: it breaks.\n  Kind: k.\n  Test: tests/red_p%s.sh. Reproduce: `sh tests/red_p%s.sh`.\n\n## Attempts that found nothing\n- a: nothing.\n' "$n" "$n" "$n" > "$WORK/p$n.md"
-  script "$rf" red-file.sh --output "$WORK/p$n.md" --worktree "$wk" --delta
+  script "$rf" red-file.sh --output "$WORK/p$n.md" --delta
   commit "$rf" "Red: rf-gate, run $n after the partial"
 done
 case "$out" in *STOP*) no "two runs with findings after a partial run are one fix round, not two" "$out" ;; *) ok "two runs with findings after a partial run are one fix round, not two" ;; esac
@@ -1011,9 +1023,9 @@ echo "-- the stop counts only the delta runs since the last full run (review)"
   printf '## Red\n\nRed run: 2026-10-25, 2 attempts, 1 findings. Source: `red-rf-gate-%s`. Delta run.\n\n- red-o1: x. Test: `tests/o1.sh@0`. Reproduce: `true`.\n\nAttempts that found nothing:\n- a: nothing.\n\nRed run: 2026-10-25, 2 attempts, 1 findings. Source: `red-rf-gate-%s`.\n\n- red-o2: x. Test: `tests/o2.sh@0`. Reproduce: `true`.\n\nAttempts that found nothing:\n- a: nothing.\n' "$today" "$today"; } > "$WORK/pp" && cp "$WORK/pp" "$rf/docs/plan.md"
 commit "$rf" "Red: an old delta, then a full run"
 script "$rf" red-guard.sh snapshot
-git -C "$rf" worktree add -q --detach "$wk" HEAD && printf 'grep -q never_o src/tally/core.py\n' > "$wk/tests/red_o3.sh"
+cut_clone "$rf" k wk && printf 'grep -q never_o src/tally/core.py\n' > "$wk/tests/red_o3.sh"
 printf '## Findings\n- red-o3: it breaks.\n  Test: tests/red_o3.sh. Reproduce: `sh tests/red_o3.sh`.\n\n## Attempts that found nothing\n- a: nothing.\n' > "$WORK/o3.md"
-script "$rf" red-file.sh --output "$WORK/o3.md" --worktree "$wk" --delta
+script "$rf" red-file.sh --output "$WORK/o3.md" --delta
 case "$out" in *STOP*) no "a delta run before the last full run does not count toward the stop" "$out" ;; *) ok "a delta run before the last full run does not count toward the stop" ;; esac
 rf_back
 
@@ -1031,27 +1043,76 @@ expect "two ordinary runs of one attempt each do not" 1 "declares at least the 2
 script "$rf" red-status.sh --record
 expect "a partial run alone never meets the list, whatever it declares (review)" 1 "declares at least the 2 attempts"
 printf '\nRed run: 2026-10-25, 1 attempts, 1 findings. Source: `red-rf-gate-%s`. Delta run.\n\n- red-p1: x. Test: `tests/a.sh@0`. Reproduce: `true`.\n\nAttempts that found nothing:\n- none\n' "$today" >> "$rf/docs/plan.md"
-script "$rf" red-brief.sh --out "$WORK/rb" --delta
+script "$rf" red-brief.sh --out "$WORK/rb" --no-clone --delta
 check "the brief after a delta run that followed a partial run is a regressions-only brief listing only the last run's findings (review)" 'grep -q "A delta run: regressions only" "$WORK/rb/brief.md" && grep -q "red-p1" "$WORK/rb/brief.md"' "$(cat "$WORK/rb/brief.md")"
 cp "$WORK/plan.keep" "$rf/docs/plan.md"
 { awk '/^## Red$/ { exit } { print }' "$WORK/plan.keep"
   printf '## Red\n\nRed run: 2026-10-25, 1 attempts, 0 findings. Source: `red-rf-gate-%s`. Partial run.\n\nAttempts that found nothing:\n- an empty statement: refused.\n' "$today"; } > "$rf/docs/plan.md"
-script "$rf" red-brief.sh --out "$WORK/rb" --delta
+script "$rf" red-brief.sh --out "$WORK/rb" --no-clone --delta
 check "after a partial run the delta brief attacks everything built since, with the list (review)" 'grep -q "The run before handoff, after a partial run" "$WORK/rb/brief.md" && ! grep -q "regressions only" "$WORK/rb/brief.md" && grep -q "^- a broken neighbour" "$WORK/rb/brief.md"'
 cp "$WORK/plan.keep" "$rf/docs/plan.md"
 
+echo "-- nothing in the project voids a run: it is filed, and what moved is named (item 10)"
+script "$rf" red-guard.sh snapshot
+cut_clone "$rf" q wq && printf '! grep -q planted src/tally/core.py\n' > "$wq/tests/red_q_leans.sh" && printf 'grep -q never_q src/tally/core.py\n' > "$wq/tests/red_q_real.sh" && echo planted >> "$wq/src/tally/core.py"
+mkdir -p "$wq/tests/__pycache__" "$wq/.pytest_cache" && echo c > "$wq/tests/__pycache__/red_q.pyc" && echo c > "$wq/.pytest_cache/x"
+git -C "$rf" branch during-red && git -C "$rf" worktree add -q "$WORK/rfside" during-red && git -C "$rf" config branch.during-red.remote origin && git -C "$rf" config branch.during-red.merge refs/heads/during-red
+mkdir -p "$rf/.pytest_cache" "$rf/src/tally/__pycache__" && echo c > "$rf/.pytest_cache/x" && echo c > "$rf/src/tally/__pycache__/core.pyc" && echo left > "$rf/untracked-during-red.txt"
+cutq=$(git -C "$rf" rev-parse --short HEAD)
+echo "a note" > "$rf/docs/note-rf-during-red.md" && git -C "$rf" add docs/note-rf-during-red.md && git -C "$rf" commit -qm "docs during a red run"
+check "  (the docs commit moved the project's commit)" '[ "$(git -C "$rf" rev-parse --short HEAD)" != "$cutq" ]'
+printf '## Findings\n- red-q-real: it breaks.\n  Kind: k.\n  Test: tests/red_q_real.sh. Reproduce: `sh tests/red_q_real.sh`.\n- red-q-leans: it fails only where the breaker planted a change.\n  Kind: k.\n  Test: tests/red_q_leans.sh. Reproduce: `sh tests/red_q_leans.sh`.\n\n## Attempts that found nothing\n- a: nothing.\n' > "$WORK/q.md"
+script "$rf" red-file.sh --output "$WORK/q.md"
+expect "a branch, a worktree, an upstream, caches, an untracked file and a docs commit in the project during the run: it is filed whole, not void and not partial" 0 "Red run: $today, 3 attempts, 1 findings. Source: \`red-rf-gate-$today-2\`. Cut from \`$cutq\`."
+check "  the run line carries no partial mark and names nothing moved" '! grep "^Red run: .*red-rf-gate-$today-2" "$rf/docs/plan.md" | grep -q -e "Partial run" -e "Code moved"' "$(grep "^Red run" "$rf/docs/plan.md")"
+check "a tracked file the breaker changed in its clone is not imported, and is reported" 'printf "%s" "$out" | grep -q "left in the clone" && printf "%s" "$out" | grep -q "src/tally/core.py changed, and it is not a test" && ! grep -q planted "$rf/src/tally/core.py" && git -C "$rf" diff --quiet -- src' "$out"
+check "  and the finding that leaned on it is thrown away: its test passes here, where that change is not" 'grep -q "^- it fails only where the breaker planted a change: re-run by red-file.sh, \`sh tests/red_q_leans.sh\` passed, so it is not a finding" "$rf/docs/plan.md" && grep -q "^- red-q-real: it breaks" "$rf/docs/plan.md"' "$(cat "$rf/docs/plan.md")"
+check "  no cache came home from the clone, and the project's own caches were never looked at" '[ ! -e "$rf/tests/__pycache__" ] && ! printf "%s" "$out" | grep -q -e pycache -e pytest_cache -e untracked-during-red' "$out"
+git -C "$rf" worktree remove --force "$WORK/rfside"; git -C "$rf" branch -q -D during-red
+rm -rf "$rf/.pytest_cache" "$rf/src/tally/__pycache__" "$rf/untracked-during-red.txt"
+rf_back
+
+echo "-- the project's code moved during a red run: the run is kept as a verdict on its commit, a first run as a partial run (item 10)"
+script "$rf" red-guard.sh snapshot
+cutm=$(git -C "$rf" rev-parse --short HEAD)
+cut_clone "$rf" m wm && printf 'grep -q never_m src/tally/core.py\n' > "$wm/tests/red_m1.sh"
+echo 'moved_during_red = 1' >> "$rf/src/tally/core.py" && git -C "$rf" commit -qam "code during a red run"
+echo 'and_not_committed = 1' >> "$rf/src/café.py"
+printf '## Findings\n- red-m1: it breaks.\n  Kind: k.\n  Test: tests/red_m1.sh. Reproduce: `sh tests/red_m1.sh`.\n\n## Attempts that found nothing\n- a: nothing.\n- b: nothing.\n' > "$WORK/m1.md"
+script "$rf" red-file.sh --output "$WORK/m1.md" --cost "7 min, 0.3M tokens"
+expect "a run the project's code moved under is filed, not thrown away: a partial run on the commit it was cut from, naming what moved" 0 "Red run: $today, 3 attempts, 1 findings. Source: \`red-rf-gate-$today-2\`. Partial run. Cut from \`$cutm\`. Code moved while it ran: 2 file(s) not attacked as they now are (src/café.py, src/tally/core.py). Cost: 7 min, 0.3M tokens."
+check "  its finding is recorded with its test, and the filing says which files no run has attacked" 'grep -q "^- red-m1: it breaks" "$rf/docs/plan.md" && [ -f "$rf/tests/red_m1.sh" ] && printf "%s" "$out" | grep -q "the project moved while the run was out; the run is kept" && printf "%s" "$out" | grep -q "^  src/tally/core.py$"' "$out"
+script "$rf" red-status.sh --record
+expect "  the record is well formed, its cost read whole" 0 "well formed"
+git -C "$rf" checkout -q -- src/café.py
+{ awk '/^## Red$/ { exit } { print }' "$rf/docs/plan.md"; printf '## Red\n\n'; awk '/^Red run: .*Partial run\./ { on = 1 } on' "$rf/docs/plan.md"; } > "$WORK/pm" && cp "$WORK/pm" "$rf/docs/plan.md"
+script "$rf" red-status.sh --record
+expect "  by the rule partial runs follow, it does not meet the plan's list alone: the run after it is owed" 1 "no run (or partial run with the run after it) declares at least the 2 attempts"
+script "$rf" red-brief.sh --out "$WORK/rbm" --delta --no-clone
+check "  and that run's brief is a full attack on what changed since, naming the commit attacked and the file that moved" 'grep -q "The run before handoff, after a partial run" "$WORK/rbm/brief.md" && grep -q "it attacked commit $cutm" "$WORK/rbm/brief.md" && grep -q "^- src/tally/core.py$" "$WORK/rbm/brief.md" && ! grep -q "^- src/café.py$" "$WORK/rbm/brief.md"' "$(cat "$WORK/rbm/brief.md")"
+commit "$rf" "Red: rf-gate, a run the code moved under"
+script "$rf" red-guard.sh snapshot
+cut_clone "$rf" m wm
+echo 'moved_again = 1' >> "$rf/src/tally/core.py" && git -C "$rf" commit -qam "code during the delta run"
+printf '## Findings\nFindings: none\n\n## Attempts that found nothing\n- a: nothing.\n' > "$WORK/m2.md"
+script "$rf" red-file.sh --output "$WORK/m2.md" --delta
+expect "a delta run the code moved under stays a delta run, so the stop after two fix rounds still counts it, and names what moved" 0 "Delta run. Cut from \`"
+check "  it is not marked partial" 'grep "^Red run: .*red-rf-gate-$today-3" "$rf/docs/plan.md" | grep -q "Code moved while it ran: 1 file(s)" && ! grep "^Red run: .*red-rf-gate-$today-3" "$rf/docs/plan.md" | grep -q "Partial run"' "$(grep "^Red run" "$rf/docs/plan.md")"
+rf_back
+
 echo "-- a voided run is recorded with the next filing, and the done entry states the cost (issue 2)"
 script "$rf" red-guard.sh snapshot
-echo planted >> "$rf/src/tally/core.py"
+cut_clone "$rf" a wa && cut_clone "$rf" b wb && echo "exit 1" > "$wa/tests/red_same.sh" && echo "exit 1" > "$wb/tests/red_same.sh"
 printf '## Findings\nFindings: none\n\n## Attempts that found nothing\n- a retry after a failure: the second run matched the first.\n' > "$WORK/agent2.md"
 script "$rf" red-file.sh --output "$WORK/agent2.md" --cost "9 min, 0.5M tokens"
-expect "a run red-guard voids records nothing in the project" 1 "the run is void and nothing was recorded"
-check "no source was filed for the void" '[ ! -f "$rf/docs/decisions/sources/red-rf-gate-$today-2.md" ]'
-git -C "$rf" checkout -q -- src/tally/core.py
+expect "two lanes that wrote the same test file void the run, which records nothing in the project" 1 "the run is void and nothing was recorded"
+check "the void names the salvage and the abort, and keeps the clones for it" 'printf "%s" "$out" | grep -q -- "--quarantine" && printf "%s" "$out" | grep -q "red-guard.sh\" abort" && [ -d "$wa" ] && [ -d "$wb" ]' "$out"
+check "no source was filed for the void" '[ ! -f "$rf/docs/decisions/sources/red-rf-gate-$today-2.md" ] && [ ! -e "$rf/tests/red_same.sh" ]'
+script "$rf" red-guard.sh abort
 script "$rf" red-guard.sh snapshot
 script "$rf" red-file.sh --output "$WORK/agent2.md" --cost "12 min, 0.6M tokens"
 expect "the next run is filed" 0 "Red run: $today, 1 attempts, 0 findings"
-check "with the void recorded above it" 'grep -q "^Voided red run: $today, 9 min, 0.5M tokens. Why: src/tally/core.py changed, and it is not a test." "$rf/docs/plan.md"' "$(cat "$rf/docs/plan.md")"
+check "with the void recorded above it" 'grep -q "^Voided red run: $today, 9 min, 0.5M tokens. Why: tests/red_same.sh was written by two lanes." "$rf/docs/plan.md"' "$(cat "$rf/docs/plan.md")"
 commit "$rf" "Red: rf-gate, delta run"
 
 echo "-- re-pinning several findings in one commit (issue 2)"
@@ -1064,9 +1125,58 @@ expect "two findings re-pin in one call" 0 "red-rf-neighbour re-pinned to tests/
 check "in one commit naming both" '[ "$(git -C "$rf" log -1 --format=%s)" = "serial-build: re-pin red-empty-statement red-rf-neighbour" ] && [ -z "$(git -C "$rf" status --porcelain -- tests docs/plan.md)" ]'
 script "$rf" red-status.sh
 expect "both resolve once the code is fixed" 0 "2 of 2 red findings resolved"
+
+echo "-- a red test is pinned until its gate ships, then is an ordinary test (item 11)"
+script "$rf" red-pins.sh list
+check "red-pins lists the gate's pinned tests, each with the content recorded for it (here a re-pin's)" '[ "$(printf "%s\n" "$out" | cut -f 1,3 | tr "\t\n" " ;")" = "tests/red_rf_a.sh red-empty-statement;tests/red_rf_c.sh red-rf-neighbour;" ] && [ "$(printf "%s\n" "$out" | awk -F "\t" "\$3 == \"red-empty-statement\" { print \$2 }")" = "$(git -C "$rf" hash-object tests/red_rf_a.sh)" ]' "$out"
+script "$rf" red-pins.sh check tests/red_rf_a.sh tests/check.sh
+expect "before its gate ships a red test is pinned: red-pins check refuses an edit, naming the finding and the gate" 1 "tests/red_rf_a.sh is pinned: it is the test of red-empty-statement, a red finding of rf-gate, and may not change until that gate ships"
+check "  and a test that is no finding's is not pinned" 'printf "%s" "$out" | grep -q "tests/check.sh is not pinned"' "$out"
+script "$rf" red-pins.sh check "$rf/tests/red_rf_c.sh"
+expect "  a path given whole is read from the project" 1 "tests/red_rf_c.sh is pinned"
 to_demo "$rf"
+cp "$rf/tests/red_rf_a.sh" "$WORK/red_rf_a.keep"
+printf '# edited before the ship\ngrep -q fixed_one src/tally/core.py\n' > "$rf/tests/red_rf_a.sh"
+script "$rf" red-status.sh --fresh
+expect "an edit to a pinned test before the ship reopens its finding, though the test still passes" 1 "its test tests/red_rf_a.sh changed since it was recorded, and it is pinned until the gate ships"
+script "$rf" ship-gate.sh rf-gate --accepted "It refuses the empty one."
+expect "so the gate does not ship on an edited red test" 1 "does not ship while the red lane's record is not clear"
+check "  and nothing was written to done" '! grep -q "^## rf-gate" "$rf/docs/done.md"'
+cp "$WORK/red_rf_a.keep" "$rf/tests/red_rf_a.sh"
 script "$rf" ship-gate.sh rf-gate --accepted "It refuses the empty one."
 expect "the gate ships" 0 "moved to docs/done.md"
+check "shipping releases the gate's red tests, naming each" 'printf "%s" "$out" | grep -q "red-pins: rf-gate shipped, so its 2 red test(s) are released" && printf "%s\n" "$out" | grep -qx "  tests/red_rf_a.sh" && printf "%s\n" "$out" | grep -qx "  tests/red_rf_c.sh"' "$out"
+shipout=$out
+script "$rf" red-pins.sh list; silent "after the ship nothing is pinned"
+script "$rf" red-pins.sh check tests/red_rf_a.sh
+expect "after the ship the same file is an ordinary test, and red-pins says whose it was" 0 "tests/red_rf_a.sh is not pinned: it was the test of red-empty-statement for rf-gate, which shipped, so it is an ordinary test now"
+printf '# edited after the ship, as any test may be\ngrep -q fixed_one src/tally/core.py\n' > "$rf/tests/red_rf_a.sh"
+commit "$rf" "Handoff: rf-gate shipped; a later change edits its red test"
+script "$rf" red-pins.sh check tests/red_rf_a.sh
+expect "an edit to it after the ship is accepted: nothing pins it" 0 "is not pinned"
+script "$rf" red-pins.sh release rf-gate
+expect "release asked again for a shipped gate names the same tests from its filed plan, and changes nothing" 0 "so its 2 red test(s) are released"
+check "  (no file of the project changed)" '[ -z "$(git -C "$rf" status --porcelain)" ]' "$(git -C "$rf" status --porcelain)"
+out=$shipout
+
+echo "-- red tests of gates already shipped are released once, the first time this version runs in a project (item 11)"
+rm -f "$rf"/.git/serial-build/pins-released-*
+printf '\n- A session never edits a shipped red test; ask the owner first.\n' >> "$rf/CLAUDE.md"
+hook "$rf" session-start.sh '{"session_id":"mg1","source":"startup"}'
+expect "the first session start under this version says the shipped gates' red tests are ordinary tests now" 0 "already shipped here are ordinary tests now"
+check "  it counts the tests that still exist, by gate" 'printf "%s" "$out" | grep -q "The [0-9][0-9]* red test(s) of the [0-9][0-9]* gate(s) already shipped here"' "$out"
+check "  and names the line of the project's own instructions that still says otherwise" 'printf "%s" "$out" | grep -q "CLAUDE.md:[0-9]*:- A session never edits a shipped red test"' "$out"
+check "  it changed no file of the project, and recorded that it ran in the repository's shared .git" '[ "$(git -C "$rf" status --porcelain | tr -d "\n")" = " M CLAUDE.md" ] && ls "$rf"/.git/serial-build/pins-released-* >/dev/null 2>&1' "$(git -C "$rf" status --porcelain)"
+hook "$rf" session-start.sh '{"session_id":"mg2","source":"startup"}'
+check "the migration runs once: the next session is not told again" '[ "$code" = 0 ] && ! printf "%s" "$out" | grep -q -e "ordinary tests now" -e "never edits a shipped red test"' "$out"
+script "$rf" red-pins.sh migrate; silent "asked again by hand, it says nothing and changes nothing"
+rm -f "$rf"/.git/serial-build/pins-released-*
+git -C "$rf" checkout -q -- CLAUDE.md
+script "$rf" red-guard.sh snapshot
+expect "a red run that starts before any session did runs the same step" 0 "already shipped here are ordinary tests now"
+script "$rf" red-guard.sh abort
+script "$bare" red-pins.sh migrate; silent "a project with no shipped gate and no such line is told nothing"
+out=$shipout
 check "the done entry counts the voided run and states each run's cost" 'grep -q "over 2 run(s) and 1 voided run(s)" "$rf/docs/done.md" && grep -q "red lane cost: run 1: 26 min, 1.4M tokens; run 2: 12 min, 0.6M tokens; voided: $today, 9 min, 0.5M tokens" "$rf/docs/done.md"' "$(grep "Tried to break" "$rf/docs/done.md")"
 
 echo "-- plan-draft: the next gate's plan drafted ahead, outside the project (issues 4, 6)"
@@ -1087,7 +1197,8 @@ printf '# next-gate\n\nAcceptance: Ada can say the summary is right.\n\n- [ ] Ad
 (cd "$dwt" && "$SHELL_UNDER_TEST" "$S/plan-draft.sh" save next-gate) > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out")
 expect "the draft session saves its draft from its own worktree" 0 "is saved on serial-build/draft-next-gate"
 script "$rf" red-guard.sh verify
-expect "drafting during a red run does not void it" 0 "nothing but tests changed"
+expect "drafting during a red run, on a new branch and worktree of the same repository, neither voids nor marks it" 0 "so the run attacked the code that is here"
+script "$rf" red-guard.sh abort
 script "$rf" plan-draft.sh delta next-gate
 expect "with nothing changed, the draft goes to the owner as reviewed" 0 "nothing the draft of next-gate depends on changed"
 echo 'summary = 1' >> "$rf/src/tally/core.py"; commit "$rf" "fix from the demo"
@@ -1159,11 +1270,24 @@ expect "stop checks see changes in the subproject" 0 "tests passed"
 git -C "$mono" checkout -q -- .
 script "$mono/app" red-guard.sh snapshot
 expect "red-guard runs from the subproject" 0 "snapshot at"
-echo 'assert 0' > "$mono/app/tests/red_x.sh"
+script "$mono/app" red-guard.sh clone
+expect "the clone is of the whole repository, and the agent works in the project's folder inside it (item 10)" 0 "/red-clones/run/app"
+mcl=$out; mtop=${mcl%/app}
+check "  the repository's other folders are beside it, and the clone's .git is its own, at its top" '[ -f "$mtop/other/readme.txt" ] && [ -f "$mcl/.claude/serial-build.json" ] && [ -d "$mtop/.git" ] && [ ! -e "$mcl/.git" ]' "$(ls -a "$mtop")"
+(cd "$mono" && SB_PROJECT="$mono/app" "$SHELL_UNDER_TEST" "$S/red-guard.sh" clone) > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out")
+check "  a session at the repository's top that names the project with SB_PROJECT gets the same workspace" '[ "$code" = 0 ] && [ "$out" = "$mcl" ]' "$out"
+hook "$mono/app" red-fence.sh "$(red_input Write "\"file_path\":\"$mcl/tests/test_red.py\"")"; silent "the fence reads the test paths from the project's folder in the clone"
+hook "$mono/app" red-fence.sh "$(red_input Write "\"file_path\":\"$mtop/other/tests/test_red.py\"")"
+expect "and refuses a write in the clone outside the project" 2 "is not under the test paths"
+echo 'assert 0' > "$mcl/tests/red_x.sh"; echo planted >> "$mtop/other/readme.txt"
+echo "other work" >> "$mono/other/readme.txt"; commit "$mono" "another folder of the repository, during the run"
 script "$mono/app" red-guard.sh verify
-expect "verify reads test paths relative to the subproject" 0 "tests/red_x.sh"
-(cd "$mono" && git worktree add -q --detach "$WORK/mwt" HEAD)
-hook "$mono/app" red-fence.sh "$(red_input Write "\"file_path\":\"$WORK/mwt/app/tests/test_red.py\"")"; silent "the fence maps the worktree to the subproject"
+expect "a commit for another folder of the repository moves the commit and nothing the run attacked" 0 "so the run attacked the code that is here"
+script "$mono/app" red-import.sh --remove
+expect "the test comes home to the subproject, its path read from the project's folder" 0 "tests/red_x.sh"
+check "  into the project, not the repository's top, and nothing else with it" '[ -f "$mono/app/tests/red_x.sh" ] && [ ! -e "$mono/tests" ] && ! grep -q planted "$mono/other/readme.txt" && [ ! -e "$mtop" ]' "$(cd "$mono" && git status --porcelain)"
+rm -f "$mono/app/tests/red_x.sh"
+script "$mono/app" red-guard.sh abort
 
 # ---------------------------------------------------------------- the loop that advances itself
 echo "-- next-step: the ledger says what is next and whether the owner is needed"
@@ -1276,11 +1400,10 @@ sed 's/^- \[ \] (owner) Measure/- [x] (owner) Measure/' "$ns/docs/plan.md" > "$W
 step; expect "built, attacked, briefed, and its mechanical steps passed: only the owner accepts it" 2 "step: demo"
 check "the owner is asked to run only the steps left for them, with the acceptance sentence" 'printf "%s" "$out" | grep -q "^ask: Run the steps left for you.*Ada runs it and can say it greets her by name"'
 sed 's/^Acceptance: /Demo by: agent (no UI, nothing judged by feel)\n\nAcceptance: /' "$ns/docs/plan.md" | awk '{ gsub(/\\n/, "\n"); print }' > "$WORK/p" && cp "$WORK/p" "$ns/docs/plan.md"
-step; expect "a plan switched to Demo by: agent after a mechanical-only run needs the whole demo run first" 0 "has not run the whole demo"
+step; expect "a plan switched to Demo by: agent has no demo left to run: it is accepted on its proofs" 0 "step: accept"
 script "$ns" next-step.sh mark-agent-demo passed
-check "the mark of a whole run says so" 'grep -q "^Agent demo ran at [0-9a-f]*: passed (whole demo)\.$" "$ns/docs/plan.md"'
-step; expect "a plan that says Demo by: agent asks the owner to read the report, not run the steps" 2 "step: demo"
-check "the owner is asked to read the agent's report, with the acceptance sentence" 'printf "%s" "$out" | grep -q "^ask: A newcomer agent ran the whole demo.*Read it, and say whether this is true: .*greets her by name"' "$out"
+expect "the demo-runner's run is not marked on such a plan, so no mark says \"whole demo\" any more" 1 "so there is no demo-runner run to mark"
+check "(the mark of the earlier mechanical run is left as it was)" 'grep -q "^Agent demo ran at [0-9a-f]*: passed\.$" "$ns/docs/plan.md"'
 sed 's/^Demo by: agent/**Demo by:** owner/' "$ns/docs/plan.md" > "$WORK/p" && cp "$WORK/p" "$ns/docs/plan.md"
 step; check "Demo by: owner, written in bold, keeps the owner running their steps" 'printf "%s" "$out" | grep -q "^ask: Run the steps left for you"' "$out"
 script "$ns" red-status.sh; expect "marking the brief leaves the red record clear" 0 "Clear to hand off"
@@ -1323,8 +1446,8 @@ script "$ns2" next-step.sh mark-brief; commit "$ns2" "brief marked"
 printf '\n## Agent demo\n\nResult: passed\n' >> "$ns2/docs/plan.md"; script "$ns2" next-step.sh mark-agent-demo passed; commit "$ns2" "agent demo"
 step2; expect "(that gate reaches the demo)" 2 "step: demo"
 echo 'y = 1' > "$ns2/src/new.py"
-step2; expect "a new file after the mark is put to the owner by name, not sent to a brief refresh that cannot mark" 2 "step: untracked"
-check "the new file is named" 'printf "%s" "$out" | grep -q "^ask: .*src/new.py"' "$out"
+step2; expect "a new file after the mark never stops for the owner: it goes to the commit step, by rule (throughput pass, item 9)" 0 "step: commit"
+check "the new file is named, and the step says the rule: commit the gate's work, leave the rest, delete nothing" 'printf "%s" "$out" | grep -q "^why: .*new files outside docs/ are not committed: src/new.py$" && printf "%s" "$out" | grep -q "^run: .*never delete, move or ignore one" && ! printf "%s" "$out" | grep -q "^ask:"' "$out"
 rm "$ns2/src/new.py"
 : > "$ns2/.DS_Store"; mkdir -p "$ns2/src" && : > "$ns2/src/.DS_Store"
 step2; expect "a file browser's litter does not knock a gate back from the demo" 2 "step: demo"
@@ -1366,8 +1489,84 @@ step2; expect "a parked question is read however it is dressed" 2 "ask: greet a 
 script "$ns2" next-step.sh answer "No."
 check "and it is answered in place" 'grep -q "^Answered: greet a guest? The owner said: \"No.\"" "$ns2/docs/plan.md"' "$(sed -n 1,5p "$ns2/docs/plan.md")"
 script "$ns2" red-guard.sh snapshot
-step2; expect "a held red lock stops for the owner" 2 "step: red-lock"
+expect "a red run goes out" 0 "snapshot at"
+step2; check "a red run that is out stops nobody: there is no red-lock step (item 10)" 'case "$out" in *red-lock*|*"red lock"*) false ;; *) true ;; esac && ! grep -q "red-lock" "$S/next-step.sh"' "$out"
 script "$ns2" red-guard.sh abort
+
+echo "-- tooling-merge: a tooling-fix pass merges during a gate only on the owner's recorded words (throughput pass, item 6)"
+tm="$WORK/tm"; ns_project "$tm"
+git -C "$tm" worktree add -q -b serial-build/tooling-fix "$WORK/tm-wt" HEAD
+printf 'exit 0 # and a blank key is refused\n' > "$WORK/tm-wt/tests/check.sh"; commit "$WORK/tm-wt" "Fix the parser on a blank key"
+script "$tm" tooling-merge.sh check
+expect "with no gate active the pass may merge, as before" 0 "may merge now: no gate is active"
+script "$tm" tooling-merge.sh allow --said "Merge it."
+expect "with no gate active there is nothing to allow" 1 "nothing to allow"
+ns_plan > "$tm/docs/plan.md"; commit "$tm" "Plan: first-gate"
+tm_head=$(git -C "$tm" rev-parse HEAD)
+script "$tm" tooling-merge.sh check
+expect "while a gate is active the pass waits, and the refusal names how the owner's words are recorded" 1 "allow --said"
+check "(the refusal says why, and that it merges after the handoff otherwise)" 'printf "%s" "$out" | grep -q "a gate is active (first-gate)" && printf "%s" "$out" | grep -q "after it"' "$out"
+script "$tm" tooling-merge.sh merge "Tooling fix: json-parser-crash"
+expect "the merge itself is refused the same way" 1 "only on the owner's recorded words"
+check "(nothing was merged)" '[ "$(git -C "$tm" rev-parse HEAD)" = "$tm_head" ]'
+script "$tm" tooling-merge.sh allow
+expect "allowing takes the owner's words" 1 "usage"
+script "$tm" tooling-merge.sh allow --said ""
+expect "and never empty ones" 1 "usage"
+script "$tm" tooling-merge.sh allow --said "Merge while a gate is in flight; this overrides the skill for this pass."
+expect "the owner's words are recorded for the active gate" 0 "may merge while first-gate is in flight"
+check "recording them moves no commit and changes no file of the project" '[ "$(git -C "$tm" rev-parse HEAD)" = "$tm_head" ] && [ -z "$(git -C "$tm" status --porcelain)" ]' "$(git -C "$tm" status --porcelain)"
+script "$tm" tooling-merge.sh check
+expect "with the words recorded the pass may merge during the gate" 0 "the owner's words of $(date +%Y-%m-%d) allow it while first-gate is in flight (\"Merge while a gate is in flight; this overrides the skill for this pass.\")"
+echo 'x = 5' > "$tm/src/app.py"
+script "$tm" tooling-merge.sh check
+expect "even so, never into uncommitted work" 1 "uncommitted work in this checkout (src/app.py)"
+git -C "$tm" checkout -q -- src/app.py
+script "$tm" red-guard.sh snapshot
+script "$tm" tooling-merge.sh check
+expect "a red run that is out holds no merge that changes only tests: nothing is locked, and the run attacked the code that stays (item 10)" 0 "may merge now"
+echo 'x = 2' > "$WORK/tm-wt/src/app.py"; commit "$WORK/tm-wt" "and a change to the code under attack"
+script "$tm" tooling-merge.sh merge "Tooling fix: json-parser-crash"
+expect "even so, never a merge that changes the code a red run that is out is attacking: the run would be filed as a partial run, and the gate would pay for a second one" 1 "would file it as a partial run"
+check "(the refusal names the file and the commit the run was cut from, and nothing was merged)" 'printf "%s" "$out" | grep -q ": src/app.py\. " && printf "%s" "$out" | grep -q "(cut from $(printf "%s" "$tm_head" | cut -c 1-7))" && [ "$(git -C "$tm" rev-parse HEAD)" = "$tm_head" ]' "$out"
+script "$tm" red-guard.sh verify; expect "(that red run still stands on the code that is here)" 0 "so the run attacked the code that is here"
+git -C "$WORK/tm-wt" reset -q --hard HEAD~1
+printf '# first-gate\n\nAcceptance: anything at all.\n' > "$WORK/tm-wt/docs/plan.md"; commit "$WORK/tm-wt" "and the gate's plan, rewritten"
+script "$tm" tooling-merge.sh check
+expect "even so, never a branch that changes the active gate's plan" 1 "changes what belongs to first-gate"
+check "(the file is named)" 'printf "%s" "$out" | grep -q ": docs/plan.md\. "' "$out"
+git -C "$WORK/tm-wt" reset -q --hard HEAD~1
+script "$tm" tooling-merge.sh merge "Tooling fix: json-parser-crash, a blank key is refused"
+expect "the pass merges during the gate on the recorded words" 0 "is merged at"
+check "the merge commit carries the owner's words, and the fix is in" 'git -C "$tm" log -1 --format=%B | grep -qx "During-Gate: first-gate. The owner said, $(date +%Y-%m-%d): \"Merge while a gate is in flight; this overrides the skill for this pass.\"" && git -C "$tm" log -1 --format=%s | grep -qx "Tooling fix: json-parser-crash, a blank key is refused" && [ "$(git -C "$tm" rev-list --parents -n 1 HEAD | wc -w | tr -d " ")" -eq 3 ] && grep -q "blank key" "$tm/tests/check.sh"' "$(git -C "$tm" log -1 --format=%B)"
+check "the merge says what it left for the gate to verify again: the red verdict, the demo marks, a recorded pass of the proofs" 'printf "%s" "$out" | grep -q "red verdict is computed again" && printf "%s" "$out" | grep -q "demo marks" && printf "%s" "$out" | grep -q "run-proofs.sh --plan"' "$out"
+script "$tm" red-guard.sh verify; expect "the red run that was out through that merge is not void and not partial: only a test moved under it" 0 "so the run attacked the code that is here"
+script "$tm" red-guard.sh abort
+ns_plan | sed 's/^# first-gate/# second-gate/' > "$tm/docs/plan.md"; commit "$tm" "Plan: second-gate"
+script "$tm" tooling-merge.sh check
+expect "the words end with the gate they were given for: the next gate needs them again" 1 "allowed a merge during first-gate, which is no longer the active gate"
+script "$tm" tooling-merge.sh withdraw
+expect "withdraw takes the record back" 0 "withdrawn"
+script "$tm" tooling-merge.sh check no/such-branch
+expect "a branch that does not exist is no pass to merge" 1 "there is no branch no/such-branch"
+tmm="$WORK/tmm"; mkdir -p "$tmm" && (cd "$tmm" && git init -q)
+for d in apps/web apps/api; do
+  mkdir -p "$tmm/$d/.claude" "$tmm/$d/docs" "$tmm/$d/tests"
+  printf '{"version":1,"owner":{"name":"Ada"},"red":{"test_paths":["tests/**"]}}\n' > "$tmm/$d/.claude/serial-build.json"
+  printf 'exit 0\n' > "$tmm/$d/tests/check.sh"
+done
+commit "$tmm" "two projects"
+git -C "$tmm" branch -q serial-build/apps-web/tooling-fix
+script "$tmm/apps/api" red-guard.sh snapshot
+script "$tmm/apps/web" tooling-merge.sh check
+expect "in a repository of several projects, another project's red run holds nothing here: the branch changes none of its code" 0 "serial-build/apps-web/tooling-fix may merge now"
+(cd "$tmm" && git checkout -q serial-build/apps-web/tooling-fix && echo 'exit 0' > apps/api/tool.sh && git add -A && git commit -qm "a fix that reaches into the other project" && git checkout -q -)
+script "$tmm/apps/web" tooling-merge.sh check
+expect "but a branch that changes that project's code waits for its run to be filed" 1 "apps/api (cut from"
+check "(the refusal names the file of that project the run would not have attacked)" 'printf "%s" "$out" | grep -q ": tool.sh\. "' "$out"
+script "$tmm/apps/api" red-guard.sh abort
+script "$tmm/apps/web" tooling-merge.sh check
+expect "(and the project's own branch name is the default)" 0 "serial-build/apps-web/tooling-fix may merge now"
 
 echo "-- advance: the driver runs each ownerless step in its own headless session and stops for the owner"
 # A stand-in for Claude Code: logs the call, then does what that step's session would do.
@@ -1415,6 +1614,19 @@ case "${FAKE_MODE:-}:$prompt" in
     sed 's/^- \[ \] Refuse/- [x] Refuse/; /^- an empty name$/d' docs/plan.md > p.tmp && mv p.tmp docs/plan.md
     git add -A && git commit -qm "build, dropping an attack"; exit 0 ;;
   dirtyred:/serial-build:red) echo 'junk = 1' > src/junk.py; exit 0 ;;
+  # A commit session that reads every new file as not the gate's work, and one that takes src/new.py.
+  leavenew:*"files are not committed"*) exit 0 ;;
+  takeone:*"files are not committed"*) git add src/new.py && git commit -qm "the gate's new file"; exit 0 ;;
+  # Sessions that each drop a stray file: the red lane a log, the brief's refresh its demo's output.
+  litter:*"files are not committed"*) exit 0 ;;
+  litter:/serial-build:red*) printf '%s' "$FAKE_RED" >> docs/plan.md && git add docs/plan.md && git commit -qm red; echo r > red.log; exit 0 ;;
+  litter:/serial-build:demo-brief*)
+    awk '/^## Red$/ { print "## Demo brief"; print ""; print "What to do: run it with your name."; print ""; print "## Agent demo"; print ""; print "Result: passed"; print "" } { print }' docs/plan.md > "$FAKE_LOG.p" && cp "$FAKE_LOG.p" docs/plan.md
+    sh "$FAKE_S/next-step.sh" mark-brief && git add docs/plan.md && git commit -qm brief && sh "$FAKE_S/next-step.sh" mark-agent-demo passed && git add docs/plan.md && git commit -qm "agent demo"
+    echo d > demo.log; exit 0 ;;
+  edittaken:*"unticked tasks"*)
+    sed 's/^- \[ \] Refuse/- [x] Refuse/; s/^\(Taken: guest-name: \)"[^"]*"/\1"greet it"/' docs/plan.md > p.tmp && mv p.tmp docs/plan.md
+    git add -A && git commit -qm "build, rewriting what was taken"; exit 0 ;;
   flipdemo:/serial-build:red*)
     sed 's/^Demo by: owner/Demo by: agent/' docs/plan.md > p.tmp && mv p.tmp docs/plan.md
     printf '%s' "$FAKE_RED" >> docs/plan.md && git add -A && git commit -qm "red, and Demo by flipped"; exit 0 ;;
@@ -1456,10 +1668,10 @@ case "$prompt" in
   "/serial-build:gate --by-order"*)
     g=$(sed -n 's/^### //p' docs/roadmap.md | head -n 1)
     sh "$FAKE_S/plan-draft.sh" take "$g" > docs/plan.md && sh "$FAKE_S/plan-draft.sh" drop "$g" && git add -A && git commit -qm "Plan: $g (approved under the owner's standing order)" ;;
-  "/serial-build:handoff --by-order"*)
+  "/serial-build:handoff --by-proof"*)
     acc=$(sh "$FAKE_S/next-step.sh" | sed -n 's/^accepted: //p')
     g=$(sed -n '1s/^# //p' docs/plan.md)
-    [ -n "$acc" ] && sh "$FAKE_S/ship-gate.sh" "$g" --accepted "$acc" && git add -A && git commit -qm "Handoff: $g shipped under the owner's standing order" ;;
+    [ -n "$acc" ] && sh "$FAKE_S/run-proofs.sh" --plan && sh "$FAKE_S/ship-gate.sh" "$g" --accepted "$acc" && git add -A && git commit -qm "Handoff: $g shipped on its proofs" ;;
 esac
 EOF
 chmod +x "$WORK/fakeclaude"
@@ -1568,8 +1780,9 @@ check "session start lists the standing approvals and the order" 'printf "%s" "$
 drive "$do_" --until first-gate --said "build until first-gate, I'm out today" --brief docs/decisions/sources/order-first-gate.md --budget 50
 expect "with room in the budget, the order runs to the ship and ends itself" 0 "the standing order is done: first-gate has shipped"
 check "giving the same order again keeps its start, and the end says what third-party spend it recorded (review)" 'printf "%s" "$out" | grep -q "within \$50, \$0 already recorded under it" && printf "%s" "$out" | grep -q "Third-party spend recorded under it: \$0"' "$out"
-check "after the build it ran the red lane, the brief with the agent demo, and the handoff, in order" '[ "$(sed -n "s/^-p \([^ ]*\).*/\1/p" "$FAKE_LOG" | tr "\n" " ")" = "/serial-build:red /serial-build:demo-brief /serial-build:handoff " ]' "$(cat "$FAKE_LOG")"
-check "the done entry says the standing order accepted it on the agent's demo, and that the owner did not run it" 'grep -q "^Accepted: \"Standing order of [0-9-]* (build until first-gate, I.m out today): the order brief the owner confirmed and the plan both say Demo by: agent, and the demo-runner agent ran the whole demo, break step included, and it passed at [0-9a-f]*; the owner did not run it.\"$" "$do_/docs/done.md"' "$(grep Accepted "$do_/docs/done.md" 2>/dev/null)"
+check "after the build it ran the red lane and the handoff, in order: no demo brief and no demo-runner for a Demo by: agent gate" '[ "$(sed -n "s/^-p \([^ ]*\).*/\1/p" "$FAKE_LOG" | tr "\n" " ")" = "/serial-build:red /serial-build:handoff " ]' "$(cat "$FAKE_LOG")"
+check "the done entry says the standing order accepted it on its proofs, that no demo was run, and that the owner did not run it" 'grep -q "^Accepted: \"Standing order of [0-9-]* (build until first-gate, I.m out today): the order brief the owner confirmed and the plan both say Demo by: agent, so the gate is accepted on its proofs: the red lane.s record is clear and every command in the plan.s Proof block passed at [0-9a-f]*\. No demo was run, and the owner did not run it\.\"$" "$do_/docs/done.md" && grep -qx "Accepted by: Ada, through a standing order" "$do_/docs/done.md"' "$(grep Accepted "$do_/docs/done.md" 2>/dev/null)"
+check "the order's last line says the stage's demo is owed: the order never stopped for it" 'printf "%s" "$out" | grep -q "^advance: the standing order is done: first-gate has shipped\..* Owed: the owner.s demo of the stage one, whose last gate has shipped"' "$out"
 script "$do_" advance.sh --order
 expect "a done order is gone" 0 "there is no standing order"
 export FAKE_COST=0.01
@@ -1593,7 +1806,7 @@ export FAKE_PLAN="$order_plan"
 dq2="$WORK/dq2"; rm -rf "$dq2"; ns_project "$dq2"; : > "$FAKE_LOG"
 drive "$dq2" --until first-gate --budget 5
 expect "with no confirmed brief listing it, a draft proposing an agent's demo stops for the owner's yes (the owner's answer)" 2 "the brief you confirmed did not list it"
-check "(the order says no gate is accepted on an agent's demo)" 'printf "%s" "$out" | grep -q "Gates accepted on an agent.s demo: none"' "$out"
+check "(the order says the brief leaves no gate without a demo)" 'printf "%s" "$out" | grep -q "Demo by: agent, accepted on their proofs): none"' "$out"
 script "$dq2" advance.sh --stop-order
 script "$dq2" plan-draft.sh drop first-gate
 drive "$dq" --dry-run --until first-gate --budget 5
@@ -1625,7 +1838,8 @@ expect "under an order, a gate whose plan leaves the demo to the owner still sto
 check "the agent ran only the mechanical steps there, and its mark says so" 'grep -q "^Agent demo ran at [0-9a-f]*: passed\.$" "$WORK/dd/docs/plan.md"'
 awk '/^Acceptance: / { print "Demo by: agent (flipped after the run)"; print "" } { print }' "$WORK/dd/docs/plan.md" > "$WORK/p" && cp "$WORK/p" "$WORK/dd/docs/plan.md"; commit "$WORK/dd" "Demo by: agent"
 script "$WORK/dd" next-step.sh
-expect "a mechanical-only run never lets an order accept the gate: the agent runs the whole demo first (review)" 0 "step: agent-demo"
+expect "a plan the owner flips to Demo by: agent is accepted on its proofs; no demo-runner run stands in the way" 0 "step: accept"
+check "(the order's brief did not list the gate, so the words name the plan, not the order)" 'printf "%s" "$out" | grep -q "^accepted: Demo by: agent, in the plan the owner approved: "' "$out"
 script "$WORK/dd" advance.sh --stop-order
 fresh "$WORK/df"
 sed 's/^- \[ \] Refuse/- [x] Refuse/; s/^Acceptance: /Demo by: owner\
@@ -1638,6 +1852,124 @@ expect "a red session that flips Demo by to agent stops the driver before anythi
 check "(nothing shipped)" '[ ! -s "$WORK/df/docs/done.md" ] || ! grep -q "^## first-gate" "$WORK/df/docs/done.md"'
 script "$WORK/df" advance.sh --stop-order
 unset FAKE_COST
+: > "$FAKE_LOG"
+
+echo "-- advance: a standing order has no step limit; a plain run keeps its twelve (throughput pass, item 9)"
+many_plan() { ns_plan | awk '{ print } /^- \[ \] Refuse an empty name\./ { for (i = 1; i <= 12; i++) print "- [ ] Trim case " i "." }'; }
+dm="$WORK/dm"; ns_project "$dm"; many_plan > "$dm/docs/plan.md"; commit "$dm" "Plan: first-gate, thirteen tasks"; : > "$FAKE_LOG"
+(cd "$dm" && FAKE_MODE=onetask SB_STEP_TIMEOUT=0 SB_CLAUDE="$WORK/fakeclaude" "$SHELL_UNDER_TEST" "$S/advance.sh" --budget 5) > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out"); err=
+expect "a plain run with no --max-steps stops after twelve steps" 1 "limit of 12 steps"
+check "(twelve sessions ran, and one task is left)" '[ "$(grep -c . "$FAKE_LOG")" -eq 12 ] && [ "$(grep -c "^- \[ \] Trim" "$dm/docs/plan.md")" -eq 1 ]' "$(grep -c . "$FAKE_LOG")"
+dm2="$WORK/dm2"; ns_project "$dm2"; many_plan > "$dm2/docs/plan.md"; commit "$dm2" "Plan: first-gate, thirteen tasks"; : > "$FAKE_LOG"
+(cd "$dm2" && FAKE_MODE=onetask SB_STEP_TIMEOUT=0 SB_CLAUDE="$WORK/fakeclaude" "$SHELL_UNDER_TEST" "$S/advance.sh" --until first-gate --budget 5) > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out"); err=
+expect "under a standing order the same gate runs past twelve steps, to the owner's demo" 2 "stopped for the owner at demo"
+check "(fifteen sessions ran: thirteen builds, the red lane, the brief)" '[ "$(grep -c . "$FAKE_LOG")" -eq 15 ] && ! printf "%s" "$out" | grep -q "limit of"' "$(grep -c . "$FAKE_LOG") $out"
+: > "$FAKE_LOG"
+dm3="$WORK/dm3"; ns_project "$dm3"; many_plan > "$dm3/docs/plan.md"; commit "$dm3" "Plan: first-gate, thirteen tasks"
+(cd "$dm3" && SB_CLAUDE="$WORK/fakeclaude" "$SHELL_UNDER_TEST" "$S/advance.sh" --until first-gate --budget 5 --max-steps 0) > /dev/null 2>&1
+(cd "$dm3" && FAKE_MODE=onetask SB_STEP_TIMEOUT=0 SB_CLAUDE="$WORK/fakeclaude" "$SHELL_UNDER_TEST" "$S/advance.sh" --max-steps 2) > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out"); err=
+expect "an explicit --max-steps still binds a run under a standing order given earlier" 1 "limit of 2 steps"
+for d in "$dm2" "$dm3"; do script "$d" advance.sh --stop-order; done
+: > "$FAKE_LOG"
+
+echo "-- advance: a new file nobody committed is handled by rule, never put to the owner (throughput pass, item 9)"
+du="$WORK/du"; fresh "$du"
+sed 's/^- \[ \] Refuse/- [x] Refuse/' "$du/docs/plan.md" > "$WORK/p" && cp "$WORK/p" "$du/docs/plan.md"; commit "$du" built
+echo 'scratch' > "$du/notes.txt"
+export FAKE_MODE=leavenew
+drive "$du" --max-steps 1
+expect "before the red lane, a new file the commit session did not take is left by rule, and the red lane is next" 1 "the next would be red for first-gate"
+check "(one commit session ran; the file is named as left, is still there, and git still shows it untracked)" '[ "$(grep -c . "$FAKE_LOG")" -eq 1 ] && grep -q "files are not committed" "$FAKE_LOG" && printf "%s" "$out" | grep -q "left untracked by rule (the commit session did not take them as the gate.s work): notes.txt" && [ "$(cat "$du/notes.txt")" = scratch ] && git -C "$du" status --porcelain | grep -qx "?? notes.txt"' "$out$(git -C "$du" status --porcelain)"
+check "the commit session is told the rule: commit the gate's work, leave the rest, delete nothing" 'grep -q "never delete, move or ignore it" "$FAKE_LOG"'
+check "the run's last line names each file it left" 'printf "%s\n" "$out" | tail -n 1 | grep -q "^advance: new files left untracked in this run, by rule .*: notes.txt$"' "$out"
+unset FAKE_MODE
+script "$du" next-step.sh; expect "a file left by rule no longer holds the red lane" 0 "step: red"
+script "$du" red-guard.sh snapshot; expect "nor is it uncommitted work to the red guard, which cuts the run's commit with the file still there" 0 "snapshot at $(git -C "$du" rev-parse HEAD)"
+script "$du" red-guard.sh abort
+rm "$du/notes.txt"
+printf '%s' "$ns_red" >> "$du/docs/plan.md"; commit "$du" "Red: first-gate, 0 findings"; to_demo "$du"
+script "$du" next-step.sh; expect "(that gate reaches the demo)" 2 "step: demo"
+echo 'y = 1' > "$du/src/new.py"; echo 'log' > "$du/run.log"; : > "$FAKE_LOG"
+export FAKE_MODE=takeone
+drive "$du" --max-steps 1
+unset FAKE_MODE
+expect "at the demo, new files go to one commit session and the rest is left: the driver goes on to refresh the brief" 1 "the next would be demo-brief for first-gate"
+check "(the gate's file was committed by the session, the other left and named, nothing deleted)" 'git -C "$du" ls-files --error-unmatch src/new.py >/dev/null 2>&1 && [ -f "$du/run.log" ] && printf "%s" "$out" | grep -q "the gate.s work): run.log" && ! printf "%s" "$out" | grep -q "stopped for the owner"' "$out"
+echo 'log, more' > "$du/run.log"
+script "$du" next-step.sh; expect "a left file stays left when it is rewritten, as a tool's output is on every run" 0 "step: demo-brief"
+script "$du" advance.sh --left
+expect "--left prints the files left by rule" 0 "run.log"
+check "(that one, and not the file that is gone)" '[ "$(printf "%s\n" "$out" | tail -n +2 | tr "\n" " ")" = "run.log " ]' "$out"
+git -C "$du" add run.log
+script "$du" next-step.sh; expect "a left file counts again once git tracks it" 0 "files outside docs/ changed since and are not committed"
+git -C "$du" rm -q --cached run.log
+script "$WORK/dv" advance.sh --left
+expect "with nothing left, --left says so" 0 "no new file is left untracked by rule"
+# A run in which stray files turn up three times: none of them stops it, and each is left once.
+dl2="$WORK/dl2"; fresh "$dl2"
+sed 's/^- \[ \] Refuse/- [x] Refuse/' "$dl2/docs/plan.md" > "$WORK/p" && cp "$WORK/p" "$dl2/docs/plan.md"; commit "$dl2" built
+echo 'scratch' > "$dl2/notes.txt"
+export FAKE_MODE=litter
+drive "$dl2"
+unset FAKE_MODE
+expect "stray files that turn up before the red lane, after it and after the brief are each left by rule, and the run reaches the owner's demo" 2 "stopped for the owner at demo"
+check "(five sessions: commit, red, commit, the brief, commit; and the last line names all three files)" '[ "$(grep -c . "$FAKE_LOG")" -eq 5 ] && [ "$(grep -c "files are not committed" "$FAKE_LOG")" -eq 3 ] && printf "%s\n" "$out" | tail -n 1 | grep -q ": demo.log notes.txt red.log$"' "$out"
+di="$WORK/di"; ns_project "$di"
+printf '{"version":1,"owner":{"name":"Ada"},"inbox":"claude_outputs","red":{"test_paths":["tests/**"]}}\n' > "$di/.claude/serial-build.json"
+ns_plan | sed 's/^- \[ \] Refuse/- [x] Refuse/' > "$di/docs/plan.md"; commit "$di" built
+mkdir -p "$di/claude_outputs" && echo 'a brief' > "$di/claude_outputs/brief.md"; : > "$FAKE_LOG"
+export FAKE_MODE=idle
+drive "$di"
+unset FAKE_MODE
+expect "a new file in the inbox is left alone with no session asked: the red lane is the first step" 1 "red already ran for first-gate"
+check "(no commit session ran, and the inbox file is where it was)" '[ "$(grep -c . "$FAKE_LOG")" -eq 1 ] && grep -q -- "-p /serial-build:red" "$FAKE_LOG" && printf "%s" "$out" | grep -q "left untracked by rule, being in the inbox (claude_outputs/): claude_outputs/brief.md" && [ -f "$di/claude_outputs/brief.md" ]' "$out$(cat "$FAKE_LOG")"
+: > "$FAKE_LOG"
+
+echo "-- advance --until: a question that carries a recommendation is taken at approval and recorded (throughput pass, item 9)"
+# q_plan BLOCKING NEW: a draft whose two question lists read BLOCKING and NEW.
+q_plan() { ns_plan | sed "s/^Blocking open questions: none/Blocking open questions: $1/"; printf '\nNew open questions (written to docs/open.md on approval):\n%s\n' "$2"; }
+dr="$WORK/dr"; ns_project "$dr"; : > "$FAKE_LOG"
+export FAKE_PLAN="$(q_plan none "$(printf -- '- guest-name: greet an empty name as a guest? Recommendation: refuse it,\n  as the gate is written.\n- trim-name: trim spaces around a name? **Recommendation:** yes.')")"
+drive "$dr" --until first-gate --said "build until first-gate" --budget 5 --max-steps 2
+expect "a draft whose every new question carries a recommendation is approved by the order" 1 "limit of 2 steps"
+check "the plan was approved under the order, and the driver committed what it took, by itself" 'git -C "$dr" log --format=%s | grep -q "approved under the owner.s standing order" && [ "$(git -C "$dr" log -1 --format=%s)" = "serial-build: recommendations taken at approval of first-gate" ] && [ -z "$(git -C "$dr" status --porcelain)" ]' "$(git -C "$dr" log --format=%s)"
+check "each is a Taken line under the plan's title: the recommendation, the order's date, and that the owner did not answer" 'sed -n 3p "$dr/docs/plan.md" | grep -q "^Taken: guest-name: \"refuse it, as the gate is written.\" Taken on its recommendation under the standing order of $(date +%Y-%m-%d); not answered by the owner, who may overrule it through /serial-build:intake.$" && sed -n 5p "$dr/docs/plan.md" | grep -q "^Taken: trim-name: \"yes.\" Taken on its recommendation"' "$(sed -n 1,6p "$dr/docs/plan.md")"
+check "the driver says what it took" 'printf "%s" "$out" | grep -q "2 recommendation(s) taken that the owner did not answer: guest-name, trim-name"' "$out"
+script "$dr" advance.sh --taken
+expect "--taken lists every recommendation taken without the owner's answer" 0 "first-gate, guest-name: refuse it, as the gate is written."
+script "$dr" advance.sh --order
+check "--order lists those taken under it" 'printf "%s" "$out" | grep -q "^Recommendations taken under it" && printf "%s" "$out" | grep -q "first-gate, trim-name: yes."' "$out"
+export FAKE_MODE=edittaken
+drive "$dr"
+unset FAKE_MODE
+expect "a build that rewrites a Taken line stops everything, as for a recorded answer" 2 "docs/plan.md (a recorded answer)"
+script "$dr" advance.sh --stop-order
+script "$WORK/dv" advance.sh --taken
+expect "with nothing taken, --taken says so" 0 "no recommendation was taken"
+for q in '- guest-name: greet an empty name as a guest? Recommendation: refuse it.\n- trim-name: trim spaces around a name?' \
+         '- guest-name: greet an empty name as a guest? Recommendation:' \
+         '- delete-old: delete the old greetings table? Owner only (destructive): it cannot be put back. Recommendation: delete it.' \
+         '- Greet a guest? Recommendation: no.' \
+         'Recommendation: none needed'; do
+  dq="$WORK/dq"; rm -rf "$dq"; ns_project "$dq"; : > "$FAKE_LOG"
+  export FAKE_PLAN="$(q_plan none "$(printf -- "$q")")"
+  drive "$dq" --until first-gate --budget 5
+  expect "a draft whose new questions read \"$(printf -- "$q" | tail -n 1 | cut -c 1-44)...\" still stops for the owner" 2 "stopped for the owner at gate"
+  check "(nothing was approved or recorded as taken)" '[ ! -f "$dq/docs/plan.md" ] && ! git -C "$dq" log --format=%s | grep -q "recommendations taken"'
+  script "$dq" plan-draft.sh drop first-gate; script "$dq" advance.sh --stop-order
+done
+db="$WORK/db"; rm -rf "$db"; ns_project "$db"; : > "$FAKE_LOG"
+printf '# Open questions\n\n## guest-name\n\nIs an empty name a guest?\n\n**Recommendation:** no, refuse it,\nas the gate is written.\n\nFiled as: #4\n\n## pricing\n\nWhat does a seat cost?\n' > "$db/docs/open.md"; commit "$db" "open questions"
+export FAKE_PLAN="$(q_plan 'pricing, what a seat costs' '- none')"
+drive "$db" --until first-gate --budget 5
+expect "a blocking open question with no recommendation in docs/open.md still stops for the owner" 2 "stopped for the owner at gate"
+script "$db" plan-draft.sh drop first-gate
+export FAKE_PLAN="$(q_plan 'guest-name, whether an empty name is a guest' '- none')"; : > "$FAKE_LOG"
+drive "$db" --until first-gate --budget 5 --max-steps 3
+expect "a blocking open question that carries a recommendation in docs/open.md is taken, and the build goes on" 1 "limit of 3 steps"
+check "the plan records it and no longer waits on it: the third session is the build" 'grep -q "^Taken: guest-name: \"no, refuse it, as the gate is written.\" Taken on its recommendation" "$db/docs/plan.md" && grep -qx "Blocking open questions: none (taken at approval: guest-name)" "$db/docs/plan.md" && sed -n 3p "$FAKE_LOG" | grep -q "unticked tasks"' "$(cat "$db/docs/plan.md")"
+script "$db" advance.sh --stop-order
+unset FAKE_PLAN
 : > "$FAKE_LOG"
 echo "-- spend: the budget covers services and infrastructure, recorded before they are created"
 sp="$WORK/sp"; rm -rf "$sp"; ns_project "$sp"
@@ -1760,7 +2092,7 @@ expect "a build that changed a decision record, an open question and the roadmap
 check "(the build, the red lane and the brief ran, in that order)" '[ "$(sed -n "s/^-p \([^ ]*\).*/\1/p" "$FAKE_LOG" | tr "\n" " ")" = "Continue /serial-build:red /serial-build:demo-brief " ]' "$(cut -c 1-60 "$FAKE_LOG")"
 check "the hold lists apart what the plan did not order, first, and what it did" 'printf "%s\n" "$out" | grep -A1 "^Not in the approved plan (read these first):$" | grep -qx "docs/roadmap.md" && printf "%s\n" "$out" | grep -A2 "^Ordered by the approved plan:$" | grep -qx "docs/decisions/2026-10-02-guest-greeting.md" && printf "%s\n" "$out" | grep -A2 "^Ordered by the approved plan:$" | grep -qx "docs/open.md"' "$out"
 check "the stop at the demo says the hold must be read and cleared before anything ships" 'printf "%s" "$out" | grep -q "Before anything ships, the owner also reads"' "$out"
-check "the owner is told of the hold when it begins, and again only where the driver stops" '[ "$(grep -c . "$NOTE")" -eq 2 ] && sed -n 1p "$NOTE" | grep -q "the red lane and the demo go on meanwhile" && sed -n 2p "$NOTE" | grep -q "^Run the steps left for you.*Before it ships"' "$(cat "$NOTE")"
+check "the owner is told of the hold when it begins, and again only where the driver stops" '[ "$(grep -c . "$NOTE")" -eq 2 ] && sed -n 1p "$NOTE" | grep -q "the red lane and the steps before acceptance go on meanwhile" && sed -n 2p "$NOTE" | grep -q "^Run the steps left for you.*Before it ships"' "$(cat "$NOTE")"
 script "$hp" ship-gate.sh first-gate --accepted "Yes, it greets me by name."
 expect "nothing ships while the hold stands, even on the owner's acceptance" 1 "does not ship yet: a build session changed what only the owner decides"
 check "(the refusal names the command that clears the hold and runs nothing)" 'printf "%s" "$out" | grep -q -- "advance.sh\" --reviewed --max-steps 0" && [ -f "$hp/docs/plan.md" ] && [ ! -s "$hp/docs/done.md" ]' "$out"
@@ -1786,8 +2118,8 @@ printf '# Open questions\n\n## guest-greeting\n\nGreet an empty name as a guest?
 printf '# Order brief: build until first-gate\n\n## first-gate\n\n**Demo by:** agent\n' > "$hq/docs/decisions/sources/order-first-gate.md"
 commit "$hq" "Plan: first-gate, and the order brief"; : > "$FAKE_LOG"
 export FAKE_MODE=planrecordonly; drive "$hq" --until first-gate --brief docs/decisions/sources/order-first-gate.md --budget 5; unset FAKE_MODE
-expect "under a standing order, a held gate the agent demoed ships, as the owner chose (issue 65)" 0 "the standing order is done: first-gate has shipped"
-check "(the hold listed only what the plan ordered, and the build, red lane, agent demo and handoff ran)" '! printf "%s" "$out" | grep -q "^Not in the approved plan" && printf "%s\n" "$out" | grep -A2 "^Ordered by the approved plan:$" | grep -qx "docs/open.md" && [ "$(sed -n "s/^-p \([^ ]*\).*/\1/p" "$FAKE_LOG" | tr "\n" " ")" = "Continue /serial-build:red /serial-build:demo-brief /serial-build:handoff " ]' "$out$(cut -c 1-60 "$FAKE_LOG")"
+expect "under a standing order, a held Demo by: agent gate ships on its proofs, as the owner chose (issue 65)" 0 "the standing order is done: first-gate has shipped"
+check "(the hold listed only what the plan ordered, and the build, red lane and handoff ran)" '! printf "%s" "$out" | grep -q "^Not in the approved plan" && printf "%s\n" "$out" | grep -A2 "^Ordered by the approved plan:$" | grep -qx "docs/open.md" && [ "$(sed -n "s/^-p \([^ ]*\).*/\1/p" "$FAKE_LOG" | tr "\n" " ")" = "Continue /serial-build:red /serial-build:handoff " ]' "$out$(cut -c 1-60 "$FAKE_LOG")"
 check "its done entry lists the changes the owner had not read, and the driver says so" 'grep -q "^Unread when accepted: docs/decisions/2026-10-02-guest-greeting.md; docs/open.md\. " "$hq/docs/done.md" && printf "%s" "$out" | grep -q "shipped under the standing order with changes the owner has not read"' "$(grep Unread "$hq/docs/done.md" 2>/dev/null)$out"
 check "and the hold is lifted, so the next gate is not held for it" '! ls "$hq/.git/serial-build" 2>/dev/null | grep -q "^advance-unreviewed"'
 script "$hq" check-canon.sh
@@ -1882,6 +2214,248 @@ hook "$own" stop-checks.sh '{"session_id":"s9"}'; silent "hooks: false silences 
 script "$own" check-config.sh "$own/.claude/serial-build.json"
 expect "check-config reads the two new fields as known and says what each does" 0 "driver: asks \`sh tools/next.sh\` what is next"
 check "with no unknown-key warning, and the hooks line" '! printf "%s" "$out" | grep -q "unknown key" && printf "%s" "$out" | grep -q "hooks: off"' "$out"
+
+# ---------------------------------------------------------------- gates accepted on their proofs; one demo per stage
+echo "-- Demo by: agent: accepted on a clear red record and the Proof block, with no brief and no demo-runner (throughput pass, item 7)"
+# agent_plan: the first gate's plan, built, saying Demo by: agent.
+agent_plan() { ns_plan | sed 's/^- \[ \] Refuse/- [x] Refuse/' | awk '/^Acceptance: / { print "Demo by: agent (a command with exact output, nothing judged by feel)"; print "" } { print }'; }
+# accw DIR: the words next-step.sh gives for accepting the gate in DIR.
+accw() { (cd "$1" && "$SHELL_UNDER_TEST" "$S/next-step.sh" 2>/dev/null) | sed -n 's/^accepted: //p'; }
+ag="$WORK/ag"; ns_project "$ag"
+printf '# Roadmap\n\n## Stage: one\n\nGoal: Ada is greeted and seen off by name.\n\n### first-gate\n\nBuilds: a greeting.\n\nLater:\n- second-gate: says goodbye\n\n## Stage: two\n\nGoal: more.\n\nLater:\n- third-gate: remembers her\n' > "$ag/docs/roadmap.md"
+agent_plan > "$ag/docs/plan.md"; commit "$ag" "Plan: first-gate, built"
+script "$ag" next-step.sh; expect "(a built gate goes to the red lane first, whoever demos it)" 0 "step: red"
+script "$ag" ship-gate.sh first-gate --accepted "Demo by: agent, in the plan the owner approved: the gate is accepted on its proofs."
+expect "an agent-demo gate does not ship while the red lane's record is not clear" 1 "does not ship while the red lane"
+printf '%s' "$ns_red" >> "$ag/docs/plan.md"; commit "$ag" "red, clear"
+script "$ag" next-step.sh
+expect "red clear on a Demo by: agent plan: the next step ships it on its proofs, with no owner and no standing order" 0 "step: accept"
+check "(that step is the handoff: no demo brief to refresh and no demo-runner to run)" 'printf "%s" "$out" | grep -qx "run: /serial-build:handoff --by-proof" && printf "%s" "$out" | grep -qx "owner: no" && ! printf "%s" "$out" | grep -q "demo-brief"' "$out"
+check "the accepting words say it was accepted on its proofs under Demo by: agent, that no demo was run, and that the owner did not run it" 'printf "%s" "$out" | grep -q "^accepted: Demo by: agent, in the plan the owner approved: the gate is accepted on its proofs: the red lane.s record is clear and every command in the plan.s Proof block passed at [0-9a-f]*\. No demo was run, and the owner did not run it\.$"' "$out"
+script "$ag" next-step.sh mark-brief; expect "such a plan has no demo brief to mark" 1 "so there is no demo brief to refresh"
+script "$ag" next-step.sh mark-agent-demo passed; expect "and no demo-runner run to mark" 1 "so there is no demo-runner run to mark"
+script "$ag" ship-gate.sh first-gate --accepted "Demo by: agent, in the plan the owner approved: forged."
+expect "words that claim the plan's Demo by: agent ship nothing unless they are exactly next-step's" 1 "next-step.sh does not say so with them"
+printf 'exit 1\n' > "$ag/tests/check.sh"; commit "$ag" "the proof fails"
+script "$ag" ship-gate.sh first-gate --accepted "$(accw "$ag")"
+expect "an agent-demo gate does not ship while a command of its Proof block fails" 1 "a proof fails now, so first-gate does not ship"
+check "(a refused ship writes nothing)" '[ -f "$ag/docs/plan.md" ] && ! grep -q "^## first-gate" "$ag/docs/done.md" 2>/dev/null'
+printf 'exit 0\n' > "$ag/tests/check.sh"; commit "$ag" "the proof passes again"
+cp "$ag/docs/plan.md" "$WORK/ag.plan"
+sed 's/^    sh tests\/check\.sh$/Manual: Ada looks at the greeting./' "$WORK/ag.plan" > "$ag/docs/plan.md"; commit "$ag" "the Proof block emptied"
+script "$ag" next-step.sh
+expect "a Demo by: agent plan whose Proof block holds no command has nothing to be accepted on, and stops for the owner" 2 "step: proof-missing"
+script "$ag" check-canon.sh
+expect "the canon check refuses a Demo by: agent plan with an empty Proof block" 1 "says Demo by: agent, and its Proof block holds no command"
+script "$ag" ship-gate.sh first-gate --accepted "Demo by: agent, in the plan the owner approved: the gate is accepted on its proofs."
+expect "and ship-gate does not ship it" 1 "its step: proof-missing"
+check "(nothing was written)" '[ -f "$ag/docs/plan.md" ] && ! grep -q "^## first-gate" "$ag/docs/done.md" 2>/dev/null'
+sed 's/^Demo by: agent.*/Demo by: owner/' "$ag/docs/plan.md" > "$WORK/p" && cp "$WORK/p" "$ag/docs/plan.md"
+script "$ag" check-canon.sh
+check "a gate the owner demos may still rest on a Manual: line, as before" 'printf "%s" "$out" | grep -q "^PASS  the active plan names its gate" && ! printf "%s" "$out" | grep -q "Proof block holds no command"' "$out"
+cp "$WORK/ag.plan" "$ag/docs/plan.md"; commit "$ag" "the Proof block restored"
+script "$ag" check-canon.sh
+check "(with a command in the Proof block, the agent-demo plan passes that check)" 'printf "%s" "$out" | grep -q "^PASS  the active plan names its gate"' "$out"
+script "$ag" ship-gate.sh first-gate --accepted "$(accw "$ag")"
+expect "with the red record clear and every proof passing, the gate ships: no demo record, no owner" 0 "moved to docs/done.md"
+check "(the plan as shipped holds no demo brief, no refresh mark and no agent demo)" '! grep -q -e "^## Demo brief" -e "^## Agent demo" -e "^Refreshed: " -e "^Agent demo ran" "$ag"/docs/decisions/sources/plan-first-gate-*.md'
+check "the done entry says it was accepted on its proofs under Demo by: agent, that no demo was run, and that the owner did not run it" 'grep -q "^Accepted: \"Demo by: agent, in the plan the owner approved: the gate is accepted on its proofs: .* No demo was run, and the owner did not run it\.\"$" "$ag/docs/done.md" && grep -qx "Accepted by: Ada, through the approved plan.s Demo by: agent" "$ag/docs/done.md"' "$(grep Accepted "$ag/docs/done.md" 2>/dev/null)"
+script "$ag" check-canon.sh
+check "(that entry is one the canon check accepts)" 'printf "%s" "$out" | grep -q "^PASS  every done entry is as ship-gate.sh wrote it"' "$out"
+
+echo "-- one owner demo per stage, owed exactly when the stage's last gate ships (throughput pass, item 7)"
+check "a gate that is not its stage's last owes no stage demo" '! grep -q "^Stage demo owed" "$ag/docs/done.md"' "$(cat "$ag/docs/done.md")"
+commit "$ag" "Handoff: first-gate"
+script "$ag" next-step.sh
+expect "(the stage's next gate is written out next)" 0 "step: intake"
+check "(and nothing is owed)" '! printf "%s" "$out" | grep -q "^owed:"' "$out"
+script "$ag" next-step.sh owed; silent "next-step.sh owed prints nothing while no stage demo is owed"
+script "$ag" ship-gate.sh --stage-demo one --accepted "The whole stage works."
+expect "a stage's demo is not recorded while the stage still has a gate to ship" 1 "no demo of the stage \"one\" is owed"
+printf '# Roadmap\n\n## Stage: one\n\nGoal: Ada is greeted and seen off by name.\n\n### second-gate\n\nBuilds: a goodbye.\n\n## Stage: two\n\nGoal: more.\n\nLater:\n- third-gate: remembers her\n' > "$ag/docs/roadmap.md"
+{ agent_plan | sed '1s/.*/# second-gate/'; printf '%s' "$ns_red"; } > "$ag/docs/plan.md"; commit "$ag" "Plan: second-gate, built and attacked"
+script "$ag" ship-gate.sh second-gate --accepted "$(accw "$ag")"
+expect "shipping the last gate of a stage says the owner's demo of the stage is owed" 0 "second-gate was the last gate of the stage one, so the owner's demo of the whole stage is owed"
+check "its done entry carries the mark, under its Stage line" 'grep -A2 "^Stage: one$" "$ag/docs/done.md" | grep -qx "Stage demo owed: one" && [ "$(grep -c "^Stage demo owed: " "$ag/docs/done.md")" -eq 1 ]' "$(cat "$ag/docs/done.md")"
+commit "$ag" "Handoff: second-gate"
+script "$ag" next-step.sh owed
+expect "next-step.sh owed names the stage" 0 "Owed: the owner's demo of the stage one, whose last gate has shipped"
+hook "$ag" session-start.sh '{"session_id":"s7","source":"startup"}'
+check "session start names the stage whose demo is owed, how its brief is written, and that it holds no gate" 'printf "%s" "$out" | grep -q "every gate of the stage one has shipped, and the owner owes one demo of the whole stage. It holds no gate" && printf "%s" "$out" | grep -q "/serial-build:demo-brief stage one writes its brief"' "$out"
+script "$ag" status.sh
+check "and so does status" 'printf "%s" "$out" | grep -q "^Stage demo owed by Ada, every gate of the stage having shipped: one\. It holds no gate"' "$out"
+script "$ag" next-step.sh
+expect "the owed demo holds no step that needs no owner: the next stage's gate is still written out" 0 "step: intake"
+check "(the step carries the demo as owed)" 'printf "%s" "$out" | grep -q "^owed: the owner.s demo of the stage one"' "$out"
+printf '# Roadmap\n\n## Stage: one\n\nGoal: Ada is greeted and seen off by name.\n\n## Stage: two\n\nGoal: more.\n\n### third-gate\n\nBuilds: a memory.\n' > "$ag/docs/roadmap.md"; commit "$ag" "third-gate written out"
+script "$ag" next-step.sh
+expect "(nor the drafting of its plan)" 0 "step: draft"
+script "$ag" plan-draft.sh start third-gate
+agent_plan | sed '1s/.*/# third-gate/; s/^    sh tests\/check\.sh$//' > "$WORK/draft.md"
+script "$ag" plan-draft.sh save third-gate "$WORK/draft.md"
+expect "a draft that says Demo by: agent with no command in its Proof block is not saved" 1 "says Demo by: agent, and its Proof block holds no command"
+agent_plan | sed '1s/.*/# third-gate/' > "$WORK/draft.md"
+script "$ag" plan-draft.sh save third-gate "$WORK/draft.md"
+expect "(with a command there, it is)" 0 "is saved on serial-build/draft-third-gate"
+script "$ag" next-step.sh
+expect "where the owner is needed anyway, at a plan to approve, the stage's demo is the step" 2 "step: stage-demo"
+check "the owner is asked whether the stage's Goal is true, and told the plan also waits" 'printf "%s" "$out" | grep -q "^ask: Every gate of the stage one has shipped\..*say whether this is true: Ada is greeted and seen off by name\.$" && printf "%s" "$out" | grep -q "^why: .*the reviewed draft of the plan for third-gate also waits for their approval" && printf "%s" "$out" | grep -q "^run: /serial-build:demo-brief stage one "' "$out"
+script "$ag" ship-gate.sh --stage-demo one --accepted "The whole stage works."
+expect "a stage's demo is not recorded without the brief the owner ran" 1 "no brief for the demo of the stage \"one\" is filed"
+printf '# Stage demo: one\n\nWhat to do: greet Ada, then see her off.\n' > "$ag/docs/decisions/sources/stage-demo-one-$(date +%Y-%m-%d).md"; commit "$ag" "Stage demo brief: one"
+script "$ag" ship-gate.sh --stage-demo one --accepted "Standing order of 2026-01-01 (build until third-gate): the stage passed."
+expect "a stage is accepted only by the owner's own words, never an order's" 1 "a stage's demo is the owner's own"
+script "$ag" ship-gate.sh --stage-demo one --accepted "Demo by: agent, in the plan the owner approved: the stage passed."
+expect "nor on proofs" 1 "a stage's demo is the owner's own"
+script "$ag" gate-items.sh; gi_before=$out
+script "$ag" ship-gate.sh --stage-demo one --accepted "She is greeted and seen off by name."
+expect "the owner's sentence records the stage's demo as the stage's entry in done" 0 "the owner's demo of the stage one is recorded in docs/done.md as stage-demo-one"
+check "the entry names the stage, its gates, the brief and the owner's words" 'grep -qx "## stage-demo-one" "$ag/docs/done.md" && grep -qx "Stage demo: one" "$ag/docs/done.md" && grep -qx "Gates: first-gate, second-gate" "$ag/docs/done.md" && grep -q "^Manual: Ada ran one demo of the stage .*stage-demo-one-" "$ag/docs/done.md" && grep -qx "Accepted: \"She is greeted and seen off by name.\"" "$ag/docs/done.md"' "$(cat "$ag/docs/done.md")"
+script "$ag" check-canon.sh
+check "(an entry the canon check accepts)" 'printf "%s" "$out" | grep -q "^PASS  every done entry is as ship-gate.sh wrote it" && printf "%s" "$out" | grep -q "^PASS  every done entry has Date"' "$out"
+commit "$ag" "Stage demo: one"
+script "$ag" gate-items.sh
+check "to the mirrors the stage's demo is not a shipped gate: it makes no item, the stage keeps its two shipped gates, and every item but the stage's keeps its bytes" '! printf "%s" "$out" | grep -q "\"key\":\"gate:stage-demo-one\"" && [ "$(printf "%s\n" "$out" | grep -c "\"state\":\"shipped\",\"parent\":\"stage:one\"")" -eq 2 ] && [ "$(printf "%s\n" "$out" | grep -v "\"key\":\"stage:one\"")" = "$(printf "%s\n" "$gi_before" | grep -v "\"key\":\"stage:one\"")" ]' "$(printf '%s\n' "$out" | cut -c 1-160)"
+check "the stage's item carries it: the owner's words, who they are, and the entry in its body" 'gi_line stage:one | grep -q "\"acceptance\":\"She is greeted and seen off by name.\"" && gi_line stage:one | grep -q "\"accepted_by\":\"Ada\"" && gi_line stage:one | grep -q "Stage demo: one" && printf "%s\n" "$gi_before" | grep "\"key\":\"stage:one\"" | grep -q "\"acceptance\":null"' "$(gi_line stage:one)"
+script "$ag" status.sh
+check "status lists the two gates as shipped, no stage demo among them, and nothing as owed any more" 'printf "%s" "$out" | grep -q "^  - first-gate" && printf "%s" "$out" | grep -q "^  - second-gate" && ! printf "%s" "$out" | grep -q "stage-demo-one" && ! printf "%s" "$out" | grep -q "^Stage demo owed"' "$out"
+(cd "$ag" && git tag v0.1.0 HEAD~1 && git tag v0.2.0 HEAD)
+script "$ag" release-check.sh v0.1.0
+expect "a stage's demo recorded since the last release is no gate shipped: nothing to release, and no version raised" 3 "nothing to release"
+script "$ag" release-check.sh none
+check "and it has no section in a release's notes, which carry the two gates" '[ "$code" = 0 ] && [ "$(printf "%s\n" "$out" | grep -c "^## ")" -eq 2 ] && printf "%s" "$out" | grep -q "^## first-gate" && printf "%s" "$out" | grep -q "^## second-gate"' "$code $out"
+script "$ag" gate-items.sh --releases
+check "nor is it a release's gate: the tag that added only the stage's demo is no release item" 'gi_line release:v0.1.0 | grep -q "\"gates\":\[\"gate:first-gate\",\"gate:second-gate\"\]" && ! printf "%s" "$out" | grep -q "release:v0.2.0"' "$(printf '%s\n' "$out" | grep '"kind":"release"')"
+(cd "$ag" && git tag -d v0.1.0 v0.2.0 >/dev/null)
+script "$ag" next-step.sh
+expect "once recorded, the plan to approve is the step again" 2 "step: gate"
+check "(and nothing is owed)" '! printf "%s" "$out" | grep -q "^owed:"' "$out"
+script "$ag" ship-gate.sh --stage-demo one --accepted "Again."
+expect "a stage's demo is recorded once" 1 "no demo of the stage \"one\" is owed"
+script "$ag" plan-draft.sh drop third-gate
+ag2="$WORK/ag2"; ns_project "$ag2"
+{ agent_plan; printf '%s' "$ns_red"; } > "$ag2/docs/plan.md"; commit "$ag2" "Plan: first-gate, built and attacked"
+script "$ag2" ship-gate.sh first-gate --accepted "It greets me by name."
+expect "the owner's own sentence ships a Demo by: agent gate too" 0 "moved to docs/done.md"
+check "(recorded as theirs)" 'grep -qx "Accepted by: Ada" "$ag2/docs/done.md" && grep -qx "Stage demo owed: one" "$ag2/docs/done.md"' "$(cat "$ag2/docs/done.md")"
+commit "$ag2" "Handoff: first-gate"
+script "$ag2" next-step.sh
+expect "with nothing left to run, the owed stage demo is the step, not \"none\"" 2 "step: stage-demo"
+printf '\n### late-gate\n\nBuilds: one more.\n' >> "$ag2/docs/roadmap.md"; commit "$ag2" "a gate added to the finished stage"
+script "$ag2" next-step.sh owed; silent "a stage that got a gate again owes no demo until that gate ships"
+
+echo "-- recommendations taken at a plan's approval are copied into the done entry, where the owner finds them (throughput pass, item 9)"
+check "a plan with no Taken line ships an entry with none" '! grep -q "^Taken: " "$ag2/docs/done.md"'
+tk="$WORK/tk"; ns_project "$tk"
+tk_line='Taken: guest-name: "refuse it, as the gate is written." Taken on its recommendation under the standing order of 2026-12-01; not answered by the owner, who may overrule it through /serial-build:intake.'
+{ agent_plan | awk -v t="$tk_line" -v u="Taken: trim-name: \"yes.\" Taken on its recommendation under the standing order of 2026-12-01; not answered by the owner, who may overrule it through /serial-build:intake." 'NR == 2 { print; print t; print ""; print u; print ""; next } { print }'; printf '%s' "$ns_red"; printf '\nTaken: not-one: a line in the red record that only looks like one.\n'; } > "$tk/docs/plan.md"; commit "$tk" "Plan: first-gate, approved under an order, built and attacked"
+script "$tk" ship-gate.sh first-gate --accepted "It greets me by name."
+expect "a gate whose plan carries Taken lines ships, and says how many recommendations were taken without the owner" 0 "2 recommendation(s) were taken at this plan's approval under a standing order"
+check "each Taken line of the plan's top block is in the done entry, word for word, after the accepting words, and nothing from a later section" 'grep -qxF "$tk_line" "$tk/docs/done.md" && [ "$(grep -c "^Taken: " "$tk/docs/done.md")" -eq 2 ] && [ "$(awk "/^Accepted by: /{a = NR} /^Taken: guest-name/{t = NR} END {print (a && t > a) ? 1 : 0}" "$tk/docs/done.md")" -eq 1 ]' "$(cat "$tk/docs/done.md")"
+script "$tk" check-canon.sh
+check "(inside the entry's checksum: the canon check accepts it)" 'printf "%s" "$out" | grep -q "^PASS  every done entry is as ship-gate.sh wrote it"' "$out"
+script "$tk" gate-items.sh
+check "(and the mirrors carry them in the shipped gate's body)" 'gi_line gate:first-gate | grep -q "Taken: guest-name: "' "$(gi_line gate:first-gate)"
+
+echo "-- the driver ships a Demo by: agent gate on its proofs with no order, and stops for an unread change (throughput pass, item 7)"
+da="$WORK/da"; ns_project "$da"
+ns_plan | awk '/^Acceptance: / { print "Demo by: agent (a command with exact output, nothing judged by feel)"; print "" } { print }' > "$da/docs/plan.md"; commit "$da" "Plan: first-gate"; : > "$FAKE_LOG"
+drive "$da"
+expect "a plain run builds, attacks and ships such a gate, then stops for the stage's demo" 2 "stopped for the owner at stage-demo"
+check "(three sessions: the build, the red lane, the handoff; no demo brief, no demo-runner)" '[ "$(sed -n "s/^-p \([^ ]*\).*/\1/p" "$FAKE_LOG" | tr "\n" " ")" = "Continue /serial-build:red /serial-build:handoff " ]' "$(cut -c 1-60 "$FAKE_LOG")"
+check "(the done entry says the approved plan's Demo by: agent accepted it)" 'grep -q "^Accepted: \"Demo by: agent, in the plan the owner approved: " "$da/docs/done.md"' "$(grep Accepted "$da/docs/done.md" 2>/dev/null)"
+du="$WORK/du"; ns_project "$du"
+ns_plan | awk '/^Acceptance: / { print "Demo by: agent (a command with exact output, nothing judged by feel)"; print "" } { print }' > "$du/docs/plan.md"; commit "$du" "Plan: first-gate"; : > "$FAKE_LOG"
+export FAKE_MODE=planmeans; drive "$du"; unset FAKE_MODE
+expect "with no standing order, a build's unread change to what only the owner decides stops the accept for them" 2 "stopped for the owner at unread"
+check "(the build and the red lane ran meanwhile, and nothing shipped)" '[ "$(sed -n "s/^-p \([^ ]*\).*/\1/p" "$FAKE_LOG" | tr "\n" " ")" = "Continue /serial-build:red " ] && [ -f "$du/docs/plan.md" ]' "$(cut -c 1-60 "$FAKE_LOG")"
+script "$du" ship-gate.sh first-gate --accepted "$(accw "$du")x"
+expect "(and ship-gate refuses it while the hold stands)" 1 ""
+check "(nothing was written)" '[ -f "$du/docs/plan.md" ] && ! grep -q "^## first-gate" "$du/docs/done.md" 2>/dev/null' "$out"
+: > "$FAKE_LOG"
+drive "$du" --reviewed
+expect "once the owner has read it, the driver ships the gate on its proofs" 2 "stopped for the owner at stage-demo"
+check "(one session, the handoff)" '[ "$(sed -n "s/^-p \([^ ]*\).*/\1/p" "$FAKE_LOG" | tr "\n" " ")" = "/serial-build:handoff " ] && grep -qx "## first-gate" "$du/docs/done.md"' "$(cut -c 1-60 "$FAKE_LOG")"
+
+echo "-- ship-gate leaves out a red finding's reproduce command the suite already runs (throughput pass, item 8)"
+sr="$WORK/sr"; ns_project "$sr"
+printf '{"version":1,"owner":{"name":"Ada"},"red":{"test_paths":["tests/**"],"test_command":"sh {file}"}}\n' > "$sr/.claude/serial-build.json"
+printf 'exit 0\n' > "$sr/tests/red_empty.sh"; printf 'exit 0\n# other\n' > "$sr/tests/red_other.sh"
+{ ns_plan | sed 's/^- \[ \] Refuse/- [x] Refuse/'
+  printf '\n## Red\n\nRed run: 2026-10-02, 3 attempts, 2 findings. Source: `red-first-gate-2026-10-02`.\n\n'
+  printf -- '- red-empty-name: an empty name crashes. Test: `tests/red_empty.sh@%s`. Reproduce: `sh tests/red_empty.sh`.\n' "$(git -C "$sr" hash-object "$sr/tests/red_empty.sh")"
+  printf -- '- red-other-name: a name of spaces crashes. Test: `tests/red_other.sh@%s`. Reproduce: `sh tests/red_other.sh && sh tests/check.sh`.\n\n' "$(git -C "$sr" hash-object "$sr/tests/red_other.sh")"
+  printf 'Attempts that found nothing:\n- an empty name twice: refused both times\n'; } > "$sr/docs/plan.md"
+commit "$sr" "Plan: first-gate, built, attacked and fixed"
+script "$sr" red-status.sh; expect "(both findings are resolved)" 0 "2 of 2 red findings resolved"
+to_demo "$sr"
+script "$sr" ship-gate.sh first-gate --accepted "It greets me by name."
+expect "(the gate ships)" 0 "moved to docs/done.md"
+check "a reproduce command that only runs the finding's own test file with red.test_command is neither run again nor written into done" '! grep -q "^    sh tests/red_empty\.sh$" "$sr/docs/done.md" && ! printf "%s" "$out" | grep -q "proof passes: sh tests/red_empty.sh$"' "$out$(cat "$sr/docs/done.md")"
+check "any other reproduce command is still run and written" 'grep -qx "    sh tests/red_other.sh && sh tests/check.sh" "$sr/docs/done.md" && grep -qx "    sh tests/check.sh" "$sr/docs/done.md" && printf "%s" "$out" | grep -q "proof passes: sh tests/red_other.sh && sh tests/check.sh"' "$out$(cat "$sr/docs/done.md")"
+check "the entry says which finding the proof guards and which the suite does" 'grep -q "^Tried to break: .*findings now guarded by the proof above: red-other-name (a name of spaces crashes); findings guarded by their own tests, which the suite runs, so their reproduce commands are not listed: red-empty-name (an empty name crashes)" "$sr/docs/done.md"' "$(grep "Tried to break" "$sr/docs/done.md")"
+script "$sr" check-canon.sh
+check "(an entry the canon check accepts)" 'printf "%s" "$out" | grep -q "^PASS  every done entry is as ship-gate.sh wrote it"' "$out"
+
+echo "-- ship-gate takes run-proofs.sh --plan's pass on the same commit, proof commands and tree (throughput pass, item 8)"
+pr="$WORK/pr"; ns_project "$pr"
+export PROOF_LOG="$WORK/proof.log"; : > "$PROOF_LOG"
+printf 'echo ran >> "$PROOF_LOG"\nexit 0\n' > "$pr/tests/check.sh"
+{ agent_plan; printf '%s' "$ns_red"; } > "$pr/docs/plan.md"; commit "$pr" "Plan: first-gate, built and attacked"
+rec="$TMPDIR/serial-build-$(id -u)/$(printf '%s' "$pr" | cksum | awk '{print $1}')/proofs-passed"
+ran() { grep -c . "$PROOF_LOG"; }
+# probe: ship-gate with words it refuses after the proofs, so what it did with them shows and nothing ships.
+probe() { script "$pr" ship-gate.sh first-gate --accepted "Demo by: agent: a probe."; }
+script "$pr" run-proofs.sh
+check "run-proofs.sh without --plan runs only the shipped gates' proofs, as before" '[ "$(ran)" -eq 0 ] && [ ! -f "$rec" ]' "$out"
+probe
+expect "with no recorded pass, ship-gate runs the proofs itself, as before" 1 "proof passes: sh tests/check.sh"
+check "(it ran the command)" '[ "$(ran)" -eq 1 ]' "$(ran)"
+script "$pr" run-proofs.sh --plan
+expect "run-proofs.sh --plan runs the proofs of the gate in flight and records the pass" 0 "every proof of first-gate passed at $(git -C "$pr" rev-parse HEAD)"
+check "(it ran the command once, and the record is a pass for this gate and commit)" '[ "$(ran)" -eq 2 ] && grep -q "^pass	first-gate	$(git -C "$pr" rev-parse HEAD) " "$rec"' "$(cat "$rec" 2>/dev/null)"
+probe
+expect "on the same commit, proof commands and tree, ship-gate takes the recorded pass" 1 "proof passed at $(git -C "$pr" rev-parse HEAD) (run-proofs.sh --plan, not run again): sh tests/check.sh"
+check "(the command was not run a second time)" '[ "$(ran)" -eq 2 ]' "$(ran)"
+echo '# an edit' >> "$pr/src/app.py"
+probe
+expect "a changed tracked file: the pass is not taken, and the proofs run" 1 "proof passes: sh tests/check.sh"
+check "(the command ran)" '[ "$(ran)" -eq 3 ]' "$(ran)"
+script "$pr" run-proofs.sh --plan
+expect "run-proofs.sh --plan records no pass on a tree no commit names" 0 "so the pass is not recorded"
+check "(and the old record is gone)" '[ ! -f "$rec" ]'
+git -C "$pr" checkout -q -- src/app.py
+script "$pr" run-proofs.sh --plan; n=$(ran)
+echo 'y = 1' > "$pr/src/new.py"
+probe
+expect "a new untracked file: the pass is not taken" 1 "proof passes: sh tests/check.sh"
+rm "$pr/src/new.py"
+probe
+expect "(with the file gone the tree is the recorded one again, and the pass is taken)" 1 "not run again): sh tests/check.sh"
+check "(one run for the changed tree, none for the recorded one)" '[ "$(ran)" -eq $((n + 1)) ]' "$(ran) after $n"
+old=$(git -C "$pr" rev-parse HEAD)
+echo 'x = 3' > "$pr/src/app.py"; commit "$pr" "a new commit"; n=$(ran)
+probe
+expect "a new commit: the pass is not taken" 1 "proof passes: sh tests/check.sh"
+check "(the command ran)" '[ "$(ran)" -eq $((n + 1)) ]' "$(ran) after $n"
+script "$pr" run-proofs.sh --plan
+old=$(git -C "$pr" rev-parse HEAD)
+sed 's/^    sh tests\/check\.sh$/    sh tests\/check.sh again/' "$pr/docs/plan.md" > "$WORK/p" && cp "$WORK/p" "$pr/docs/plan.md"; commit "$pr" "a proof command reworded"
+# The record, re-pointed at the new commit: only the changed proof command now tells it apart.
+sed "s/$old/$(git -C "$pr" rev-parse HEAD)/" "$rec" > "$WORK/rec" && cp "$WORK/rec" "$rec"; n=$(ran)
+probe
+expect "a changed proof command: the pass is not taken, even for a record naming this commit" 1 "proof passes: sh tests/check.sh again"
+check "(the command ran)" '[ "$(ran)" -eq $((n + 1)) ]' "$(ran) after $n"
+printf 'echo ran >> "$PROOF_LOG"\nexit 1\n' > "$pr/tests/check.sh"; commit "$pr" "the proof fails"
+script "$pr" run-proofs.sh --plan
+expect "a failing proof of the plan is the gate not being done: no pass is recorded, and nothing is called a regression" 1 "fails a proof of its own plan"
+check "(no record, and no --regress command offered)" '[ ! -f "$rec" ] && ! printf "%s" "$out" | grep -q -- "--regress first-gate"' "$out"
+printf 'echo ran >> "$PROOF_LOG"\nexit 0\n' > "$pr/tests/check.sh"; commit "$pr" "the proof passes"
+script "$pr" run-proofs.sh --plan; n=$(ran)
+script "$pr" ship-gate.sh first-gate --accepted "$(accw "$pr")"
+expect "the gate ships on the recorded pass" 0 "moved to docs/done.md"
+check "(its proofs were not run a second time, the done entry lists them, and the record is spent)" '[ "$(ran)" -eq "$n" ] && grep -qx "    sh tests/check.sh again" "$pr/docs/done.md" && [ ! -f "$rec" ]' "$(ran) after $n; $out"
+unset PROOF_LOG
 
 unset FAKE_LOG FAKE_S FAKE_RED NOTE
 
@@ -2005,10 +2579,18 @@ check "the red skill runs from a fresh session and has a post-fix delta run (iss
 check "the breaker carries the rules against re-pins (issue 3)" 'grep -q "One finding per test file" "$P/agents/red-breaker.md" && grep -q "at least 5x the measured latency" "$P/agents/red-breaker.md"'
 check "intake folds a cleanup-only finding into the next product gate, stating the cost (issue 5)" 'grep -q "^f. \*\*Cleanup only\*\*" "$P/skills/intake/SKILL.md" && grep -q "blocks that" "$P/skills/intake/SKILL.md"'
 check "intake queues check-tooling cleanup for its own fix pass, never folding it into a product gate (issue 26)" 'grep -q "Cleanup on check tooling is never folded into a product gate" "$P/skills/intake/SKILL.md" && grep -q "## Tooling fixes" "$P/skills/intake/SKILL.md" && grep -q "/serial-build:tooling-fix" "$P/skills/intake/SKILL.md"'
-check "the tooling fix pass works in a worktree, is reviewed, and merges only while no gate is active (issue 26)" 'grep -q "git worktree add -b \"\$b\" \"\$wt\" HEAD" "$P/skills/tooling-fix/SKILL.md" && grep -q "serial-build:adversarial-reviewer" "$P/skills/tooling-fix/SKILL.md" && grep -q "While \`docs/plan.md\` exists, a gate is active: do not merge" "$P/skills/tooling-fix/SKILL.md" && grep -q "run-proofs.sh" "$P/skills/tooling-fix/SKILL.md" && grep -q "A tooling fix pass" "$P/agents/red-fixer.md"'
+check "the tooling fix pass works in a worktree, is reviewed, and merges through the script that decides whether it may (issue 26; throughput pass, item 6)" 'grep -q "git worktree add -b \"\$b\" \"\$wt\" HEAD" "$P/skills/tooling-fix/SKILL.md" && grep -q "serial-build:adversarial-reviewer" "$P/skills/tooling-fix/SKILL.md" && grep -q "tooling-merge.sh\" check \"\$b\"" "$P/skills/tooling-fix/SKILL.md" && grep -q "tooling-merge.sh\" merge " "$P/skills/tooling-fix/SKILL.md" && grep -q "Never merge the" "$P/skills/tooling-fix/SKILL.md" && grep -q "run-proofs.sh" "$P/skills/tooling-fix/SKILL.md" && grep -q "A tooling fix pass" "$P/agents/red-fixer.md"'
+check "the tooling-fix skill records only the owner's own words for a merge during a gate, and says what such a merge must not do" 'grep -q "allow --said \"<the owner.s words, verbatim>\"" "$P/skills/tooling-fix/SKILL.md" && grep -q "Never record a paraphrase" "$P/skills/tooling-fix/SKILL.md" && grep -q "A red run that is out, when the branch changes the code it is attacking" "$P/skills/tooling-fix/SKILL.md" && grep -q "filed as a partial run" "$P/skills/tooling-fix/SKILL.md" && grep -q "Never .red-guard.sh abort. a live run" "$P/skills/tooling-fix/SKILL.md" && grep -q "are never a tooling fix.s to change" "$P/skills/tooling-fix/SKILL.md"'
+check "the gate template writes a recommendation where a script reads it, and marks a question no recommendation settles (throughput pass, item 9)" 'grep -q "^- <slug>: <the question, why it matters>. Recommendation: <what to do, and why> | none$" "$P/skills/gate/SKILL.md" && grep -q "Owner only (<spend | destructive | floor>): <why>" "$P/skills/gate/SKILL.md" && grep -q "When unsure whether a question is one of those, mark it" "$P/skills/gate/SKILL.md" && grep -q "Owner only (<spend | destructive | floor>): <why>" "$P/skills/intake/references/formats.md" && grep -q "Do not write the plan.s .Taken:. lines" "$P/skills/gate/SKILL.md" && grep -q "Never write$" "$P/skills/advance/SKILL.md"'
 check "handoff starts the next gate's draft without asking, and never a building session (issue 6)" 'grep -q "start drafting it" "$P/skills/handoff/SKILL.md" && grep -q "without asking" "$P/skills/handoff/SKILL.md" && grep -q "Never launch a background session that builds" "$P/skills/handoff/SKILL.md"'
 check "gate takes a waiting draft through the delta check (issue 4)" 'grep -q "plan-draft.sh delta" "$P/skills/gate/SKILL.md" && grep -q "\-\-draft <gate-slug>" "$P/skills/gate/SKILL.md"'
 check "the red skill chains fix and delta runs through fresh agents, stopping on a second delta with findings (issues 13, 15)" 'grep -q "serial-build:red-fixer" "$P/skills/red/SKILL.md" && grep -q "STOP" "$P/skills/red/SKILL.md" && [ -f "$P/agents/red-fixer.md" ] && grep -q "Never edit a red test" "$P/agents/red-fixer.md" && grep -q "table-driven test" "$P/agents/red-fixer.md"'
+check "the breaker and the fixer carry the rule for what counts as a finding, and wording goes to intake (item 12)" 'grep -q "^A red finding counts only when the product gives or serves a wrong answer, loses or half-writes" "$P/agents/red-breaker.md" && grep -q "is never a finding" "$P/agents/red-breaker.md" && grep -q "^## For intake, not findings" "$P/agents/red-breaker.md" && grep -q "Do not fix how a failure is worded" "$P/agents/red-fixer.md" && grep -q "never the wording of a message" "$P/agents/red-fixer.md" && grep -q "is listed for intake and is" "$P/skills/red/SKILL.md"'
+check "no default teaches fixing how a failure is worded: the startup-variable example is gone from the breaker, the fixer and the red skill (item 12)" '! grep -q -i -e "startup variable" -e "unset, blank, malformed" -e "does the refusal name what is wrong" "$P/agents/red-breaker.md" "$P/agents/red-fixer.md" "$P/skills/red/SKILL.md"' "$(grep -n -i -e "startup variable" -e "unset, blank, malformed" "$P/agents/red-breaker.md" "$P/agents/red-fixer.md" "$P/skills/red/SKILL.md")"
+check "the report form the brief copies and the parser agree on the intake heading (item 12)" 'grep -q "^## For intake, not findings" "$P/agents/red-breaker.md" && grep -q "For intake, not findings" "$S/red-file.sh" && grep -q "For intake, not findings" "$S/red-brief.sh"'
+check "the fixer and the red skill say a red test is pinned until its gate ships and is an ordinary test after (item 11)" 'grep -q "pinned$" "$P/agents/red-fixer.md" && grep -q "A red test of a gate that already shipped is not pinned: it is an ordinary test" "$P/agents/red-fixer.md" && grep -q "^## Shipped red tests changed" "$P/agents/red-fixer.md" && grep -q "once its gate shipped, a red test" "$P/skills/red/SKILL.md" && grep -q "ordinary test" "$P/skills/handoff/SKILL.md" && ! grep -q "an earlier gate.s red test): never edit it" "$P/skills/red/SKILL.md"'
+check "the breaker is briefed to work in a clone with no worktree isolation, and nothing in the hooks or skills mentions a red lock (item 10)" 'grep -q "no worktree" "$P/skills/red/SKILL.md" && grep -q "the folder your brief names" "$P/agents/red-breaker.md" && ! grep -rq -i -e "red lock" -e "red-lock" "$P/hooks" "$P/skills" "$P/agents" && ! grep -q "isolation: \"worktree\"" "$P/skills/red/SKILL.md"' "$(grep -rn -i -e "red lock" -e "red-lock" "$P/hooks" "$P/skills" "$P/agents")"
+check "the red skill states what happens when the project moves during a run, by the partial-run rule (item 10)" 'grep -q "^\*\*When the project moves while the run is out.\*\*" "$P/skills/red/SKILL.md" && grep -q "nothing voids it" "$P/skills/red/SKILL.md" && grep -q "By the rule partial runs already follow" "$P/skills/red/SKILL.md"'
 check "the red skill allows a partial run while the builder waits outside the repo (issue 14)" 'grep -q "A partial run, earlier" "$P/skills/red/SKILL.md" && grep -q "partial red run" "$P/skills/gate/SKILL.md"'
 check "the gate review asks of every item whether the demo or acceptance needs it (issue 18)" 'grep -q "does the demo or the" "$P/skills/gate/SKILL.md" && grep -q "^Supporting (built here" "$P/skills/gate/SKILL.md"'
 check "the reviewer lists a finding outside the threat model unscored for intake, names attacks on its own advice, and says what Fold and approve means" 'grep -q "^## For intake" "$P/agents/adversarial-reviewer.md" && grep -q "is listed unscored under" "$P/agents/adversarial-reviewer.md" && grep -q "attacks my" "$P/agents/adversarial-reviewer.md" && grep -q "the fold needs no new review" "$P/agents/adversarial-reviewer.md"'
@@ -2093,6 +2675,15 @@ bad_json=$(printf '%s\n' "$out" | while IFS= read -r l; do printf '%s' "$l" | LC
 check "every line is one valid JSON document" '[ -z "$bad_json" ]' "$bad_json"
 script "$gi" gate-items.sh
 check "a second run over the same ledger prints the same bytes, so a projector writes nothing" '[ "$out" = "$first_out" ]'
+# The fixture is what the emitter of 0.18.0 printed over this same ledger, which holds no stage demo.
+check "over a ledger with no stage demo the emitter prints, byte for byte, what 0.18.0 printed, so the GitHub and Plane mirrors do not churn" 'printf "%s\n" "$first_out" | cmp -s - "$FIX/gate-items-0.18.0.jsonl"' "$(printf '%s\n' "$first_out" | diff - "$FIX/gate-items-0.18.0.jsonl" | cut -c 1-300 | head -n 6)"
+gis="$WORK/gate-items-stage"; cp -R "$gi" "$gis"
+printf '\n## stage-demo-first-steps\n\nDate: 2026-12-10\n\nStage: First steps\n\nStage demo: First steps\n\nSummary: The demo of the whole stage First steps, run by Ada once its last gate had shipped.\n\nGates: old-shipped\n\nManual: Ada ran one demo of the stage on the running product.\n\nAccepted: "The whole stage works."\nAccepted by: Ada\n\n<!-- ship-gate 5-6 -->\n' >> "$gis/docs/done.md"
+script "$gis" gate-items.sh
+check "an entry that records the owner's demo of a stage is no gate: it makes no item, and every gate's item keeps its bytes" '! printf "%s" "$out" | grep -q "\"key\":\"gate:stage-demo" && [ "$(printf "%s\n" "$out" | grep -v "\"key\":\"stage:first-steps\"")" = "$(grep -v "\"key\":\"stage:first-steps\"" "$FIX/gate-items-0.18.0.jsonl")" ]' "$(printf '%s\n' "$out" | cut -c 1-120)"
+check "it is shown on its stage's item: the owner's words, who they are, the date, and the entry at the end of the body" 'gi_line stage:first-steps | grep -q "\"acceptance\":\"The whole stage works.\",\"stage\":\"first-steps\",\"accepted_by\":\"Ada\",\"accepted_on\":\"2026-12-10\"" && gi_line stage:first-steps | grep -q "\"body\":\"Goal: the command greets a person.\\\\n\\\\nDate: 2026-12-10.*Stage demo: First steps.*Accepted by: Ada\"}$"' "$(gi_line stage:first-steps)"
+bad_json=$(printf '%s\n' "$out" | while IFS= read -r l; do printf '%s' "$l" | LC_ALL=C awk -f "$S/json.awk" >/dev/null 2>&1 || printf '%s\n' "$l"; done)
+check "(and every line is still one valid JSON document)" '[ -z "$bad_json" ]' "$bad_json"
 printf '\n### old-shipped\n\nDepends on: none.\n\nAcceptance: again.\n' >> "$gi/docs/roadmap.md"
 script "$gi" gate-items.sh
 check "a shipped gate moved back to the roadmap is open again, once" '[ "$(printf "%s\n" "$out" | grep -c "\"key\":\"gate:old-shipped\"")" = 1 ] && gi_line gate:old-shipped | grep -q "\"state\":\"ready\""'
@@ -2199,28 +2790,28 @@ expect "lint on edit runs the project's rule from the root, from the project's f
 git -C "$mono" checkout -q -- apps/a/src/app.py
 
 root_hook "$mono" red-fence.sh "$(red_input Write "\"file_path\":\"$mono/apps/a/src/app.py\"")"
-expect "the red fence holds the red-breaker to a project's test paths from the root" 2 "src/app.py is not under the test paths"
-root_hook "$mono" red-fence.sh "$(red_input Write "\"file_path\":\"$mono/apps/a/tests/test_red.py\"")"; silent "and lets it write a test there"
-mwt="$mono/.claude/worktrees/agent-m"
-(cd "$mono" && git worktree add -q --detach "$mwt" HEAD)
-root_hook "$mwt" red-fence.sh "$(red_input Write "\"file_path\":\"$mwt/tools/b/tests/test_probe.py\"")"; silent "the red-breaker may write a test in its worktree, which sits under the root"
-root_hook "$mwt" red-fence.sh "$(red_input Write "\"file_path\":\"$mwt/tools/b/src/app.py\"")"
+expect "the red fence keeps the red-breaker out of a project's code from the root" 2 "writes only in its clone"
+root_hook "$mono" red-fence.sh "$(red_input Write "\"file_path\":\"$mono/apps/a/tests/test_red.py\"")"
+expect "and out of the project's own test folder: its tests are written in its clone" 2 "writes only in its clone"
+script "$mono/tools/b" red-guard.sh snapshot
+expect "one project of the checkout goes under attack" 0 "snapshot at"
+cut_clone "$mono/tools/b" m mwt
+check "its clone is of the whole repository, outside it, and the agent's folder is the project's" 'case "$mwt" in "$mono"/*) false ;; */red-clones/m/tools/b) true ;; *) false ;; esac && [ -f "${mwt%/tools/b}/apps/a/.claude/serial-build.json" ]' "$mwt"
+root_hook "$mwt" red-fence.sh "$(red_input Write "\"file_path\":\"$mwt/tests/test_probe.py\"")"; silent "the red-breaker may write a test in the project's folder of its clone"
+root_hook "$mwt" red-fence.sh "$(red_input Write "\"file_path\":\"$mwt/src/app.py\"")"
 expect "and may not write that project's code there" 2 "src/app.py is not under the test paths"
-
-lock_a=$(cd "$mono/apps/a" && SB_ROOT=$(pwd) && SB_PLUGIN=$P && . "$S/lib.sh" && sb_red_lock)
-mkdir -p "${lock_a%/*}" && echo held > "$lock_a"
-root_hook "$mono" red-lock.sh "$(write_input "$mono/apps/a/src/app.py")"
-expect "the red lock refuses a write into the attacked project from the root" 2 "The red lock is held"
-root_hook "$mono" red-lock.sh "$(write_input "$mwt/apps/a/src/app.py")"
-expect "and a write into the red-breaker's worktree copy of it" 2 "The red lock is held"
-root_hook "$mono" red-lock.sh "$(write_input "$mono/tools/b/src/app.py")"; silent "another project's gate goes on while one project is under attack"
-root_hook "$mono" red-lock.sh "$(root_bash "$mono" "touch apps/a/src/x")"
-expect "a command run at the root is held to the lock, since it reaches into every project" 2 "is refused while it is held"
-root_hook "$mono/tools/b" red-lock.sh "$(root_bash "$mono/tools/b" "touch src/x")"; silent "a command run in the other project's folder is not"
-root_hook "$mono" red-lock.sh "$(root_bash "$mono" "cd apps/a")"; silent "the root session may step into the attacked project's folder"
-root_hook "$mono" red-lock.sh "$(root_bash "$mono" "cd apps/a && sh $S/red-guard.sh abort")"; silent "and run the red lane's scripts from there"
-rm -f "$lock_a"
-(cd "$mono" && git worktree remove --force "$mwt")
+script "$mono/apps/a" red-guard.sh verify
+expect "each project has its own red run: the other project has none out" 1 "no snapshot"
+echo "work = 1" >> "$mono/apps/a/src/app.py"; commit "$mono" "apps/a goes on while tools/b is under attack" >/dev/null
+git -C "$mono" branch a-side && git -C "$mono" config branch.a-side.remote origin
+script "$mono/tools/b" red-guard.sh verify
+expect "another project's commit, branch and upstream in the same checkout move the shared commit and neither void nor mark this project's red run (item 10)" 0 "so the run attacked the code that is here"
+git -C "$mono" branch -q -D a-side
+(cd "$mono" && SB_PROJECT="$mono/tools/b" "$SHELL_UNDER_TEST" "$S/red-guard.sh" clones) > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out")
+check "a root session that names the project with SB_PROJECT reaches the same run" '[ "$code" = 0 ] && [ "$out" = "${mwt%/tools/b}" ]' "$out"
+root_hook "$mono" session-start.sh '{"session_id":"m2","source":"startup"}'
+expect "session start at the root says which project has a red run out" 0 "a red run is out"
+script "$mono/tools/b" red-guard.sh abort
 
 printf 'echo "a failed"; exit 1\n' > "$mono/apps/a/tests/check.sh"
 root_hook "$mono" stop-checks.sh '{"session_id":"m1","stop_hook_active":false}'

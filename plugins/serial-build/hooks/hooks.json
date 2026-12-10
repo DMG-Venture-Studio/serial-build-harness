@@ -1,5 +1,5 @@
 {
-  "description": "serial-build: the gate ledger's guards. Each acts for the project the path being worked on is in, the nearest folder above it holding .claude/serial-build.json, and exits 0 silently outside every such folder; the red fence acts only on the plugin's own red-breaker agent, and the red lock only while a red run holds it.",
+  "description": "serial-build: the gate ledger's guards. Each acts for the project the path being worked on is in, the nearest folder above it holding .claude/serial-build.json, and exits 0 silently outside every such folder; the red fence acts only on the plugin's own red-breaker agent.",
   "hooks": {
     "SessionStart": [
       {
@@ -29,16 +29,6 @@
           {
             "type": "command",
             "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/red-fence.sh\"",
-            "timeout": 10
-          }
-        ]
-      },
-      {
-        "matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/red-lock.sh\"",
             "timeout": 10
           }
         ]

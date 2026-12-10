@@ -17,13 +17,22 @@ the order brief (below) for every gate from the next one to that gate, put each 
 finds to the owner now with AskUserQuestion (front-loading what would otherwise stop the run), and
 show them the brief. Only when they confirm it, commit it and run the driver with
 `--until <gate> --said "<their words, verbatim>" --brief <the brief's path>`. That records their
-standing order: the driver then takes the sticks until that gate has shipped. On the way it
-approves plan drafts that raise no question for them, and accepts a gate whose plan says
+standing order: the driver then takes the sticks until that gate has shipped, with no step limit
+unless `--max-steps` is given. On the way it
+approves plan drafts that raise no question for them, or whose every question carries a
+recommendation: each of those is taken on its recommendation, and the driver records it as taken
+under the order and not answered by the owner (below). It approves a draft that says
 `Demo by: agent` only when the brief they confirmed says so for that gate (that confirmation is
-their per-gate yes; a draft proposing an agent's demo the brief did not list stops for them). It
-still stops for every question only they can answer, including a fork that turns up mid-run and
-was not in the brief, every red-lane choice (a technical fork), a failed agent demo, and every
-demo that needs their judgement. Its budget (`--budget <dollars>`, else `standing.spend_usd` in
+their per-gate yes; a draft proposing it for a gate the brief did not list stops for them). Such
+a gate has no demo: with or without an order it ships on its proofs once the red lane's record
+is clear, and its done entry says so and that the owner did not run it; what the order adds, for
+a gate its brief lists, is that it ships past a build's change to the docs they have not read
+yet (below). It
+still stops for a question that carries no recommendation or is marked `Owner only` (spend beyond
+the budget, something destroyed or not undoable, a floor), a question a builder parks mid-run,
+every red-lane choice (a technical fork), a failed agent demo, and every
+demo that needs their judgement. The one demo they owe of a finished stage does not stop an
+order: the run goes on, and its last line names the stage. Its budget (`--budget <dollars>`, else `standing.spend_usd` in
 the config, optional) covers only third-party spend: money a third party bills, such as
 infrastructure and services a session creates (a Railway service, a database) and paid APIs,
 each recorded with next-step.sh spend before it is created. Claude Code sessions are never spend:
@@ -77,7 +86,7 @@ Recommendation: <how far to drive autonomously, and why>
 
 Finished output. Product: <what the owner can do when it ships>. Technical: <what is built and
 how it is proven>. Architecture: <what it adds or changes in the system's shape>.
-Demo by: <agent | owner> (<why: an agent only when nothing needs a person's judgement>)
+Demo by: <agent | owner> (<why: agent, meaning no demo and accepted on its proofs, only when nothing needs a person's judgement>)
 Forks: <each decision it will meet, its options and your recommendation> | none
 Cost: <third-party spend only (infrastructure, services, paid APIs), estimated, per day if recurring; never Claude sessions, which bill nothing> | none
 
@@ -106,17 +115,22 @@ It stops when:
 
 - **the owner is needed** (exit 2): a plan to approve, a question a builder parked, a choice the
   red lane leaves to them, a task the plan marks `(owner)` (only a person can do it, so it waits
-  through the red lane and the demo brief and holds only acceptance), or a demo to run. Its last lines hold the question. Put it to the
-  owner as it is written, consequence first;
+  through the red lane and the demo brief and holds only acceptance), a `Demo by: agent` plan
+  with no command in its Proof block (nothing could accept it), a demo to run, or the demo of a
+  finished stage (only where the owner is needed anyway or nothing is left to run, and never
+  under a standing order, where the last line names it as owed). Its last lines hold the
+  question. Put it to the owner as it is written, consequence first;
 - **a build changed what only the owner decides** (also exit 2): what the approved plan decides
   (its acceptance sentence, `Demo by:` line or a recorded answer changed; an attack, a proof, a
   task or an `(owner)` task fewer), or the red lane's record, stops everything at once. A decision
   record, an open question, the glossary, the design, the roadmap, or a build's other adjustment
   of its own plan (a task reworded or added, a figure, a proof command replaced) holds only
   acceptance: the
-  red lane, the demo brief and the agent demo go on, and the driver stops at the first step that
-  is not one of those, with the held changes under its question. Under a standing order a gate
-  accepted on the agent's whole demo still ships; its done entry lists the held changes under
+  red lane and, for a gate the owner demos, the demo brief and the demo-runner's run go on, and
+  the driver stops at the first step that is not one of those, with the held changes under its
+  question; a `Demo by: agent` gate, which would otherwise ship on its proofs, stops there for
+  the owner to read the change. Under a standing order whose brief lists that gate it still
+  ships on its proofs; its done entry lists the held changes under
   "Unread when accepted", and the driver's last lines say so: tell the owner to read them. Either way it names each change,
   those the approved plan did not order first. Show the owner the change (`git diff` and `git log`
   on `docs/`), the unordered list first, and let them say what to keep. Nothing ships until the
@@ -129,7 +143,24 @@ It stops when:
 - **the ledger calls for a step this run already ran, a session failed, a draft session ended
   without saving its plan, or the step limit was reached** (exit 1). It names the log folder.
   Read the end of the last log and tell the owner what happened in two or three lines; never
-  restart the driver to retry a step that just failed.
+  restart the driver to retry a step that just failed. The limit is `--max-steps` when given;
+  without it a plain run stops after 12 steps, and a run under a standing order has none.
+
+Two things it settles by rule instead of stopping, and says so in its output; relay both to the
+owner with whatever it stopped for:
+
+- **A new file nobody committed.** It goes to the commit step, whose session commits it when it
+  is the gate's work. What that session leaves (a tool's or a demo's own output, a scratch file),
+  and anything in the inbox, is left untracked where it is: never deleted, moved or ignored, and
+  no longer counted as uncommitted work. The driver's last line names each such file, and
+  `advance.sh --left` lists them afterwards; the owner commits, ignores or deletes it when they
+  like.
+- **A recommendation taken at a plan's approval.** Under a standing order, a draft whose every
+  question carries a recommendation is approved, and the driver writes each as a `Taken:` line at
+  the top of `docs/plan.md` (taken under the order of that date, not answered by the owner),
+  commits it, and lists it under `advance.sh --taken`, which keeps the list after the order
+  ends. Name each one to the owner; they overrule one through `/serial-build:intake`. Never write
+  or edit a `Taken:` line yourself.
 
 ## 3. When the owner answers
 
@@ -140,11 +171,16 @@ It stops when:
   `/serial-build:intake`, which records the decision and closes the question. The stop's "How:"
   line names the way for every kind of stop; follow it, not this list, where they differ.
 - A plan to approve: `/serial-build:gate`, in this session or a fresh one.
-- A demo to accept: the brief is under `## Demo brief` in `docs/plan.md`, and the agent's run of
-  it under `## Agent demo`. They run the steps left for them, or, when the plan says
-  `Demo by: agent`, read that report. When they say the acceptance sentence, run
+- A demo to accept (a gate the owner demos): the brief is under `## Demo brief` in
+  `docs/plan.md`, and the demo-runner's run of its mechanical steps under `## Agent demo`. They
+  run the steps left for them. When they say the acceptance sentence, run
   `/serial-build:handoff` in this session. A failed agent run: they say whether the brief or
-  the product is wrong.
+  the product is wrong. A plan that says `Demo by: agent` never reaches this: it has no brief,
+  and the driver ships it on its proofs.
+- A finished stage's demo (the step reads `stage-demo`, or a line says it is owed):
+  `/serial-build:demo-brief stage <name>` writes its brief from the stage's shipped gates; they
+  run it, and on their sentence `/serial-build:handoff` records it. It holds no gate, so it can
+  wait for them.
 
 Next, when the driver stopped for the owner: the one thing it needs from them, as a question
 they can answer in a sentence.
