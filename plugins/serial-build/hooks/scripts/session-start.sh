@@ -25,17 +25,19 @@ report() (
   # this session's work.
   case "$(git -C "$SB_ROOT" symbolic-ref -q --short HEAD 2>/dev/null)" in serial-build/draft-*|serial-build/*/draft-*)
     _g=$(git -C "$SB_ROOT" symbolic-ref -q --short HEAD); _g=${_g##*/draft-}
-    printf 'serial-build: this is the worktree where the plan for %s is drafted ahead, outside the project. Its docs/plan.md is the active gate'"'"'s; the work here is /serial-build:gate --draft %s, nothing else.\n' "$_g" "$_g"
+    printf 'serial-build: this is the worktree where the plan for %s is drafted ahead, outside the project. Its %s is the active gate'"'"'s; the work here is /serial-build:gate --draft %s, nothing else.\n' "$_g" "$(sb_plan_file "$_g")" "$_g"
     exit 0 ;;
   esac
-  plan="$SB_ROOT/docs/plan.md"
-  roadmap="$SB_ROOT/docs/roadmap.md"
+  # The ledger, by lib.sh: the plan in flight, and the view the roadmap is read from.
+  planname=$(sb_plan_file)
+  plan=$(sb_in_root "$planname")
+  roadmap=$(sb_in_root "$(sb_roadmap_view)")
   if [ -f "$plan" ]; then
-    gate=$(awk '/^# /{print substr($0, 3); exit}' "$plan")
+    gate=$(sb_active_gate)
     open=$(grep -c '^- \[ \]' "$plan" 2>/dev/null)
-    printf 'serial-build: the active gate is %s; docs/plan.md holds its tasks (%s unticked). Continue it; findings go through /serial-build:intake, never into the plan.\n' "${gate:-unnamed}" "${open:-0}"
+    printf 'serial-build: the active gate is %s; %s holds its tasks (%s unticked). Continue it; findings go through /serial-build:intake, never into the plan.\n' "${gate:-unnamed}" "$planname" "${open:-0}"
     if grep -q '^Ask first' "$plan" 2>/dev/null; then
-      printf 'serial-build: docs/plan.md opens with an "Ask first" line; ask the product owner before any other work.\n'
+      printf 'serial-build: %s opens with an "Ask first" line; ask the product owner before any other work.\n' "$planname"
     fi
     printf 'serial-build: for the exact next step and whether the owner is needed, run: sh "%s/scripts/next-step.sh"\n' "$SB_PLUGIN"
   elif [ -f "$roadmap" ]; then

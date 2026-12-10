@@ -64,15 +64,16 @@ if [ "$branch" != "serial-build/draft-$gate" ] && ! git show-ref -q --verify "re
 fi
 from="$meta/${branch#serial-build/}.from"
 wt="$(sb_state_dir)/draft-$gate"
-draftpath="${prefix}docs/plan.md"
+draftpath="${prefix}$(sb_plan_file "$gate")"
 has_branch() { git show-ref -q --verify "refs/heads/$branch"; }
 base_of() { git log -1 --format=%B "$branch" 2>/dev/null | sed -n 's/^Draft-base: //p' | head -n 1; }
 
 case "$mode" in
   start)
-    [ -f docs/roadmap.md ] && grep -qx "### $gate" docs/roadmap.md || refuse "docs/roadmap.md has no written-out gate \"### $gate\"; write it out through /serial-build:intake first"
-    git show "HEAD:./docs/roadmap.md" 2>/dev/null | grep -qx "### $gate" || refuse "the gate $gate is written out in docs/roadmap.md but not committed; the draft is cut from the last commit, so commit the roadmap first"
-    [ -f docs/plan.md ] && [ "$(awk '/^# /{print substr($0, 3); exit}' docs/plan.md)" = "$gate" ] && refuse "$gate is the active plan already"
+    roadmapv=$(sb_roadmap_view) gatefile=$(sb_roadmap_file "$gate")
+    [ -f "$roadmapv" ] && grep -qx "### $gate" "$roadmapv" || refuse "$(sb_roadmap_file) has no written-out gate \"### $gate\"; write it out through /serial-build:intake first"
+    sb_roadmap_at HEAD "$gate" | grep -qx "### $gate" || refuse "the gate $gate is written out in $gatefile but not committed; the draft is cut from the last commit, so commit the roadmap first"
+    [ "$(sb_active_gate)" = "$gate" ] && refuse "$gate is the active plan already"
     has_branch && refuse "a draft of $gate already exists (plan-draft.sh status $gate); drop it first to start over"
     git worktree prune 2>/dev/null
     git worktree add -q -b "$branch" "$wt" HEAD || refuse "could not make the draft worktree"
@@ -106,12 +107,12 @@ Draft-base: $base" -- "$draftpath" || refuse "could not commit the draft"
     base=$(base_of); [ -n "$base" ] || refuse "no saved draft of $gate"
     section() { awk -v h="### $gate" '$0 == h { on = 1; print; next } on && (/^(#|##|###) / || /^Later:/) { exit } on'; }
     problems=
-    if [ "$(git show "$base:./docs/roadmap.md" 2>/dev/null | section)" != "$(section < docs/roadmap.md)" ]; then
-      problems="docs/roadmap.md: the $gate section changed
+    if [ "$(sb_roadmap_at "$base" "$gate" | section)" != "$(section < "$(sb_roadmap_view)")" ]; then
+      problems="$(sb_roadmap_file "$gate"): the $gate section changed
 "
     fi
     named=$(git show "$branch:$draftpath" | grep -o '`[^` ]*[/.][^` ]*`' | tr -d '`' | sed 's/[:#].*//' | LC_ALL=C sort -u)
-    watched=$( { printf '%s\n' "$named"; echo docs/design.md; echo docs/tech/architecture.md; echo docs/open.md
+    watched=$( { printf '%s\n' "$named"; echo docs/design.md; echo docs/tech/architecture.md; sb_open_file
       git diff --name-only --relative "$base" -- docs/decisions | grep -v '^docs/decisions/sources/'; } | sed '/^$/d' | LC_ALL=C sort -u)
     files=$(printf '%s\n' "$watched" | while IFS= read -r f; do
       [ -e "$f" ] || git cat-file -e "$base:./$f" 2>/dev/null || continue

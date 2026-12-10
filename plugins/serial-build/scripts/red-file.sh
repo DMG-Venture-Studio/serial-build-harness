@@ -73,9 +73,11 @@ done
 [ -n "$outputs" ] || refuse "$usage"
 sb_load_config || refuse "no usable .claude/serial-build.json"
 cd "$SB_ROOT" || exit 1
-plan=docs/plan.md
-[ -f "$plan" ] || refuse "no docs/plan.md, so no gate to record a red run for"
-gate=$(awk '/^# /{print substr($0, 3); exit}' "$plan")
+# The ledger, by lib.sh: the plan (its top block), where its red record is written, and the view
+# the whole plan is read from.
+plan=$(sb_plan_file) plan_red=$(sb_red_file) planv=$(sb_plan_view)
+[ -f "$plan" ] || refuse "no $plan, so no gate to record a red run for"
+gate=$(sb_active_gate)
 today=$(date +%Y-%m-%d)
 state=$(sb_state_dir)
 voids="$state/red-voids"
@@ -205,9 +207,9 @@ if [ -n "$missing" ]; then
 fi
 
 # 5: re-run each finding, watching that no command changes a tracked file that is not a test.
-taken=$(LC_ALL=C awk -f "$SB_SCRIPTS/red-record.awk" "$plan" | awk -F '\t' '$1 == "FIND" { print $3 }')
+taken=$(LC_ALL=C awk -f "$SB_SCRIPTS/red-record.awk" "$planv" | awk -F '\t' '$1 == "FIND" { print $3 }')
 out=$(mktemp "${TMPDIR:-/tmp}/sb-file.XXXXXX") || exit 1
-trap 'rm -f "$out" "$out.find" "$out.att" "$plan.sb-add" "$plan.sb-tmp"' EXIT
+trap 'rm -f "$out" "$out.find" "$out.att" "$plan_red.sb-add" "$plan_red.sb-tmp"' EXIT
 : > "$out.find"; : > "$out.att"
 nontest() { # each tracked file changed outside the test paths, with its checksum
   _all=$(sb_tracked_changes)
@@ -286,21 +288,22 @@ na=$(grep -c . "$out.att")
   if [ "$nf" -gt 0 ]; then cat "$out.find"; echo; fi
   echo "Attempts that found nothing:"
   if [ "$na" -gt 0 ]; then cat "$out.att"; else echo "- none"; fi
-} > "$plan.sb-add"
-if grep -q '^## Red[[:space:]]*$' "$plan"; then
-  awk -v f="$plan.sb-add" '
+} > "$plan_red.sb-add"
+if grep -q '^## Red[[:space:]]*$' "$plan_red" 2>/dev/null; then
+  awk -v f="$plan_red.sb-add" '
     function add(   l) { while ((getline l < f) > 0) print l }
     /^## Red[[:space:]]*$/ { inred = 1; print; next }
     inred && /^## / { print ""; add(); print ""; inred = 0; done = 1 }
     { print }
-    END { if (!done) { print ""; add() } }' "$plan" > "$plan.sb-tmp" && mv "$plan.sb-tmp" "$plan"
+    END { if (!done) { print ""; add() } }' "$plan_red" > "$plan_red.sb-tmp" && mv "$plan_red.sb-tmp" "$plan_red"
 else
-  { cat "$plan"; printf '\n## Red\n\n'; cat "$plan.sb-add"; } > "$plan.sb-tmp" && mv "$plan.sb-tmp" "$plan"
+  { if [ -s "$plan_red" ]; then cat "$plan_red"; echo; fi; printf '## Red\n\n'; cat "$plan_red.sb-add"; } > "$plan_red.sb-tmp" && mv "$plan_red.sb-tmp" "$plan_red"
 fi
+planv=$(sb_plan_view)
 rm -f "$voids" "$state/red-snapshot"
-printf 'red-file: filed the raw output as `%s` and recorded this run in docs/plan.md (not committed):\n\n' "$src"
-cat "$plan.sb-add"
-tried=$(LC_ALL=C awk -f "$SB_SCRIPTS/red-record.awk" "$plan" | awk -F '\t' '$1 == "TRIED" { print $2 }')
+printf 'red-file: filed the raw output as `%s` and recorded this run in %s (not committed):\n\n' "$src" "$plan_red"
+cat "$plan_red.sb-add"
+tried=$(LC_ALL=C awk -f "$SB_SCRIPTS/red-record.awk" "$planv" | awk -F '\t' '$1 == "TRIED" { print $2 }')
 [ "$((nf + na))" -lt "${tried:-0}" ] && printf '\nred-file: warning: %s attempts is fewer than the %s on the plan'"'"'s Tried to break list; red-status counts only a run that covers the list (a delta run may be fewer if an earlier run covered it).\n' "$((nf + na))" "$tried"
 kinds=$(sed -n 's/.* Kind: `\([^`]*\)`.*/\1/p' "$out.find" | LC_ALL=C sort | uniq -c | sed 's/^ *\([0-9]*\) /\1 x /')
 if [ -n "$kinds" ]; then
@@ -321,7 +324,7 @@ if [ -n "$runkind" ] && [ "$runkind" = " Delta run." ] && [ "$nf" -gt 0 ]; then
       if ($0 ~ / Partial run\./) { n = 0; afterpartial = 1; next }
       if ($0 !~ / Delta run\./) { n = 0; afterpartial = 0; next }
       if ($0 !~ / 0 findings\./ && !afterpartial) n++
-      afterpartial = 0 } END { print n + 0 }' "$plan")
+      afterpartial = 0 } END { print n + 0 }' "$planv")
   if [ "$deltas" -ge 2 ]; then
     printf '\nred-file: STOP. This is the second delta run with findings. Another round would patch the next neighbour, so do not fix again: put the owner one line, a structural change that removes the whole class (a narrower gate, or refusing the class outright), or accepting the risk (each open finding demoted on their words, and filed through intake).\n'
   fi

@@ -53,13 +53,16 @@ fresh= record=
 case "${1:-}" in --fresh) fresh=1; shift ;; --record) record=1; fresh=1; shift ;; esac
 root=${1:-$(sb_project_root)}
 cd "$root" || exit 1
-plan=docs/plan.md
+SB_ROOT=$(pwd)
+# The ledger, by lib.sh: the plan (its top block), where its red record is written, and the view
+# the whole plan is read from.
+plan=$(sb_plan_file) plan_red=$(sb_red_file) planv=$(sb_plan_view)
 TAB=$(printf '\t')
 
 if [ -z "$fresh" ] && [ -f "$plan" ] && git rev-parse -q --verify HEAD >/dev/null 2>&1; then
   SB_ROOT=$(pwd)
   changed=$(sb_changed_files)
-  memo="$(sb_state_dir)/red-status-$( { git rev-parse HEAD; cksum < "$plan"; printf '%s\n' "$changed"
+  memo="$(sb_state_dir)/red-status-$( { git rev-parse HEAD; cksum < "$planv"; printf '%s\n' "$changed"
     printf '%s\n' "$changed" | sed '/^$/d' | tr '\n' '\0' | xargs -0 cksum 2>/dev/null; } | sb_hash)"
   if [ -f "$memo" ]; then
     echo "red-status: the tree is unchanged since this verdict was computed, so it is not re-run (--fresh re-runs it)."
@@ -72,16 +75,16 @@ if [ -z "$fresh" ] && [ -f "$plan" ] && git rev-parse -q --verify HEAD >/dev/nul
   exit "$code"
 fi
 
-[ -f "$plan" ] || { echo "red-status: no docs/plan.md, so no active gate to check"; exit 1; }
-gate=$(awk '/^# /{print substr($0, 3); exit}' "$plan")
-records=$(LC_ALL=C awk -f "$SB_SCRIPTS/red-record.awk" "$plan")
+[ -f "$plan" ] || { echo "red-status: no $plan, so no active gate to check"; exit 1; }
+gate=$(sb_active_gate)
+records=$(LC_ALL=C awk -f "$SB_SCRIPTS/red-record.awk" "$planv")
 rows() { printf '%s\n' "$records" | awk -F '\t' -v k="$1" '$1 == k'; }
 
 problems=
 tried=$(rows TRIED | cut -f 2)
 runs=$(rows RUN | grep -c .)
 if [ "$runs" -eq 0 ]; then
-  echo "red-status: $gate has no red run recorded in docs/plan.md; run /serial-build:red before handing off"
+  echo "red-status: $gate has no red run recorded in $plan_red; run /serial-build:red before handing off"
   exit 1
 fi
 most=0 prev=0
@@ -134,13 +137,13 @@ fi
 # its findings, oldest first.
 since=
 if git rev-parse -q --verify HEAD >/dev/null 2>&1; then
-  since=$(git log --diff-filter=A --format=%H -1 -- "$plan" 2>/dev/null)
+  since=$(sb_plan_added)
 fi
 # first_commit STRING: the oldest commit since the plan was added whose change
 # to the plan adds STRING; empty when none (not yet committed).
 first_commit() {
   [ -n "$since" ] || return 0
-  git log --reverse --format=%H -S"$1" -- "$plan" 2>/dev/null | while IFS= read -r c; do
+  git log --reverse --format=%H -S"$1" -- $(sb_plan_paths) 2>/dev/null | while IFS= read -r c; do
     if git merge-base --is-ancestor "$since" "$c" 2>/dev/null; then printf '%s\n' "$c"; break; fi
   done
 }
@@ -163,13 +166,13 @@ trap 'rm -f "$out" "$old"' EXIT
 
 # The record counts only as committed: an uncommitted edit could say anything.
 if [ -n "$since" ]; then
-  git show "HEAD:./$plan" > "$old" 2>/dev/null || : > "$old"
+  sb_plan_at HEAD > "$old" || : > "$old"
   if [ "$(LC_ALL=C awk -f "$SB_SCRIPTS/red-record.awk" "$old")" != "$records" ]; then
-    echo "red-status: $gate: the red record in docs/plan.md has uncommitted changes; it counts once committed (the /serial-build:red skill and the scripts that change it commit it)."
+    echo "red-status: $gate: the red record in $plan_red has uncommitted changes; it counts once committed (the /serial-build:red skill and the scripts that change it commit it)."
     exit 1
   fi
 elif git rev-parse -q --verify HEAD >/dev/null 2>&1; then
-  echo "red-status: $gate: docs/plan.md has never been committed; its red record counts once committed, so it can be checked against what the red lane recorded."
+  echo "red-status: $gate: $plan has never been committed; its red record counts once committed, so it can be checked against what the red lane recorded."
   exit 1
 fi
 # Each run as first committed. Run i is judged against the oldest commit, since
@@ -182,14 +185,14 @@ signature() { # signature ROWS RUN: the run line and its finding bullets, in ord
 }
 doctored=
 if [ -n "$since" ]; then
-  history=$(git log --reverse --format=%H -- "$plan" 2>/dev/null | while IFS= read -r c; do
+  history=$(git log --reverse --format=%H -- $(sb_plan_paths) 2>/dev/null | while IFS= read -r c; do
     git merge-base --is-ancestor "$since" "$c" 2>/dev/null && printf '%s\n' "$c"
   done)
   r=1
   while [ "$r" -le "$runs" ]; do
     orig=
     for c in $history; do
-      git show "$c:./$plan" > "$old" 2>/dev/null || continue
+      sb_plan_at "$c" > "$old" || continue
       then_rows=$(LC_ALL=C awk -f "$SB_SCRIPTS/red-record.awk" "$old")
       if [ "$(printf '%s\n' "$then_rows" | grep -c '^RUN')" -ge "$r" ]; then orig=$(signature "$then_rows" "$r"); break; fi
     done

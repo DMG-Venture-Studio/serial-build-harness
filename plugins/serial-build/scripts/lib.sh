@@ -219,6 +219,59 @@ sb_match_any() {
   return 1
 }
 
+# The ledger: the roadmap (gates pending), the plan (the gate in flight), the done record (gates
+# shipped) and the open questions. Every script and hook reads and writes it through the
+# functions below and names no ledger path of its own, so where those four live is decided in
+# one place. There is one layout today, "single": docs/roadmap.md, docs/plan.md, docs/done.md
+# and docs/open.md. Every path printed is relative to the project root, where each script works.
+#
+# Two kinds of path. A "file" is where a script writes (and what a message names). A "view" is
+# what a script reads: a file holding the text in the single-file form every reader parses
+# ("### <gate>" sections and Later lines for the roadmap, "## <slug>" entries for the done
+# record and the open questions, the plan with its "## Demo brief", "## Agent demo" and "## Red"
+# sections). In the single layout a view is the file itself; ask for it again after a write.
+sb_layout() { echo single; }
+# sb_roadmap_file [GATE]: the roadmap; with GATE, where that gate is written out.
+# sb_done_file [GATE]: the done record; with GATE, where its entry is written.
+# sb_open_file [SLUG]: the open questions; with SLUG, where that question is written.
+sb_roadmap_file() { echo docs/roadmap.md; }
+sb_done_file() { echo docs/done.md; }
+sb_open_file() { echo docs/open.md; }
+# sb_plan_file [GATE]: the plan of GATE (default: the gate in flight), which holds its top block:
+# the title, acceptance, tasks, proof, attack list and questions. It exists while the gate is in
+# flight. sb_demo_file and sb_red_file: where that plan's demo sections ("## Demo brief",
+# "## Agent demo") and its red record ("## Red") are written. sb_plan_paths: every file the plan
+# is kept in, one per line, for git (add, log).
+sb_plan_file() { echo docs/plan.md; }
+sb_demo_file() { sb_plan_file "$@"; }
+sb_red_file() { sb_plan_file "$@"; }
+sb_plan_paths() { sb_plan_file "$@"; }
+# The views (above): a file to read, which need not exist.
+sb_roadmap_view() { sb_roadmap_file; }
+sb_done_view() { sb_done_file; }
+sb_open_view() { sb_open_file; }
+sb_plan_view() { sb_plan_file "$@"; }
+# sb_plan_at COMMIT [GATE]: the plan as COMMIT held it, in the form its view has.
+# sb_roadmap_at COMMIT [GATE]: the roadmap as COMMIT held it, in the form its view has, or at
+# least the part that writes GATE out. Each gives status 1, printing nothing, when COMMIT held
+# none. Run from the project root.
+sb_plan_at() { git show "$1:./$(sb_plan_file ${2:+"$2"})" 2>/dev/null; }
+sb_roadmap_at() { git show "$1:./$(sb_roadmap_file)" 2>/dev/null; }
+# sb_plan_added [GATE]: the commit that added the plan in flight; empty when it was never committed.
+sb_plan_added() { git log --diff-filter=A --format=%H -1 -- "$(sb_plan_file "$@")" 2>/dev/null; }
+# sb_active_gate: the gate in flight, from its plan's "# <gate>" line; status 1 when none is.
+sb_active_gate() {
+  _sb_pf=$(sb_plan_file)
+  case "$_sb_pf" in /*) ;; *) _sb_pf="${SB_ROOT:-.}/$_sb_pf" ;; esac
+  [ -f "$_sb_pf" ] && awk '/^# / { print substr($0, 3); exit }' "$_sb_pf"
+}
+# sb_is_done_path REL: REL, a path from the project root, is one only ship-gate.sh writes: the
+# done record.
+sb_is_done_path() { [ "$1" = "$(sb_done_file)" ]; }
+# sb_in_root PATH: a ledger path (relative to the project root, or absolute) as an absolute one,
+# for a function that may run from another folder.
+sb_in_root() { case "$1" in /*) printf '%s\n' "$1" ;; *) printf '%s/%s\n' "${SB_ROOT:-.}" "$1" ;; esac; }
+
 # A per-user, per-project scratch directory for markers and stamps. It lives in
 # the temp directory, never in the project, so nothing needs gitignoring and a
 # reboot only costs one re-run of the checks.
@@ -339,10 +392,11 @@ sb_hooks_on() {
 # sb_roadmap_gate SLUG: true when SLUG is a gate of docs/roadmap.md, as a "### SLUG" section or a
 # "- SLUG: " Later line, outside "## Tooling fixes". Compared as text, never as a pattern.
 sb_roadmap_gate() {
-  [ -f "$SB_ROOT/docs/roadmap.md" ] && awk -v g="$1" '
+  _sb_rv=$(sb_in_root "$(sb_roadmap_view)")
+  [ -f "$_sb_rv" ] && awk -v g="$1" '
     /^## Tooling fixes/ { s = 1; next } /^## / { s = 0 }
     !s && ($0 == "### " g || index($0, "- " g ": ") == 1) { f = 1 }
-    END { exit !f }' "$SB_ROOT/docs/roadmap.md"
+    END { exit !f }' "$_sb_rv"
 }
 
 # The proof marker's path, for SB_ROOT, beside the red lock for the same reason.
@@ -474,7 +528,8 @@ sb_proofs_key() {
 # sb_stage_open NAME [EXCEPT]: the roadmap still holds a gate of the stage NAME, other than the
 # gate EXCEPT.
 sb_stage_open() {
-  [ -f "$SB_ROOT/docs/roadmap.md" ] && awk -v h="## Stage: $1" -v x="${2:-}" '
+  _sb_rv=$(sb_in_root "$(sb_roadmap_view)")
+  [ -f "$_sb_rv" ] && awk -v h="## Stage: $1" -v x="${2:-}" '
     /^(```|~~~)/ { fence = !fence } fence { next }
     /^## / { on = ($0 == h); later = 0; next }
     !on { next }
@@ -482,16 +537,17 @@ sb_stage_open() {
     { t = tolower($0); gsub(/^[ \t*]+/, "", t) }
     t ~ /^later[ \t]*(\([^)]*\))?[ \t]*:/ { later = 1; next } /^#/ { later = 0 }
     later && /^- [a-z0-9][a-z0-9-]*: / { s = substr($0, 3); sub(/:.*/, "", s); if (s != x) f = 1 }
-    END { exit !f }' "$SB_ROOT/docs/roadmap.md"
+    END { exit !f }' "$_sb_rv"
 }
 # sb_stages_owed: the stages whose demo the owner owes, one name per line, in the order their
 # last gates shipped: marked owed in docs/done.md with no demo of the stage recorded after it,
 # and no gate back in the roadmap under the stage (a stage given a new gate waits for that one).
 sb_stages_owed() {
-  [ -f "$SB_ROOT/docs/done.md" ] || return 0
+  _sb_dv=$(sb_in_root "$(sb_done_view)")
+  [ -f "$_sb_dv" ] || return 0
   awk '/^Stage demo owed: / { n = substr($0, 18); if (!(n in o)) ord[++k] = n; o[n] = 1 }
     /^Stage demo: / { o[substr($0, 13)] = 0 }
-    END { for (i = 1; i <= k; i++) if (o[ord[i]]) print ord[i] }' "$SB_ROOT/docs/done.md" |
+    END { for (i = 1; i <= k; i++) if (o[ord[i]]) print ord[i] }' "$_sb_dv" |
   while IFS= read -r _sb_s; do sb_stage_open "$_sb_s" || printf '%s\n' "$_sb_s"; done
 }
 
@@ -605,7 +661,7 @@ sb_task_shapes() {
 # recommendation settles (spend beyond the budget, something destroyed or not undoable, a floor).
 # A list that is there but says neither "none" nor a question that can be read is a "stop" row.
 sb_plan_questions() {
-  awk -v openf="${1:-}" '
+  awk -v openf="${1:-}" -v oname="$(sb_open_file)" '
     function asked(s) { s = tolower(s); gsub(/^[ \t*]+/, "", s); return s ~ /^ask first([:*]|$)/ }
     function clean(s) { gsub(/[*`]/, "", s); gsub(/\t/, " ", s); sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
     function isnone(v) { return tolower(v) ~ /^none([^a-z0-9-]|$)/ }
@@ -660,7 +716,7 @@ sb_plan_questions() {
             x = item[i]; sub(/^[ \t]+/, "", x)
             if (match(x, /^[a-z0-9][a-z0-9-]*/)) { x = substr(x, 1, RLENGTH); if (x in isopen) { found++; row("blocking", x, otext[x]) } }
           }
-          if (!found) print "Q\tblocking\t-\tstop\tit names no question that is open in docs/open.md\t-"
+          if (!found) print "Q\tblocking\t-\tstop\tit names no question that is open in " oname "\t-"
         }
       }
       if (haven) {

@@ -38,7 +38,8 @@ SB_PLUGIN=$(cd "$(dirname "$0")/.." && pwd)
 . "$SB_PLUGIN/scripts/lib.sh"
 SB_ROOT=$(sb_project_root)
 cd "$SB_ROOT" || exit 1
-plan=docs/plan.md
+# The whole plan in flight, read through lib.sh's view of it.
+plan=$(sb_plan_view)
 mode=${1:-list}
 [ $# -gt 0 ] && shift
 

@@ -19,8 +19,8 @@ path=$(sb_get "$input" tool_input.file_path) || path=$(sb_get "$input" tool_inpu
 { sb_load_at "$(sb_hook_root "$path")" && sb_hooks_on; } || exit 0
 rel=$(sb_rel_project "$path")
 
-if [ "$rel" = docs/done.md ]; then
-  printf 'Refusing a hand edit to docs/done.md, the record of shipped gates.\nShip a gate with: sh "%s/scripts/ship-gate.sh" <gate-slug> --accepted "<the owner'"'"'s words, verbatim>"\nMove a gate whose proof fails back to the roadmap with: sh "%s/scripts/ship-gate.sh" --regress <gate-slug> --failed "<the failing output>"\nAny other change to a done entry is the product owner'"'"'s call; ask them.\n' "$SB_PLUGIN" "$SB_PLUGIN" >&2
+if sb_is_done_path "$rel"; then
+  printf 'Refusing a hand edit to %s, the record of shipped gates.\nShip a gate with: sh "%s/scripts/ship-gate.sh" <gate-slug> --accepted "<the owner'"'"'s words, verbatim>"\nMove a gate whose proof fails back to the roadmap with: sh "%s/scripts/ship-gate.sh" --regress <gate-slug> --failed "<the failing output>"\nAny other change to a done entry is the product owner'"'"'s call; ask them.\n' "$rel" "$SB_PLUGIN" "$SB_PLUGIN" >&2
   exit 2
 fi
 

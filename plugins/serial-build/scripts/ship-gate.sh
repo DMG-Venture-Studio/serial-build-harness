@@ -97,7 +97,9 @@ SB_PLUGIN=$(cd "$(dirname "$0")/.." && pwd)
 . "$SB_PLUGIN/scripts/lib.sh"
 SB_ROOT=$(sb_project_root)
 cd "$SB_ROOT" || exit 1
-plan=docs/plan.md done=docs/done.md roadmap=docs/roadmap.md
+# The ledger, by lib.sh: the files written, and the views read.
+plan=$(sb_plan_file) plan_red=$(sb_red_file) planv=$(sb_plan_view)
+done=$(sb_done_file) donev=$(sb_done_view) roadmap=$(sb_roadmap_file) roadmapv=$(sb_roadmap_view)
 today=$(date +%Y-%m-%d)
 TAB=$(printf '\t')
 refuse() { printf 'ship-gate: %s\n' "$1" >&2; exit 1; }
@@ -123,16 +125,16 @@ remove_section() {
 if [ "${1:-}" = --demote ]; then
   slug=${2:-}
   [ "${3:-}" = --owner-said ] && [ -n "${4:-}" ] || refuse 'usage: ship-gate.sh --demote <red-slug> --owner-said "<the owner'"'"'s words>"'
-  [ -f "$plan" ] || refuse "no docs/plan.md"
-  LC_ALL=C awk -f "$SB_SCRIPTS/red-record.awk" "$plan" | awk -F '\t' -v s="$slug" '$1 == "FIND" && $3 == s { f = 1 } END { exit !f }' \
-    || refuse "docs/plan.md records no finding $slug"
+  [ -f "$plan" ] || refuse "no $plan"
+  LC_ALL=C awk -f "$SB_SCRIPTS/red-record.awk" "$planv" | awk -F '\t' -v s="$slug" '$1 == "FIND" && $3 == s { f = 1 } END { exit !f }' \
+    || refuse "$plan_red records no finding $slug"
   line="Demoted $slug: \"$4\""
   awk -v add="$line" '
     /^## Red[[:space:]]*$/ { inred = 1 }
     inred && /^## / && !/^## Red/ { print add; print ""; inred = 0; done = 1 }
     { print }
-    END { if (!done) { print ""; print add } }' "$plan" > "$plan.sb-tmp" && mv "$plan.sb-tmp" "$plan"
-  git add -- "$plan" && git commit -q -m "serial-build: demote $slug" -- "$plan" || refuse "could not commit the demotion"
+    END { if (!done) { print ""; print add } }' "$plan_red" > "$plan_red.sb-tmp" && mv "$plan_red.sb-tmp" "$plan_red"
+  git add -- "$plan_red" && git commit -q -m "serial-build: demote $slug" -- "$plan_red" || refuse "could not commit the demotion"
   echo "ship-gate: $slug demoted on the owner's word and committed; it no longer blocks the gate, and its test is not part of the proof."
   exit 0
 fi
@@ -141,9 +143,9 @@ if [ "${1:-}" = --regress ]; then
   slug=${2:-}
   [ "${3:-}" = --failed ] && [ -n "${4:-}" ] || refuse 'usage: ship-gate.sh --regress <gate-slug> --failed "<the failing output>"'
   failed=$4
-  [ -f "$done" ] && grep -qx "## $slug" "$done" || refuse "docs/done.md has no entry \"## $slug\""
-  [ -f "$roadmap" ] || refuse "no docs/roadmap.md to move $slug back to"
-  entry=$(awk -v h="## $slug" '$0 == h { on = 1; next } on && /^## / { exit } on' "$done")
+  [ -f "$donev" ] && grep -qx "## $slug" "$donev" || refuse "$done has no entry \"## $slug\""
+  [ -f "$roadmap" ] || refuse "no $roadmap to move $slug back to"
+  entry=$(awk -v h="## $slug" '$0 == h { on = 1; next } on && /^## / { exit } on' "$donev")
   accepted=$(printf '%s\n' "$entry" | sed -n 's/^Accepted: //p' | head -n 1)
   src="regression-$slug"
   k=1
@@ -187,7 +189,7 @@ EOF
   rm -f "$roadmap.sb-gate"
   if ! grep -qx "### $slug" "$roadmap"; then
     mv "$roadmap.sb-before" "$roadmap"
-    refuse "could not place $slug in docs/roadmap.md, so its done entry is left as it was"
+    refuse "could not place $slug in $roadmap, so its done entry is left as it was"
   fi
   rm -f "$roadmap.sb-before"
   mkdir -p docs/decisions/sources
@@ -216,7 +218,7 @@ if [ "${1:-}" = --stage-demo ]; then
   for f in docs/decisions/sources/stage-demo-"$sslug"-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*.md; do
     [ -f "$f" ] || continue
     b=${f##*/}; b=${b%.md}
-    grep -qF -- "\`$b\`" "$done" || brief=$b
+    grep -qF -- "\`$b\`" "$donev" || brief=$b
   done
   [ -n "$brief" ] || refuse "no brief for the demo of the stage \"$stage\" is filed (docs/decisions/sources/stage-demo-$sslug-<date>.md, one no earlier demo used); /serial-build:demo-brief stage $stage writes it from the stage's shipped gates, and the owner runs that"
   # The gates the demo covers: those shipped from the stage since its last recorded demo.
@@ -224,9 +226,9 @@ if [ "${1:-}" = --stage-demo ]; then
     /^## / { g = substr($0, 4); next }
     $0 == "Stage demo: " st { n = 0; next }
     $0 == "Stage: " st { list[++n] = g }
-    END { for (i = 1; i <= n; i++) printf "%s%s", (i > 1 ? ", " : ""), list[i] }' "$done")
+    END { for (i = 1; i <= n; i++) printf "%s%s", (i > 1 ? ", " : ""), list[i] }' "$donev")
   eslug="stage-demo-$sslug" k=1
-  while grep -qx "## $eslug" "$done"; do k=$((k + 1)); eslug="stage-demo-$sslug-$k"; done
+  while grep -qx "## $eslug" "$donev"; do k=$((k + 1)); eslug="stage-demo-$sslug-$k"; done
   owner=; sb_load_config && owner=$(sb_get "$SB_CFG" owner.name) || owner=
   entryf=$(mktemp "${TMPDIR:-/tmp}/sb-entry.XXXXXX") || exit 1
   trap 'rm -f "$entryf"' EXIT
@@ -246,7 +248,7 @@ if [ "${1:-}" = --stage-demo ]; then
     cat "$entryf"
     printf '\n<!-- ship-gate %s -->\n' "$sum"
   } >> "$done"
-  echo "ship-gate: the owner's demo of the stage $stage is recorded in docs/done.md as $eslug, citing the brief $brief."
+  echo "ship-gate: the owner's demo of the stage $stage is recorded in $done as $eslug, citing the brief $brief."
   if ! canon=$(sh "$SB_PLUGIN/scripts/check-canon.sh" "$SB_ROOT"); then
     printf '%s\n' "$canon"
     echo "ship-gate: warning: the stage's demo is recorded, but the canon check above fails; fix the docs it names (the record itself is done and must not be repeated)."
@@ -259,7 +261,7 @@ if [ "${1:-}" = --retire-proof ]; then
   [ -n "$slug" ] && [ -n "$cmd" ] && [ "${4:-}" = --decision ] && [ -n "${5:-}" ] && [ "${6:-}" = --owner-said ] && [ -n "${7:-}" ] \
     || refuse 'usage: ship-gate.sh --retire-proof <gate-slug> "<proof command>" --decision <decision-slug> --owner-said "<the owner'"'"'s words, verbatim>"'
   dec=$5 said=$7
-  [ -f "$done" ] && grep -qx "## $slug" "$done" || refuse "docs/done.md has no entry \"## $slug\""
+  [ -f "$donev" ] && grep -qx "## $slug" "$donev" || refuse "$done has no entry \"## $slug\""
   record=$(ls docs/decisions/[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]-"$dec".md 2>/dev/null | head -n 1)
   [ -n "$record" ] || refuse "no decision record docs/decisions/<date>-$dec.md; a proof is retired only for a reason the owner can read, so record the decision first (through /serial-build:intake)"
   git ls-files --error-unmatch -- "$record" >/dev/null 2>&1 && git diff --quiet HEAD -- "$record" \
@@ -270,8 +272,8 @@ if [ "${1:-}" = --retire-proof ]; then
     $0 == h { on = 1; print; next }
     on && /^<!-- ship-gate [0-9-]+ -->$/ { exit }
     on && !NF { held = held "\n"; next }
-    on { printf "%s%s\n", held, $0; held = "" }' "$done")
-  sum=$(awk -v h="## $slug" '$0 == h { on = 1; next } on && /^<!-- ship-gate [0-9-]+ -->$/ { print $3; exit } on && /^## / { exit }' "$done")
+    on { printf "%s%s\n", held, $0; held = "" }' "$donev")
+  sum=$(awk -v h="## $slug" '$0 == h { on = 1; next } on && /^<!-- ship-gate [0-9-]+ -->$/ { print $3; exit } on && /^## / { exit }' "$donev")
   [ -n "$sum" ] && [ "$(printf '%s\n' "$entry" | cksum | awk '{print $1 "-" $2}')" = "$sum" ] \
     || refuse "the done entry $slug is not as ship-gate.sh wrote it, so nothing is retired from it; that is the owner's call"
   proof=$(printf '%s\n' "$entry" | awk '/^Proof:/ { on = 1; next } on && /^    / { print substr($0, 5); next } on && NF { exit }')
@@ -311,18 +313,18 @@ if [ "${1:-}" = --retire-proof ]; then
     skip && /^<!-- ship-gate [0-9-]+ -->$/ { skip = 0; next }
     !skip' "$done" > "$done.sb-tmp" && mv "$done.sb-tmp" "$done"
   git add -- "$done" "docs/decisions/sources/$src.md" && git commit -q -m "serial-build: retire proof $slug" -- "$done" "docs/decisions/sources/$src.md" \
-    || refuse "the entry is rewritten but could not be committed; commit docs/done.md and the source yourself"
+    || refuse "the entry is rewritten but could not be committed; commit $done and the source yourself"
   echo "ship-gate: \`$cmd\` is retired from $slug's proof (See \`$dec\`); the old entry is filed as the decision source $src. The handoff no longer re-runs it."
   # The active plan may run the same test files; deleting them would fail its
   # handoff with no hint why, so name each line that does.
-  if [ -f docs/plan.md ]; then
-    planproof=$(awk '/^## / { exit } /^Proof/ { on = 1; next } on && /^(    |\t)/ { print; next } on && NF { exit }' docs/plan.md)
+  if [ -f "$plan" ]; then
+    planproof=$(awk '/^## / { exit } /^Proof/ { on = 1; next } on && /^(    |\t)/ { print; next } on && NF { exit }' "$plan")
     set -f
     for w in $cmd; do
       w=${w%%::*}
       [ -f "$w" ] || continue
       hits=$(printf '%s\n' "$planproof" | grep -F -- "$w")
-      [ -n "$hits" ] && printf 'ship-gate: warning: the active plan'"'"'s Proof block still runs %s:\n%s\nDrop it from docs/plan.md before deleting %s, or the active gate'"'"'s handoff fails.\n' "$w" "$hits" "$w" >&2
+      [ -n "$hits" ] && printf 'ship-gate: warning: the active plan'"'"'s Proof block still runs %s:\n%s\nDrop it from %s before deleting %s, or the active gate'"'"'s handoff fails.\n' "$w" "$hits" "$plan" "$w" >&2
     done
     set +f
   fi
@@ -332,9 +334,9 @@ fi
 slug=${1:-}
 [ "${2:-}" = --accepted ] && [ -n "${3:-}" ] || refuse 'usage: ship-gate.sh <gate-slug> --accepted "<the owner'"'"'s words, verbatim>"'
 accepted=$3
-[ -f "$plan" ] || refuse "no docs/plan.md, so no gate in flight"
+[ -f "$plan" ] || refuse "no $plan, so no gate in flight"
 active=$(awk '/^# /{print substr($0, 3); exit}' "$plan")
-[ "$active" = "$slug" ] || refuse "docs/plan.md is the plan for $active, not $slug"
+[ "$active" = "$slug" ] || refuse "$plan is the plan for $active, not $slug"
 # A build changed what only the owner decides and nobody has said the owner read it: the driver
 # lets the red lane and the demo go on meanwhile. Only the standing order, accepting a gate whose
 # plan says Demo by: agent on its proofs, ships with such changes, and only those that hold
@@ -363,18 +365,18 @@ proofs=$(sb_plan_proofs < "$plan")
 manual=$(awk '/^## / { exit } /^Manual:/ { on = 1 } on && !NF { exit } on' "$plan")
 # The recommendations the driver took at the plan's approval under a standing order (advance.sh).
 taken=$(awk '/^## / { exit } /^Taken: /' "$plan")
-[ -n "$proofs$manual" ] || refuse "docs/plan.md has no Proof block (indented commands under a line starting \"Proof\") and no Manual: line; done needs a proof that can be re-run"
+[ -n "$proofs$manual" ] || refuse "$plan has no Proof block (indented commands under a line starting \"Proof\") and no Manual: line; done needs a proof that can be re-run"
 
-records=$(LC_ALL=C awk -f "$SB_SCRIPTS/red-record.awk" "$plan")
+records=$(LC_ALL=C awk -f "$SB_SCRIPTS/red-record.awk" "$planv")
 rows() { printf '%s\n' "$records" | awk -F '\t' -v k="$1" '$1 == k'; }
 demoted_slugs=$(rows DEMOTE | cut -f 2)
 is_demoted() { printf '%s\n' "$demoted_slugs" | grep -qx "$1"; }
 # The proofs: the plan's, and each finding's reproduce command, less those that only run the
 # finding's own test file the way the project's suite does (red-status.sh ran them just above).
 sb_load_config || SB_CFG=
-suite_slugs=$(sb_red_repros "$plan" | awk -F '\t' '$2 == "suite" { print $1 }')
+suite_slugs=$(sb_red_repros "$planv" | awk -F '\t' '$2 == "suite" { print $1 }')
 in_suite() { printf '%s\n' "$suite_slugs" | grep -qx "$1"; }
-all=$(sb_gate_proofs "$plan")
+all=$(sb_gate_proofs "$planv")
 out=$(mktemp "${TMPDIR:-/tmp}/sb-ship.XXXXXX") || exit 1
 entryf=$(mktemp "${TMPDIR:-/tmp}/sb-entry.XXXXXX") || exit 1
 trap 'sb_proof_release; rm -f "$out" "$entryf"' EXIT
@@ -445,7 +447,7 @@ plansrc="plan-$slug-$today" k=1
 while [ -e "docs/decisions/sources/$plansrc.md" ]; do k=$((k + 1)); plansrc="plan-$slug-$today-$k"; done
 
 # The stage the gate sat under, so a tracker mirroring the ledger keeps a shipped gate's parent.
-stage=$(awk -v h="### $slug" '/^## / { s = "" } /^## Stage: / { s = substr($0, 11) } $0 == h { print s; exit }' "$roadmap")
+stage=$(awk -v h="### $slug" '/^## / { s = "" } /^## Stage: / { s = substr($0, 11) } $0 == h { print s; exit }' "$roadmapv")
 # The last gate of its stage: the owner owes one demo of the whole stage (lib.sh, sb_stages_owed).
 stage_owed=
 [ -n "$stage" ] && [ "$stage" != regressions ] && ! sb_stage_open "$stage" "$slug" && stage_owed=$stage
@@ -458,7 +460,7 @@ summary=$(awk -v h="### $slug" '
   on && !b && tolower(t) ~ /^builds[*]*:/ { sub(/^[^:]*:[* \t]*/, "", t); b = t; inb = 1; next }
   inb && NF { b = b " " $0; next }
   inb { exit }
-  END { gsub(/[ \t]+/, " ", b); if (match(b, /[.?!]( |$)/)) b = substr(b, 1, RSTART); print b }' "$roadmap")
+  END { gsub(/[ \t]+/, " ", b); if (match(b, /[.?!]( |$)/)) b = substr(b, 1, RSTART); print b }' "$roadmapv")
 # Who accepted it: the owner, in their own session, or through their standing order.
 owner=; sb_load_config && owner=$(sb_get "$SB_CFG" owner.name) || owner=
 case "$accepted" in
@@ -514,11 +516,11 @@ rm -f "$(sb_proofs_record)"
 unticked=$(sb_unticked < "$plan" | grep -v 'serial-build:red' | sed 's/^/- [ ] /')
 mkdir -p docs/decisions/sources
 if { printf '# Source: the plan for %s, as shipped\n\nFiled %s by ship-gate.sh when the gate shipped. The plan as it stood, verbatim: its tasks, its demo brief, and the red lane'"'"'s record.\n\n---\n\n' "$slug" "$today"
-     cat "$plan"; } > "docs/decisions/sources/$plansrc.md"; then
-  rm -f "$plan"
-  echo "ship-gate: $slug moved to docs/done.md; its plan is filed as the decision source $plansrc, and docs/plan.md is removed."
+     cat "$planv"; } > "docs/decisions/sources/$plansrc.md"; then
+  sb_plan_paths | while IFS= read -r f; do rm -f "$f"; done
+  echo "ship-gate: $slug moved to $done; its plan is filed as the decision source $plansrc, and $plan is removed."
 else
-  echo "ship-gate: warning: $slug moved to docs/done.md, but its plan could not be filed as docs/decisions/sources/$plansrc.md, so docs/plan.md is left in place; file it there by hand, then remove it."
+  echo "ship-gate: warning: $slug moved to $done, but its plan could not be filed as docs/decisions/sources/$plansrc.md, so $plan is left in place; file it there by hand, then remove it."
 fi
 if [ -n "$unticked" ]; then
   printf 'ship-gate: these tasks were not ticked; file each still-relevant one as a roadmap gate through /serial-build:intake:\n%s\n' "$unticked"

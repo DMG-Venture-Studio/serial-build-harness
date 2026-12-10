@@ -34,11 +34,11 @@ cd "$SB_ROOT" || exit 1
 if [ -n "$out" ]; then
   sb_outside_project "$out" || refuse "--out must be an absolute path outside the project, its repository, and .git: $out"
 fi
-plan=docs/plan.md
-[ -f "$plan" ] || refuse "no docs/plan.md, so no gate to pack for"
-gate=$(awk '/^# /{print substr($0, 3); exit}' "$plan")
-since=$(git log --diff-filter=A --format=%H -1 -- "$plan" 2>/dev/null)
-[ -n "$since" ] || refuse "docs/plan.md has never been committed"
+plan=$(sb_plan_file)
+[ -f "$plan" ] || refuse "no $plan, so no gate to pack for"
+gate=$(sb_active_gate)
+since=$(sb_plan_added)
+[ -n "$since" ] || refuse "$plan has never been committed"
 
 lanekey=
 if [ -n "$lane" ]; then

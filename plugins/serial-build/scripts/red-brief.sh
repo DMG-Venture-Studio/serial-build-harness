@@ -56,9 +56,10 @@ done
 sb_load_config || refuse "no usable .claude/serial-build.json"
 cd "$SB_ROOT" || exit 1
 sb_outside_project "$out/brief.md" || refuse "--out must be an absolute folder outside the project, its repository, and .git: $out"
-plan=docs/plan.md
-[ -f "$plan" ] || refuse "no docs/plan.md, so no gate to brief"
-gate=$(awk '/^# /{print substr($0, 3); exit}' "$plan")
+# The ledger, by lib.sh: the plan (its top block), and the view the whole plan is read from.
+plan=$(sb_plan_file) planv=$(sb_plan_view)
+[ -f "$plan" ] || refuse "no $plan, so no gate to brief"
+gate=$(sb_active_gate)
 [ "$(sb_count "$SB_CFG" red.test_paths)" -gt 0 ] || refuse "no red.test_paths in .claude/serial-build.json"
 # The threat model, read before anything is written, so a broken one writes nothing.
 tmv=$(sb_get "$SB_CFG" threat_model) || tmv=
@@ -102,7 +103,8 @@ acceptance=$(top | awk '/^Acceptance: / { on = 1; s = substr($0, 13); next } on 
 # whole; or nothing when it says none.
 supporting=$(top | awk '/^Supporting/ { on = 1 } on && (!NF || /^- \[/) { exit } on && /^- / { list = 1 } on { b = b $0 "\n"; if (!list) h = h $0 "\n" } END { if (h !~ /(:|\|)[[:space:]]*none\.?[[:space:]]*\n$/) printf "%s", b }')
 proof=$(top | awk '/^Proof/ { on = 1; next } on && /^(    |\t)/ { print; next } on && NF { exit }')
-section=$( [ -f docs/roadmap.md ] && awk -v h="### $gate" '$0 == h { on = 1; next } on && (/^(#|##|###) / || /^Later:/) { exit } on' docs/roadmap.md)
+roadmapv=$(sb_roadmap_view)
+section=$( [ -f "$roadmapv" ] && awk -v h="### $gate" '$0 == h { on = 1; next } on && (/^(#|##|###) / || /^Later:/) { exit } on' "$roadmapv")
 paths=$(k=0; m=$(sb_count "$SB_CFG" red.test_paths); while [ "$k" -lt "$m" ]; do printf '`%s` ' "$(sb_get "$SB_CFG" "red.test_paths.$k")"; k=$((k + 1)); done)
 tc=$(sb_get "$SB_CFG" red.test_command) || tc=
 form=$(awk '/^## Output/ { on = 1; next } on && /^```/ { fence = !fence } on && !fence && /^## / { exit } on' "$SB_PLUGIN/agents/red-breaker.md")
@@ -163,9 +165,9 @@ form=$(awk '/^## Output/ { on = 1; next } on && /^```/ { fence = !fence } on && 
       echo
       printf '%s\n\n' "${tried:-- (the plan lists none)}" ;;
     delta)
-      redc=$(git log -1 --format=%H --grep='^Red: ' -- "$plan" 2>/dev/null)
-      lastrun=$(LC_ALL=C awk -f "$SB_SCRIPTS/red-record.awk" "$plan" | awk -F '\t' '$1 == "RUN" { n = $2 } END { print n + 0 }')
-      if awk '/^Red run:/ { last = $0 } END { exit !(last ~ / Partial run\./) }' "$plan"; then
+      redc=$(git log -1 --format=%H --grep='^Red: ' -- $(sb_plan_paths) 2>/dev/null)
+      lastrun=$(LC_ALL=C awk -f "$SB_SCRIPTS/red-record.awk" "$planv" | awk -F '\t' '$1 == "RUN" { n = $2 } END { print n + 0 }')
+      if awk '/^Red run:/ { last = $0 } END { exit !(last ~ / Partial run\./) }' "$planv"; then
         echo "## The run before handoff, after a partial run"
         echo
         echo "The last run was a partial run, on the slices finished then. Everything built or changed since is yours to attack in full, as a first run would: neighbours, boundaries, order and repetition, the environment. Also attack what the fixes of the partial run's findings made newly possible. Attempt every attack on this list that the partial run marked not yet built, and go past it."
@@ -180,7 +182,7 @@ form=$(awk '/^## Output/ { on = 1; next } on && /^```/ { fence = !fence } on && 
       echo "How a failure is worded goes under \"## For intake, not findings\", never under Findings."
       echo
       # A run the project moved under names the commit it attacked; what differs from it is still unattacked.
-      cutc=$(awk '/^Red run:/ { last = $0 } END { if (last ~ / Code moved while it ran/ && match(last, /Cut from `[0-9a-f]+`/)) print substr(last, RSTART + 10, RLENGTH - 11) }' "$plan")
+      cutc=$(awk '/^Red run:/ { last = $0 } END { if (last ~ / Code moved while it ran/ && match(last, /Cut from `[0-9a-f]+`/)) print substr(last, RSTART + 10, RLENGTH - 11) }' "$planv")
       if [ -n "$cutc" ] && git cat-file -e "$cutc^{commit}" 2>/dev/null; then
         unatt=$(sb_tracked_changes "$cutc" | grep -v '^docs/' | head -n 60)
         if [ -n "$unatt" ]; then
@@ -192,7 +194,7 @@ form=$(awk '/^## Output/ { on = 1; next } on && /^```/ { fence = !fence } on && 
         git log --format='- %h %s' "$redc..HEAD" -- . | head -n 40
         echo
       fi
-      found=$(LC_ALL=C awk -f "$SB_SCRIPTS/red-record.awk" "$plan" | awk -F '\t' -v r="$lastrun" '$1 == "FIND" && $2 == r { print $6 }')
+      found=$(LC_ALL=C awk -f "$SB_SCRIPTS/red-record.awk" "$planv" | awk -F '\t' -v r="$lastrun" '$1 == "FIND" && $2 == r { print $6 }')
       if [ -n "$found" ]; then
         echo "The last run's findings, which those commits fix:"
         echo

@@ -26,7 +26,9 @@ SB_PLUGIN=$(cd "$(dirname "$0")/.." && pwd)
 . "$SB_PLUGIN/scripts/lib.sh"
 SB_ROOT=$(sb_project_root)
 cd "$SB_ROOT" || exit 1
-plan=docs/plan.md
+# The ledger, by lib.sh: the plan (its top block), where its red record is written, and the view
+# the whole plan is read from.
+plan=$(sb_plan_file) plan_red=$(sb_red_file) planv=$(sb_plan_view)
 refuse() { printf 'red-repin: %s\n' "$1" >&2; exit 1; }
 
 slugs=
@@ -34,8 +36,8 @@ while [ $# -gt 0 ] && [ "$1" != --source ]; do slugs="$slugs $1"; shift; done
 [ -n "$slugs" ] && [ "${1:-}" = --source ] && [ -n "${2:-}" ] || refuse "usage: red-repin.sh <red-slug>... --source <slug of the red-breaker agent's confirmation>"
 src=$2
 [ -f "docs/decisions/sources/$src.md" ] || refuse "docs/decisions/sources/$src.md does not exist; file the red-breaker agent's confirmation there first"
-[ -f "$plan" ] || refuse "no docs/plan.md"
-since=$(git log --diff-filter=A --format=%H -1 -- "$plan" 2>/dev/null)
+[ -f "$plan" ] || refuse "no $plan"
+since=$(sb_plan_added)
 prefix=$(git rev-parse --show-prefix)
 links=
 [ -f .claude/settings.json ] && links=$(sb_flatten < .claude/settings.json 2>/dev/null)
@@ -44,14 +46,14 @@ trap 'for t in $tmps; do git worktree remove --force "$t" >/dev/null 2>&1; rm -f
 
 lines= paths=
 for slug in $slugs; do
-  row=$(LC_ALL=C awk -f "$SB_SCRIPTS/red-record.awk" "$plan" | awk -F '\t' -v s="$slug" '$1 == "FIND" && $3 == s { t = $4; c = $5 } END { if (t != "") print t "\t" c }')
-  [ -n "$row" ] || refuse "docs/plan.md records no finding $slug"
+  row=$(LC_ALL=C awk -f "$SB_SCRIPTS/red-record.awk" "$planv" | awk -F '\t' -v s="$slug" '$1 == "FIND" && $3 == s { t = $4; c = $5 } END { if (t != "") print t "\t" c }')
+  [ -n "$row" ] || refuse "$plan_red records no finding $slug"
   test=$(printf '%s' "$row" | cut -f 1)
   cmd=$(printf '%s' "$row" | cut -f 2)
   path=${test%@*}
   [ -f "$path" ] || refuse "the test $path does not exist"
   [ "$cmd" != - ] || refuse "$slug has no Reproduce command"
-  red=$(git log --reverse --format=%H -S"- $slug:" -- "$plan" 2>/dev/null | while IFS= read -r c; do
+  red=$(git log --reverse --format=%H -S"- $slug:" -- $(sb_plan_paths) 2>/dev/null | while IFS= read -r c; do
     if git merge-base --is-ancestor "$since" "$c" 2>/dev/null; then printf '%s\n' "$c"; break; fi
   done)
   [ -n "$red" ] || refuse "no commit recorded $slug; commit the red run first"
@@ -79,16 +81,16 @@ for slug in $slugs; do
 "
 done
 
-printf '%s' "$lines" > "$plan.sb-add"
-awk -v f="$plan.sb-add" '
+printf '%s' "$lines" > "$plan_red.sb-add"
+awk -v f="$plan_red.sb-add" '
   function add(   l) { while ((getline l < f) > 0) print l }
   /^## Red[[:space:]]*$/ { inred = 1 }
   inred && /^## / && !/^## Red/ { add(); print ""; inred = 0; done = 1 }
   { print }
-  END { if (!done) { print ""; add() } }' "$plan" > "$plan.sb-tmp" && mv "$plan.sb-tmp" "$plan"
-rm -f "$plan.sb-add"
+  END { if (!done) { print ""; add() } }' "$plan_red" > "$plan_red.sb-tmp" && mv "$plan_red.sb-tmp" "$plan_red"
+rm -f "$plan_red.sb-add"
 names=$(printf '%s' "$slugs" | sed 's/^ //')
-set -- "$plan"
+set -- "$plan_red"
 while IFS= read -r p; do [ -n "$p" ] && set -- "$@" "$p"; done <<EOF
 $(printf '%s' "$paths" | sort -u)
 EOF

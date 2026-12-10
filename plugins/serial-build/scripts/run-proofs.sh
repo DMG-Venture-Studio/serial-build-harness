@@ -36,7 +36,8 @@ SB_PLUGIN=$(cd "$(dirname "$0")/.." && pwd)
 . "$SB_PLUGIN/scripts/lib.sh"
 SB_ROOT=$(sb_project_root)
 cd "$SB_ROOT" || exit 1
-done=docs/done.md
+# The ledger, by lib.sh: the done record as a message names it, and the view read.
+done=$(sb_done_file) donev=$(sb_done_view)
 TAB=$(printf '\t')
 
 if [ "${1:-}" = --clear ]; then
@@ -52,21 +53,21 @@ fi
 
 # --plan: the gate in flight and its proofs, as ship-gate.sh reads them. The old record goes
 # first, whatever this run comes to.
-plan=docs/plan.md planned= pgate= pcmds=
+plan=$(sb_plan_file) planned= pgate= pcmds=
 if [ "${1:-}" = --plan ]; then
   rm -f "$(sb_proofs_record)"
   if [ -f "$plan" ]; then
     sb_load_config || SB_CFG=
     planned=1
-    pgate=$(awk '/^# /{print substr($0, 3); exit}' "$plan")
-    pcmds=$(sb_gate_proofs "$plan")
+    pgate=$(sb_active_gate)
+    pcmds=$(sb_gate_proofs "$(sb_plan_view)")
   else
     echo "run-proofs: no $plan, so no gate is in flight; only the shipped gates' proofs are re-run"
   fi
 fi
 
 rows=
-if [ -f "$done" ]; then
+if [ -f "$donev" ]; then
   # One row per command: gate, then the command or MANUAL. A gate with neither is
   # listed with NONE, so a done entry with nothing to re-run is not passed over.
   rows=$(awk -v tab="$TAB" '
@@ -77,7 +78,7 @@ if [ -f "$done" ]; then
     /^Manual:/ { print gate tab "MANUAL"; any = 1; on = 0; next }
     on && /^    / { print gate tab substr($0, 5); any = 1; next }
     on && NF { on = 0 }
-    END { flush() }' "$done")
+    END { flush() }' "$donev")
   [ -n "$rows" ] || echo "run-proofs: $done holds no shipped gate"
 else
   echo "run-proofs: no $done, so nothing has shipped and there is nothing to re-run"
