@@ -12,6 +12,8 @@ cd "$root" || exit 1
 SB_ROOT=$(pwd)
 docs=docs
 # The ledger, by lib.sh: each file as a message names it, and the view each check reads.
+sb_layout > /dev/null
+files=; sb_files_layout && files=1
 roadmap=$(sb_roadmap_file) roadmapv=$(sb_roadmap_view) done=$(sb_done_file) donev=$(sb_done_view)
 open=$(sb_open_file) openv=$(sb_open_view) plan=$(sb_plan_file) planv=$(sb_plan_view)
 failed=0
@@ -33,7 +35,7 @@ done
 report "every standing doc exists" "$(printf '%s' "${missing:-}" | sed '/^$/d')"
 
 # Roadmap gates carry the full section set, and every demo has the owner's break step.
-problems=$([ -f "$roadmapv" ] && awk -v file="$roadmap" '
+gate_awk='
   function flush(   i) {
     if (gate == "") return
     for (i = 1; i <= nlab; i++) if (!(lab[i] in seen)) printf "%s:%d gate %s has no \"%s:\" section\n", file, line, gate, lab[i]
@@ -46,11 +48,113 @@ problems=$([ -f "$roadmapv" ] && awk -v file="$roadmap" '
     for (i = 1; i <= nlab; i++) if (index($0, lab[i] ":") == 1) seen[lab[i]] = 1
     if (index($0, "Break it:") > 0) brk = 1
   }
-  END { flush() }' "$roadmapv")
+  END { flush() }'
+if [ -z "$files" ]; then
+  problems=$([ -f "$roadmapv" ] && awk -v file="$roadmap" "$gate_awk" "$roadmapv")
+else
+  # One file per written-out gate, each checked where it is, so a problem names its own file;
+  # then any gate the index itself still writes out.
+  problems=$( { for f in "$docs"/roadmap/*.md; do
+      [ -f "$f" ] || continue
+      g=${f##*/}; g=${g%.md}
+      { printf '### %s\n' "$g"; sed 1d "$f"; } | awk -v file="$f" "$gate_awk"
+    done
+    [ -f "$roadmap" ] && awk -v file="$roadmap" "$gate_awk" "$roadmap"; } | sed '/^$/d')
+fi
 report "every roadmap gate has Builds, Demo (with a Break it: step), Depends on, Decided, Decide by proof, Open, QA, Tried to break, Acceptance" "$problems"
 
+if [ -n "$files" ]; then
+  # A file is named after what it holds, and the roadmap's index knows every written-out gate.
+  indexed=$([ -f "$roadmap" ] && awk '
+    { sub(/\r$/, "") } /^(```|~~~)/ { fence = !fence; next } fence { next }
+    /^## / { later = 0; skip = /^## Tooling fixes/; next } skip { next } /^#/ { later = 0; next }
+    { t = tolower($0); gsub(/^[ \t*]+/, "", t) } t ~ /^later[ \t]*(\([^)]*\))?[ \t]*:/ { later = 1; next }
+    later && /^- [a-z0-9][a-z0-9-]*: / { s = substr($0, 3); sub(/:.*/, "", s); print s }' "$roadmap")
+  problems=$( {
+    for f in "$docs"/roadmap/*.md; do
+      [ -f "$f" ] || continue
+      g=${f##*/}; g=${g%.md}
+      [ "$(head -n 1 "$f")" = "# $g" ] || printf '%s:1 the first line must be "# %s", the gate the file is named after\n' "$f" "$g"
+      printf '%s\n' "$indexed" | grep -qxF -- "$g" || grep -q '^Stage: regressions[[:space:]]*$' "$f" \
+        || printf '%s: the gate %s has no line in the index of %s, so it belongs to no stage; add "- %s: <one sentence>" under its stage'"'"'s Later: list\n' "$f" "$g" "$roadmap" "$g"
+    done
+    # A gate's "Filed as:" line (the issue it was filed as) goes with the gate into its file when
+    # it is written out: the one left under its index line is read by nothing.
+    [ -f "$roadmap" ] && awk -v file="$roadmap" -v dir="$docs/roadmap" '
+      { sub(/\r$/, "") } /^(```|~~~)/ { fence = !fence; next } fence { next }
+      /^- [a-z0-9][a-z0-9-]*: / { g = substr($0, 3); sub(/:.*/, "", g); next }
+      /^[ \t]+Filed as: / && g != "" { f = dir "/" g ".md"; if ((getline l < f) >= 0) { close(f); printf "%s:%d the gate %s is written out in %s, so its \"Filed as:\" line belongs there, on a line of its own; under the index line nothing reads it\n", file, NR, g, f } next }
+      /[^ \t]/ { g = "" }' "$roadmap"
+    for f in "$docs"/done/*.md; do
+      [ -f "$f" ] || continue
+      g=${f##*/}; g=${g%.md}
+      [ "$(head -n 1 "$f")" = "## $g" ] || printf '%s:1 the first line must be "## %s", the entry the file is named after\n' "$f" "$g"
+      [ "$(grep -c '^## ' "$f")" -le 1 ] || printf '%s holds more than one entry; a file holds one\n' "$f"
+    done
+    for f in "$docs"/open/*.md; do
+      [ -f "$f" ] || continue
+      g=${f##*/}; g=${g%.md}
+      [ "$(head -n 1 "$f")" = "# $g" ] || printf '%s:1 the first line must be "# %s", the question the file is named after\n' "$f" "$g"
+    done
+    for f in "$docs"/plan/*.md; do
+      [ -f "$f" ] || continue
+      case "$f" in (*.demo.md|*.red.md) [ -f "${f%.*.md}.md" ] || printf '%s belongs to no plan: there is no %s\n' "$f" "${f%.*.md}.md" ;; esac
+    done; } | sed '/^$/d')
+  report "every file of the ledger is named after the one gate, entry or question it holds" "$problems"
+
+  # The cap. A written-out gate and a plan are what a session must read whole, so each stays
+  # under the cap ("ledger.gate_bytes", 12,000 bytes unless set). One already over it (moved
+  # as it was by the migration, say) may stay while it does not grow: it fails only when it is
+  # new or larger than the default branch has it. What scripts add to (the demo sections, the
+  # red record, a done entry) is reported, never refused.
+  cap=$(sb_gate_bytes)
+  base=
+  if git rev-parse -q --verify HEAD >/dev/null 2>&1; then
+    def=$(git symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null) || def=
+    for d in "$def" origin/main origin/master main master; do
+      [ -n "$d" ] && git rev-parse -q --verify "$d^{commit}" >/dev/null 2>&1 && { base=$(git merge-base HEAD "$d" 2>/dev/null) && break; }
+    done
+    [ -n "$base" ] || base=$(git rev-parse HEAD)
+  fi
+  size() { wc -c < "$1" | tr -d ' '; }
+  problems= notes=
+  for f in "$docs"/roadmap/*.md "$docs"/plan/*.md; do
+    [ -f "$f" ] || continue
+    case "$f" in (*.demo.md|*.red.md) continue ;; esac
+    n=$(size "$f"); [ "$n" -gt "$cap" ] || continue
+    was=
+    [ -n "$base" ] && was=$(git cat-file -s "$base:./$f" 2>/dev/null) || was=
+    # A gate the default branch still writes out in the roadmap itself (it was moved to its file
+    # on this branch, by the migration) is as large as its section there.
+    case "$f" in ("$docs"/roadmap/*)
+      if [ -z "$was" ] && [ -n "$base" ]; then
+        g=${f##*/}; g=${g%.md}
+        was=$(git show "$base:./$roadmap" 2>/dev/null | LC_ALL=C awk -v h="### $g" '
+          { t = $0; sub(/\r$/, "", t) }
+          on && t ~ /^(```|~~~)/ { fence = !fence }
+          on && !fence && (t ~ /^##+ / || tolower(t) ~ /^[ \t*]*later[ \t]*(\([^)]*\))?[ \t]*:/) { exit }
+          t == h && !on { on = 1 }
+          on { n++; len[n] = length($0) + 1; if (t ~ /[^ \t]/) last = n }
+          END { for (i = 1; i <= last; i++) b += len[i]; if (last) print b }')
+      fi ;;
+    esac
+    if [ -z "$was" ]; then problems="$problems$f is $n bytes, over the cap of $cap for a gate file; cut it, or split the gate
+"
+    elif [ "$n" -gt "$was" ]; then problems="$problems$f is $n bytes, over the cap of $cap, and grew from $was; a file already over the cap may only shrink
+"
+    else notes="$notes$f ($n bytes); "; fi
+  done
+  report "no written-out gate or plan is over $cap bytes, unless it already was and has not grown" "$(printf '%s' "$problems" | sed '/^$/d')"
+  [ -z "$notes" ] || printf 'NOTE  over the cap of %s bytes since before this branch, and not grown (each may only shrink): %s\n' "$cap" "${notes%; }"
+  big=$(for f in "$docs"/plan/*.demo.md "$docs"/plan/*.red.md "$docs"/done/*.md; do
+    [ -f "$f" ] || continue
+    n=$(size "$f"); [ "$n" -gt "$cap" ] && printf '%s (%s bytes); ' "$f" "$n"
+  done)
+  [ -z "$big" ] || printf 'NOTE  written by scripts and over %s bytes (reported, not refused): %s\n' "$cap" "${big%; }"
+fi
+
 # Done entries carry their proof, the red lane's record, and the owner's words.
-problems=$([ -f "$donev" ] && awk -v file="$done" '
+done_awk='
   function flush(   i) {
     if (gate == "") return
     if (!(("Proof") in seen) && !(("Manual") in seen)) printf "%s:%d %s has neither Proof: nor Manual:\n", file, line, gate
@@ -59,7 +163,13 @@ problems=$([ -f "$donev" ] && awk -v file="$done" '
   BEGIN { nlab = split("Date|Tried to break|Accepted", lab, "|") }
   /^## / { flush(); gate = substr($0, 4); line = NR; delete seen; next }
   gate != "" { if (match($0, /^[A-Z][A-Za-z ]*:/)) seen[substr($0, 1, RLENGTH - 1)] = 1 }
-  END { flush() }' "$donev")
+  END { flush() }'
+if [ -z "$files" ]; then
+  problems=$([ -f "$donev" ] && awk -v file="$done" "$done_awk" "$donev")
+else
+  problems=$( { for f in "$docs"/done/*.md; do [ -f "$f" ] && awk -v file="$f" "$done_awk" "$f"; done
+    head=$(sb_done_head); [ -f "$head" ] && awk -v file="$head" "$done_awk" "$head"; } | sed '/^$/d')
+fi
 report "every done entry has Date, Proof or Manual, Tried to break, Accepted" "$problems"
 
 # Every done entry was written by ship-gate.sh: its closing checksum matches.
@@ -92,10 +202,17 @@ problems=$( {
 report "every gate and open-question slug is unique" "$problems"
 
 # Every task line in the plan is one the scripts read: a near miss would be skipped, and the
-# driver would take the gate for built and start the red lane on unfinished work.
-problems=$([ -f "$plan" ] && sb_task_shapes < "$plan" | while IFS="$(printf '\t')" read -r n l; do
-  printf '%s:%s "%s" looks like a task but is not one: write it "- [ ] <task>"\n' "$plan" "$n" "$l"; done)
-report "every task line in $plan is one the scripts read" "$problems"
+# driver would take the gate for built and start the red lane on unfinished work. In the files
+# layout every plan there is is checked, one per gate in flight.
+plans=$(sb_plans)
+[ -n "$plans" ] || plans=-
+problems=$(printf '%s\n' "$plans" | while IFS= read -r g; do
+  p=$(sb_plan_file "$([ "$g" = - ] || printf '%s' "$g")")
+  [ -f "$p" ] && sb_task_shapes < "$p" | while IFS="$(printf '\t')" read -r n l; do
+    printf '%s:%s "%s" looks like a task but is not one: write it "- [ ] <task>"\n' "$p" "$n" "$l"; done
+done)
+planlabel=$plan; [ -z "$files" ] || planlabel="each plan in flight"
+report "every task line in $planlabel is one the scripts read" "$problems"
 
 # Every "See `slug`" resolves to a decision record, an open question, or a gate.
 slugs=$( {
@@ -103,7 +220,7 @@ slugs=$( {
   [ -f "$openv" ] && awk '/^## /{print substr($0, 4)}' "$openv"
   [ -f "$roadmapv" ] && awk '/^### /{print substr($0, 5)}' "$roadmapv"
   [ -f "$donev" ] && awk '/^## /{print substr($0, 4)}' "$donev"
-  sb_active_gate
+  sb_plans
 } | sort -u)
 files=$(find "$docs" -name '*.md' ! -path '*/decisions/sources/*' 2>/dev/null | sort)
 problems=$(for f in $files; do
@@ -121,11 +238,14 @@ done)
 report "every See \`slug\` reference resolves" "$problems"
 
 # Standing docs are plain prose: no file paths, and no dates outside the history.
-problems=$(for f in design.md roadmap.md open.md glossary.md; do
+prose="design.md roadmap.md open.md glossary.md"
+# In the files layout the written-out gates and the questions are roadmap and open text too.
+[ -z "$files" ] || prose="$prose $(cd "$docs" && ls roadmap/*.md open/*.md 2>/dev/null | tr '\n' ' ')"
+problems=$(for f in $prose; do
   [ -f "$docs/$f" ] && awk -v file="$docs/$f" '/docs\/|[A-Za-z0-9_-]+\.md([^A-Za-z]|$)/ { printf "%s:%d names a file path; cite a slug and say what it is\n", file, NR }' "$docs/$f"
 done)
 report "no file paths in design, roadmap, open, glossary" "$problems"
-problems=$(for f in design.md roadmap.md open.md glossary.md tech/architecture.md; do
+problems=$(for f in $prose tech/architecture.md; do
   [ -f "$docs/$f" ] && awk -v file="$docs/$f" '/[12][0-9][0-9][0-9]-[01][0-9]-[0-3][0-9]/ { printf "%s:%d carries a date; dates live only in decision records and done entries\n", file, NR }' "$docs/$f"
 done)
 report "no dates in the standing docs" "$problems"
@@ -159,18 +279,27 @@ if [ -f "$docs/glossary.md" ]; then
 fi
 
 # The active plan names its gate, its acceptance, and what the red lane must try.
-if [ -f "$plan" ]; then
-  problems=$(awk -v file="$plan" '
+check_plan() { # check_plan GATE-OR-EMPTY: a function, not inline: bash 3.2 misparses case inside $( )
+  p=$(sb_plan_file "$1") pv=$(sb_plan_view "$1")
+  [ -f "$p" ] || return 0
+  awk -v file="$p" -v want="$1" '
     NR == 1 && !/^# [a-z0-9][a-z0-9-]*$/ { printf "%s:1 the first line must be \"# <gate-slug>\"\n", file }
+    NR == 1 && want != "" && $0 != "# " want { printf "%s:1 the first line must be \"# %s\", the gate the file is named after\n", file, want }
     /^Acceptance:/ { acc = 1 } /^Tried to break/ { tried = 1 } /^Proof/ || /^Manual:/ { proof = 1 }
     END { if (!acc) printf "%s has no Acceptance: line\n", file; if (!tried) printf "%s has no \"Tried to break\" list for the red lane\n", file
-          if (!proof) printf "%s has no Proof block (indented commands) or Manual: line for done to re-run\n", file }' "$planv")
+          if (!proof) printf "%s has no Proof block (indented commands) or Manual: line for done to re-run\n", file }' "$pv"
   # A plan that leaves the demo to nobody ("Demo by: agent") is accepted on its Proof block alone,
   # so that block must hold the commands that show the gate working: with none, nothing accepts it.
-  if [ "$(sb_demo_by < "$plan")" = agent ] && [ -z "$(sb_plan_proofs < "$plan")" ]; then
-    problems=$(printf '%s\n%s' "$problems" "$plan says Demo by: agent, and its Proof block holds no command: such a gate has no demo and is accepted on its proofs, so the Proof block carries the commands that show the acceptance sentence on the running product (a Manual: line needs a person; then the demo is the owner's)" | sed '/^$/d')
+  if [ "$(sb_demo_by < "$p")" = agent ] && [ -z "$(sb_plan_proofs < "$p")" ]; then
+    printf '%s\n' "$p says Demo by: agent, and its Proof block holds no command: such a gate has no demo and is accepted on its proofs, so the Proof block carries the commands that show the acceptance sentence on the running product (a Manual: line needs a person; then the demo is the owner's)"
   fi
+}
+if [ -z "$files" ] && [ -f "$plan" ]; then
+  report "the active plan names its gate, acceptance, proof, and tried-to-break list" "$(check_plan "" | sed '/^$/d')"
+elif [ -n "$files" ] && [ "$plans" != - ]; then
+  problems=$(printf '%s\n' "$plans" | while IFS= read -r g; do check_plan "$g"; done | sed '/^$/d')
   report "the active plan names its gate, acceptance, proof, and tried-to-break list" "$problems"
+  [ "$(printf '%s\n' "$plans" | grep -c .)" -le 1 ] || printf 'NOTE  %s gates are in flight (%s); a script that works on one is told which with SB_GATE=<gate>\n' "$(printf '%s\n' "$plans" | grep -c .)" "$(printf '%s' "$plans" | tr '\n' ' ')"
 fi
 
 exit $failed

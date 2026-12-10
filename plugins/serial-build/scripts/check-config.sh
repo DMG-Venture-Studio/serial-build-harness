@@ -19,7 +19,7 @@ if ! cfg=$(sb_flatten < "$file" 2>&1); then
   exit 1
 fi
 
-known="version enabled hooks driver owner inbox generated checks red threat_model standing release"
+known="version enabled hooks driver owner inbox generated checks red threat_model standing release ledger"
 for key in $(printf '%s\n' "$cfg" | cut -f 1 | cut -d . -f 1 | sort -u); do
   case " $known " in *" $key "*) ;; *) warn "unknown key \"$key\" is ignored" ;; esac
 done
@@ -71,6 +71,23 @@ if tp=$(sb_get "$cfg" release.tag_prefix); then
 fi
 # How a release reaches production: the ref production deploys from, the command that moves it,
 # and the one that shows production healthy. Read by /serial-build:release and status.sh.
+# The ledger's layout is read with a one-line pattern too (gate-items.sh and release-check.sh run
+# without the plugin), and it decides where every script reads and writes, so the two must agree.
+ly=$(sb_get "$cfg" ledger.layout) || ly=
+seenly=$(sed -n 's/.*"layout"[[:space:]]*:[[:space:]]*"\([a-z]*\)".*/\1/p' "$file" | head -n 1)
+case "$ly" in
+  ''|single|files) ;;
+  *) err "\"ledger.layout\" is \"single\" (the default: $(sb_layout_words single)) or \"files\" (one file per gate and per question), not \"$ly\"" ;;
+esac
+if [ "${ly:-single}" != "${seenly:-single}" ]; then
+  err "write \"layout\": \"${ly:-single}\" on one line, and name no other key \"layout\" before it: the scripts read the ledger's layout with a one-line pattern, which finds \"${seenly:-nothing}\" here"
+fi
+if gb=$(sb_get "$cfg" ledger.gate_bytes); then
+  case "$gb" in ''|*[!0-9]*|0*) err "\"ledger.gate_bytes\" is a whole number of bytes above zero, the most a written-out gate or a plan may hold: $gb" ;; esac
+fi
+if [ "$ly" = files ]; then
+  say "ledger: $(sb_layout_words files); a written-out gate or a plan may hold ${gb:-12000} bytes (check-canon.sh)"
+fi
 rp=$(sb_get "$cfg" release.production) || rp=
 if [ -n "$rp" ]; then
   say "release: production deploys from $rp$( (sb_get "$cfg" release.promote >/dev/null && printf ', moved by the promote command') || printf ', with no promote command (production follows it as it moves)')"

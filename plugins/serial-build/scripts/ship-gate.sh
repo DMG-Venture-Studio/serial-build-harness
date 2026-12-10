@@ -98,8 +98,33 @@ SB_PLUGIN=$(cd "$(dirname "$0")/.." && pwd)
 SB_ROOT=$(sb_project_root)
 cd "$SB_ROOT" || exit 1
 # The ledger, by lib.sh: the files written, and the views read.
+# In the files layout (one file per gate) every mode below writes only the files of the gate it
+# is about: an entry is docs/done/<gate>.md, a gate written out is docs/roadmap/<gate>.md. A
+# ship edits no file two gates share, so two branches that each ship a gate merge cleanly.
+files=; sb_files_layout && files=1
+# The gate a ship names is the gate in flight it works on, where several are.
+case "${1:-}" in ''|-*) ;; *)
+  if [ -n "$files" ] && [ -z "${SB_GATE:-}" ] && [ -f "$(sb_plan_file "$1")" ]; then SB_GATE=$1; export SB_GATE; fi ;;
+esac
 plan=$(sb_plan_file) plan_red=$(sb_red_file) planv=$(sb_plan_view)
 done=$(sb_done_file) donev=$(sb_done_view) roadmap=$(sb_roadmap_file) roadmapv=$(sb_roadmap_view)
+# write_entry SLUG FILE SUM: the done entry in FILE, with its checksum, into the done record;
+# sets home to the file that now holds it.
+write_entry() {
+  if [ -n "$files" ]; then
+    home=$(sb_entry_file "$1")
+    mkdir -p "$(dirname "$home")"
+    { cat "$2"; printf '\n<!-- ship-gate %s -->\n' "$3"; } > "$home"
+  else
+    home=$done
+    {
+      [ -s "$done" ] && [ -n "$(tail -c 1 "$done")" ] && echo
+      echo
+      cat "$2"
+      printf '\n<!-- ship-gate %s -->\n' "$3"
+    } >> "$done"
+  fi
+}
 today=$(date +%Y-%m-%d)
 TAB=$(printf '\t')
 refuse() { printf 'ship-gate: %s\n' "$1" >&2; exit 1; }
@@ -145,6 +170,7 @@ if [ "${1:-}" = --regress ]; then
   failed=$4
   [ -f "$donev" ] && grep -qx "## $slug" "$donev" || refuse "$done has no entry \"## $slug\""
   [ -f "$roadmap" ] || refuse "no $roadmap to move $slug back to"
+  home=$(sb_done_file "$slug")
   entry=$(awk -v h="## $slug" '$0 == h { on = 1; next } on && /^## / { exit } on' "$donev")
   accepted=$(printf '%s\n' "$entry" | sed -n 's/^Accepted: //p' | head -n 1)
   src="regression-$slug"
@@ -171,6 +197,15 @@ Tried to break: the attacks recorded in the done entry filed in the decision sou
 
 Acceptance: the owner can again say ${accepted:-the sentence they said when it first shipped}.
 EOF
+  if [ -n "$files" ]; then
+    # The gate's own file, marked as a regression: every reader puts such a gate at the top of
+    # the regressions stage, so the roadmap's index, which every gate shares, is not edited.
+    gatefile=$(sb_roadmap_file "$slug")
+    mkdir -p "$(dirname "$gatefile")"
+    { printf '# %s\n\nStage: regressions\n' "$slug"; sed 1d "$roadmap.sb-gate"; } > "$gatefile" \
+      || { rm -f "$roadmap.sb-gate"; refuse "could not write $gatefile, so its done entry is left as it was"; }
+    rm -f "$roadmap.sb-gate"
+  else
   cp "$roadmap" "$roadmap.sb-before"
   if grep -qx '## Stage: regressions' "$roadmap"; then
     awk -v f="$roadmap.sb-gate" -v goal="Goal: every shipped gate's proof passes again." '
@@ -192,12 +227,21 @@ EOF
     refuse "could not place $slug in $roadmap, so its done entry is left as it was"
   fi
   rm -f "$roadmap.sb-before"
+  fi
   mkdir -p docs/decisions/sources
   {
     printf '# Source: %s stopped passing its proof\n\nRecorded %s by the handoff. The done entry as it stood, then the failing output, verbatim.\n\n---\n\n## The done entry\n\n%s\n\n## The failing output\n\n' "$slug" "$today" "$entry"
     printf '%s\n' "$failed" | sed 's/^/    /'
   } > "docs/decisions/sources/$src.md"
-  remove_section "$done" "##" "$slug"
+  if [ "$home" = "$(sb_done_head)" ]; then remove_section "$home" "##" "$slug"
+  else
+    rm -f "$home"
+    # Shipped again, it takes its place by its new date, not the one the migration listed.
+    order=$(sb_done_order)
+    if [ -f "$order" ] && grep -qxF -- "$slug" "$order"; then
+      grep -vxF -- "$slug" "$order" > "$order.sb-tmp"; mv "$order.sb-tmp" "$order"
+    fi
+  fi
   echo "ship-gate: $slug is back at the top of the roadmap as a regression gate; its failing output is filed as the decision source $src."
   exit 0
 fi
@@ -242,13 +286,8 @@ if [ "${1:-}" = --stage-demo ]; then
     printf 'Accepted by: %s\n' "${owner:-the owner}"
   } > "$entryf"
   sum=$(cksum < "$entryf" | awk '{print $1 "-" $2}')
-  {
-    [ -s "$done" ] && [ -n "$(tail -c 1 "$done")" ] && echo
-    echo
-    cat "$entryf"
-    printf '\n<!-- ship-gate %s -->\n' "$sum"
-  } >> "$done"
-  echo "ship-gate: the owner's demo of the stage $stage is recorded in $done as $eslug, citing the brief $brief."
+  write_entry "$eslug" "$entryf" "$sum"
+  echo "ship-gate: the owner's demo of the stage $stage is recorded in $home as $eslug, citing the brief $brief."
   if ! canon=$(sh "$SB_PLUGIN/scripts/check-canon.sh" "$SB_ROOT"); then
     printf '%s\n' "$canon"
     echo "ship-gate: warning: the stage's demo is recorded, but the canon check above fails; fix the docs it names (the record itself is done and must not be repeated)."
@@ -297,7 +336,8 @@ if [ "${1:-}" = --retire-proof ]; then
   fi
   sb_proof_release
   newf=$(mktemp "${TMPDIR:-/tmp}/sb-retire.XXXXXX") || exit 1
-  trap 'rm -f "$newf" "$done.sb-tmp"' EXIT
+  home=$(sb_done_file "$slug")
+  trap 'rm -f "$newf" "$home.sb-tmp"' EXIT
   printf '%s\n' "$entry" | CMD=$cmd SAID=$said awk -v add="Retired: \`$cmd\` from the proof. See \`$dec\`. The owner said: " '
     BEGIN { add = add "\"" ENVIRON["SAID"] "\"" }
     /^Proof:/ { on = 1 } on && $0 == "    " ENVIRON["CMD"] && !gone { gone = 1; next } on && NF && !/^    / && !/^Proof:/ { on = 0 }
@@ -311,9 +351,9 @@ if [ "${1:-}" = --retire-proof ]; then
   awk -v h="## $slug" -v f="$newf" -v mark="<!-- ship-gate $newsum -->" '
     $0 == h { while ((getline l < f) > 0) print l; print ""; print mark; skip = 1; next }
     skip && /^<!-- ship-gate [0-9-]+ -->$/ { skip = 0; next }
-    !skip' "$done" > "$done.sb-tmp" && mv "$done.sb-tmp" "$done"
-  git add -- "$done" "docs/decisions/sources/$src.md" && git commit -q -m "serial-build: retire proof $slug" -- "$done" "docs/decisions/sources/$src.md" \
-    || refuse "the entry is rewritten but could not be committed; commit $done and the source yourself"
+    !skip' "$home" > "$home.sb-tmp" && mv "$home.sb-tmp" "$home"
+  git add -- "$home" "docs/decisions/sources/$src.md" && git commit -q -m "serial-build: retire proof $slug" -- "$home" "docs/decisions/sources/$src.md" \
+    || refuse "the entry is rewritten but could not be committed; commit $home and the source yourself"
   echo "ship-gate: \`$cmd\` is retired from $slug's proof (See \`$dec\`); the old entry is filed as the decision source $src. The handoff no longer re-runs it."
   # The active plan may run the same test files; deleting them would fail its
   # handoff with no hint why, so name each line that does.
@@ -498,14 +538,17 @@ esac
   [ -z "$taken" ] || printf '\n%s\n' "$taken"
 } > "$entryf"
 sum=$(cksum < "$entryf" | awk '{print $1 "-" $2}')
-{
-  [ -s "$done" ] && [ -n "$(tail -c 1 "$done")" ] && echo
-  echo
-  cat "$entryf"
-  printf '\n<!-- ship-gate %s -->\n' "$sum"
-} >> "$done"
+write_entry "$slug" "$entryf" "$sum"
 
-remove_section "$roadmap" "###" "$slug"
+# The gate leaves the roadmap. In the files layout that is its own file; its line in the index
+# stays, since the index is the one file every gate shares: readers pass over the line of a
+# shipped gate, and ledger-migrate.sh --prune (run by the handoff) clears it.
+if [ -n "$files" ]; then
+  rm -f "$(sb_roadmap_file "$slug")"
+  ! grep -qx "### $slug" "$roadmap" 2>/dev/null || remove_section "$roadmap" "###" "$slug"
+else
+  remove_section "$roadmap" "###" "$slug"
+fi
 # A red test is pinned only until its gate ships: from here on each is an ordinary test.
 sh "$SB_SCRIPTS/red-pins.sh" release "$slug"
 # The held changes are in the done entry now, where the owner reads them.
@@ -517,10 +560,11 @@ unticked=$(sb_unticked < "$plan" | grep -v 'serial-build:red' | sed 's/^/- [ ] /
 mkdir -p docs/decisions/sources
 if { printf '# Source: the plan for %s, as shipped\n\nFiled %s by ship-gate.sh when the gate shipped. The plan as it stood, verbatim: its tasks, its demo brief, and the red lane'"'"'s record.\n\n---\n\n' "$slug" "$today"
      cat "$planv"; } > "docs/decisions/sources/$plansrc.md"; then
-  sb_plan_paths | while IFS= read -r f; do rm -f "$f"; done
-  echo "ship-gate: $slug moved to $done; its plan is filed as the decision source $plansrc, and $plan is removed."
+  planfiles=$(sb_plan_paths)
+  printf '%s\n' "$planfiles" | while IFS= read -r f; do rm -f "$f"; done
+  echo "ship-gate: $slug moved to $home; its plan is filed as the decision source $plansrc, and $plan is removed."
 else
-  echo "ship-gate: warning: $slug moved to $done, but its plan could not be filed as docs/decisions/sources/$plansrc.md, so $plan is left in place; file it there by hand, then remove it."
+  echo "ship-gate: warning: $slug moved to $home, but its plan could not be filed as docs/decisions/sources/$plansrc.md, so $plan is left in place; file it there by hand, then remove it."
 fi
 if [ -n "$unticked" ]; then
   printf 'ship-gate: these tasks were not ticked; file each still-relevant one as a roadmap gate through /serial-build:intake:\n%s\n' "$unticked"

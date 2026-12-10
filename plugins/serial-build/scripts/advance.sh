@@ -322,7 +322,8 @@ plan_scope() {
 # red record, only the red lane) changes, as it stands on disk now, committed or not.
 owner_state() {
   { [ -d docs/decisions ] && find docs/decisions -type f ! -path 'docs/decisions/sources/*' 2>/dev/null
-    for _f in "$(sb_open_file)" docs/glossary.md docs/design.md "$(sb_roadmap_file)"; do [ -f "$_f" ] && printf '%s\n' "$_f"; done
+    sb_owner_files
+    for _f in docs/glossary.md docs/design.md; do [ -f "$_f" ] && printf '%s\n' "$_f"; done
   } | LC_ALL=C sort | while IFS= read -r _f; do printf '%s\t%s\n' "$_f" "$(sb_sum "$_f")"; done
   if [ -f "$(sb_plan_file)" ]; then
     printf '%s\t%s\n' "$PLAN_TOP" "$(plan_scope < "$(sb_plan_file)" | sb_hash)"
@@ -418,7 +419,8 @@ names_slug() {
 }
 # ordered NAME: the approved plan ordered this change of the step that just ran: a decision
 # record new in it whose slug (its file name less the date in front) the plan's top block names,
-# or the open questions changed only by removing whole questions the plan's top block names. Reads
+# or the open questions changed only by removing whole questions the plan's top block names (where
+# each question is a file of its own, that file removed). Reads
 # what the step started from: before (owner_state) and open_before (the open questions).
 ordered() {
   _top=$(plan_top); _of=$(sb_open_file)
@@ -443,7 +445,9 @@ ordered() {
           for (i = 1; i <= na; i++) if (a[i] ~ /[^ \t]/) y = y a[i] "\n"
           exit !(x == y)
         }' "$_of" ;;
-    *) return 1 ;;
+    # One file per question: the question's own file, there when the step started and gone now.
+    *) _q=$(sb_open_slug "$1") || return 1
+      [ ! -e "$1" ] && printf '%s\n' "$before" | grep -q "^$1$TAB" && names_slug "$_top" "$_q" ;;
   esac
 }
 # progress: the commit checked out, the plan's open tasks, and the new files left untracked by

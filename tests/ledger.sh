@@ -16,8 +16,9 @@ lib() {
 echo "-- no script or hook names a ledger path of its own"
 # gate-items.sh and release-check.sh are copied into projects and run there without the plugin,
 # and detect-state.sh runs before a project has a config; each keeps its own reading.
+# ledger-migrate.sh is the one script that turns one layout into the other, so it names both.
 named=$(for f in "$S"/*.sh "$H"/*.sh; do
-  case "${f##*/}" in (lib.sh|gate-items.sh|release-check.sh|detect-state.sh) continue ;; esac
+  case "${f##*/}" in (lib.sh|gate-items.sh|release-check.sh|detect-state.sh|ledger-migrate.sh) continue ;; esac
   # Comments say what a script does in the words a reader knows; only code counts.
   awk -v f="${f#"$P"/}" '/^[ \t]*#/ { next } /docs\/(plan|roadmap|done|open)(\.md|\/)/ { printf "%s:%d %s\n", f, NR, $0 }' "$f"
 done)

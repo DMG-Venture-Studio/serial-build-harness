@@ -28,6 +28,14 @@ report() (
     printf 'serial-build: this is the worktree where the plan for %s is drafted ahead, outside the project. Its %s is the active gate'"'"'s; the work here is /serial-build:gate --draft %s, nothing else.\n' "$_g" "$(sb_plan_file "$_g")" "$_g"
     exit 0 ;;
   esac
+  # Where the ledger is, when it is not where the skills' own words put it.
+  if sb_files_layout; then
+    printf 'serial-build: this project keeps its ledger as %s. Where a skill or a rule names the ledger as %s, the file meant is the one of those. For the exact paths and how each is written: sh "%s/scripts/ledger.sh" paths; to read a whole part as one text: sh "%s/scripts/ledger.sh" show roadmap|plan|done|open\n' "$(sb_layout_words files)" "$(sb_layout_words single)" "$SB_PLUGIN" "$SB_PLUGIN"
+    sb_active_gate >/dev/null 2>&1
+    if [ $? -eq 2 ]; then
+      printf 'serial-build: several gates are in flight (%s). A script works on the one SB_GATE names; set it to the gate this checkout builds before running any.\n' "$(sb_plans | tr '\n' ' ' | sed 's/ $//')"
+    fi
+  fi
   # The ledger, by lib.sh: the plan in flight, and the view the roadmap is read from.
   planname=$(sb_plan_file)
   plan=$(sb_in_root "$planname")
