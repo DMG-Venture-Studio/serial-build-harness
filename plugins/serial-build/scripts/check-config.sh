@@ -19,7 +19,7 @@ if ! cfg=$(sb_flatten < "$file" 2>&1); then
   exit 1
 fi
 
-known="version enabled hooks driver owner inbox generated checks red threat_model standing release ledger short_lane"
+known="version enabled hooks driver owner inbox generated checks red threat_model standing release ledger short_lane score"
 for key in $(printf '%s\n' "$cfg" | cut -f 1 | cut -d . -f 1 | sort -u); do
   case " $known " in *" $key "*) ;; *) warn "unknown key \"$key\" is ignored" ;; esac
 done
@@ -201,6 +201,19 @@ if printf '%s\n' "$cfg" | grep -q '^short_lane'; then
     [ -n "$found" ] || err "\"short_lane.red_lane\" names \"$rl\", which is no lane under \"red.lanes\""
   fi
   [ "$errors" -gt 0 ] || say "short lane: a gate that only adds or changes what $na \"allow\" entr$([ "$na" -eq 1 ] && printf y || printf ies) cover, and nothing $nfl \"full\" entr$([ "$nfl" -eq 1 ] && printf y || printf ies) cover, gets one red run${rl:+ (the lane $rl)} and no demo (short-lane.sh decides)"
+fi
+
+# The score: a command ship-gate.sh runs at every ship, whose number goes into the done entry and
+# may only improve. Absent, no ship is scored.
+if printf '%s\n' "$cfg" | grep -q '^score'; then
+  sc=$(sb_get "$cfg" score.command) || sc=
+  case "$sc" in
+    *[![:space:]]*) say "score: every ship runs \`$sc\` and records the number it prints in the done entry; a ship that would record a lower one than the last is refused unless the owner's words allow it (ship-gate.sh)" ;;
+    *) err "\"score\" has no \"command\": the command, run from the project root at every ship, whose last line of output opens with the score, a number where higher is better; or remove the key" ;;
+  esac
+  for k in $(printf '%s\n' "$cfg" | sed -n 's/^score\.\([A-Za-z_]*\).*/\1/p' | sort -u); do
+    [ "$k" = command ] || err "\"score\" has an unknown key \"$k\" (command)"
+  done
 fi
 
 [ "$errors" -eq 0 ] && printf 'OK    %s\n' "$file"
