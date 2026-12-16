@@ -34,6 +34,11 @@ committed tree, records that pass, so the ship-gate script below does not run th
 second time. The record counts only for the same commit, the same proof commands and the same
 tree; after anything git cannot see changed (a dependency folder, a service restarted), run it
 again. A proof of the plan that fails is the gate not being done, never a regression.
+When the driver started this session to ship a gate on its proofs, it has usually run
+`run-proofs.sh --plan` itself just before, with no model, and the session's prompt says so,
+whether every proof passed, and the file holding the whole output: quote that file for this step
+and act on what it says, without running the proofs again (ship-gate.sh takes the pass it
+recorded). Run them again only after changing something a failing proof depends on.
 Never run the proofs one by one instead: the script holds a marker
 while it runs, so the end-of-turn stop check does not test a tree a proof has half-changed on
 purpose (a planted-violation proof undoes its change only at its end). If it may outlast the

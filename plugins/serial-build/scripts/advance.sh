@@ -150,11 +150,23 @@
 #                   headless run cannot answer a permission prompt, so say here how
 #                   they are settled, for example:
 #                     --permission-mode acceptEdits --permission-prompts none
+#   SB_STEP_TIMEOUT seconds a session may run (default 7200; 0 for none). Each session's Bash
+#                   tool may run a command in the foreground up to an hour, and up to this less
+#                   ten minutes when it asks (BASH_DEFAULT_TIMEOUT_MS, BASH_MAX_TIMEOUT_MS; the
+#                   owner's own values stand), and a build or commit session is told the limit.
 #   SB_NOTIFY       "github" to comment the question on the gate's open GitHub issue, or
 #                   a command run with sh when the driver stops for the owner,
 #                   with SB_GATE, SB_STEP, and SB_ASK in its environment (for
 #                   example, one that posts SB_ASK where the owner will see it).
 #                   Unset: the stop is only printed.
+#
+# Each session runs with --output-format json: its reply goes into its log as text, and one line
+# says what it used (turns, minutes, tokens by model, subagents included), also appended to
+# usage.tsv beside the logs. That measures; it is never a cost, and nothing counts or caps it.
+# Before the accept step the driver runs run-proofs.sh --plan itself, with no model, and gives
+# the session the result. The config's "driver" keys, all optional, set each step's model
+# ("models"), the only MCP servers its sessions load ("mcp_config"), and the command a build runs
+# after each task to test only what it touched ("touched_tests"); see config.md.
 #
 # Exit 0: nothing is left to run, or a plan draft started elsewhere is still
 # being written (it says which). 2: stopped for the owner. 1: stopped for any
@@ -505,13 +517,59 @@ record_taken() {
   printf 'advance: the plan for %s was approved under the standing order with %s recommendation(s) taken that the owner did not answer: %s. Each is a "Taken:" line at the top of %s and in advance.sh --taken; the owner overrules one through /serial-build:intake.\n' "$gate" "$(printf '%s\n' "$take_rows" | grep -c .)" "$_names" "$_pf"
   notify "The plan for $gate was approved under your standing order, taking its recommendation on each question you did not answer: $_names. Each is a \"Taken:\" line at the top of $_pf; overrule one through /serial-build:intake."
 }
+# The flags the driver adds to a step's session, after its prompt. Each gives way to the same flag
+# in SB_CLAUDE_ARGS, the owner's own arguments for this run, which then decide it.
+# has_arg FLAG: SB_CLAUDE_ARGS already passes FLAG.
+has_arg() { case " ${SB_CLAUDE_ARGS:-} " in *" $1 "*|*" $1="*) return 0 ;; esac; return 1; }
+# step_model: the model "driver.models" names for this step (by the step's name, else "default");
+# nothing when it names none, and the session runs on the CLI's own default, as before.
+step_model() {
+  has_arg --model && return 0
+  sb_get "$SB_CFG" "driver.models.$step" 2>/dev/null || sb_get "$SB_CFG" driver.models.default 2>/dev/null || return 0
+}
+# step_mcp: the MCP config file "driver.mcp_config" names, absolute, for --strict-mcp-config: the
+# session then loads only the servers it lists (not the project's .mcp.json, the plugins' or the
+# claude.ai connectors), so it does not carry every other server's tool list in every turn. "" is
+# none at all. Unset, or a file that is gone (said once), loads what a session loads by default.
+step_mcp() {
+  has_arg --mcp-config && return 0
+  _m=$(sb_get "$SB_CFG" driver.mcp_config 2>/dev/null) || return 0
+  if [ -z "$_m" ]; then printf '%s\n' '{"mcpServers":{}}'; return 0; fi
+  case "$_m" in /*) ;; *) _m="$SB_ROOT/$_m" ;; esac
+  if [ -f "$_m" ]; then printf '%s\n' "$_m"
+  elif [ -z "$mcp_said" ]; then mcp_said=1; printf 'advance: driver.mcp_config names %s, which is not there, so sessions load every MCP server, as without it.\n' "$_m" >&2; fi
+}
+mcp_said=
+# The Bash tool's timeouts in a step's session. At its default of two minutes a test suite moves to
+# the background, and the session then spends turn after turn polling it; these let a command run
+# in the foreground for up to an hour by default, and up to the step's own limit when it asks,
+# less ten minutes to commit. The owner's own values, when set, stand.
+step_limit=${SB_STEP_TIMEOUT:-7200}
+case "$step_limit" in ''|*[!0-9]*) step_limit=7200 ;; esac
+bash_max=7200
+[ "$step_limit" -gt 0 ] && bash_max=$((step_limit > 1200 ? step_limit - 600 : step_limit / 2))
+bash_default=$((bash_max < 3600 ? bash_max : 3600))
+# limit_words: what a build or commit session is told of its time limit, so it commits as it goes.
+# (The other steps' prompts are slash commands, where trailing words become the skill's arguments.)
+limit_words() {
+  [ "$step_limit" -gt 0 ] || return 0
+  printf ' This session is stopped after %s minutes; work not committed by then is left for the next session, so commit each task as it is done.' "$((step_limit / 60))"
+}
 # run_step DIR PROMPT: one headless session in DIR; its output goes to a log. The session is
-# never capped or charged against the budget: on the owner's Claude login it bills nothing.
+# never capped or charged against the budget: on the owner's Claude login it bills nothing. What
+# it used is recorded (usage_line), never counted against anything.
 run_step() {
   mkdir -p "$logs"
   log="$logs/$stamp-$n-$step.log"
+  _model=$(step_model) _mcp=$(step_mcp)
   # shellcheck disable=SC2086
-  (cd "$1" && set -f && exec "$claude" ${SB_CLAUDE_ARGS:-} -p "$2") > "$log" 2>&1 < /dev/null &
+  (cd "$1" && set -f \
+    && export BASH_DEFAULT_TIMEOUT_MS="${BASH_DEFAULT_TIMEOUT_MS:-$((bash_default * 1000))}" BASH_MAX_TIMEOUT_MS="${BASH_MAX_TIMEOUT_MS:-$((bash_max * 1000))}" \
+    && set -- ${SB_CLAUDE_ARGS:-} -p "$2" \
+    && { has_arg --output-format || set -- "$@" --output-format json; } \
+    && { [ -z "$_model" ] || set -- "$@" --model "$_model"; } \
+    && { [ -z "$_mcp" ] || set -- "$@" --strict-mcp-config --mcp-config "$_mcp"; } \
+    && exec "$claude" "$@") > "$log.out" 2> "$log" < /dev/null &
   _pid=$!
   # A session that hangs is stopped after SB_STEP_TIMEOUT seconds; stock macOS has no timeout(1).
   _limit=${SB_STEP_TIMEOUT:-7200} _t=0 timed_out=
@@ -521,11 +579,54 @@ run_step() {
       if [ "$_t" -ge "$_limit" ]; then timed_out=1; kill -TERM "$_pid" 2>/dev/null; sleep 5; kill -KILL "$_pid" 2>/dev/null; break; fi
     done
   fi
-  wait "$_pid"
+  wait "$_pid"; _rc=$?
+  usage_line
+  return $_rc
 }
-# The standing approvals, appended to every session's prompt so each acts on them without asking.
+# usage_line: the session printed its result as JSON (--output-format json): its reply goes into
+# the log as text, as before, and one line says what the step used: turns, minutes, and tokens by
+# model (uncached input, cache writes, cache reads, output), subagents included. That line is
+# printed, added to the log, and appended to usage.tsv beside the logs. It measures, for tuning
+# steps and models against the usage limit; it is no cost, and nothing counts, caps or stops on it.
+# Output that is not such a result goes into the log as it is.
+usage_line() {
+  _last=$(sed -n '$p' "$log.out" 2>/dev/null)
+  if [ -n "$_last" ] && _flat=$(printf '%s\n' "$_last" | sb_flatten 2>/dev/null) && [ "$(sb_get "$_flat" type 2>/dev/null)" = result ]; then
+    sed '$d' "$log.out" >> "$log"
+    { sb_get "$_flat" result; echo; } >> "$log" 2>/dev/null
+    _turns=$(sb_get "$_flat" num_turns 2>/dev/null) || _turns=0
+    _ms=$(sb_get "$_flat" duration_ms 2>/dev/null) || _ms=0
+    # One row per model: <model> <in> <cache write> <cache read> <out>; modelUsage includes
+    # subagents, the top-level usage only the main loop, so it is the fallback.
+    _rows=$(printf '%s\n' "$_flat" | awk -F '\t' '
+      $1 ~ /^modelUsage\./ { k = substr($1, 12); f = k; sub(/.*\./, "", f); m = substr(k, 1, length(k) - length(f) - 1)
+        if (!(m in seen)) { seen[m] = 1; at[++n] = m } v[m, f] = $2 + 0 }
+      $1 ~ /^usage\.(input_tokens|cache_creation_input_tokens|cache_read_input_tokens|output_tokens)$/ { u[substr($1, 7)] = $2 + 0; hu = 1 }
+      END { if (n) for (i = 1; i <= n; i++) { m = at[i]; printf "%s %d %d %d %d\n", m, v[m, "inputTokens"], v[m, "cacheCreationInputTokens"], v[m, "cacheReadInputTokens"], v[m, "outputTokens"] }
+            else if (hu) printf "- %d %d %d %d\n", u["input_tokens"], u["cache_creation_input_tokens"], u["cache_read_input_tokens"], u["output_tokens"] }')
+    _words=$(printf '%s\n' "$_rows" | awk 'NF == 5 { printf "%s%s %s / %s / %s / %s", (n++ ? "; " : ""), $1, $2, $3, $4, $5 }')
+    printf 'advance: the %s session for %s used %s turns over %s min; tokens by model (uncached in / cache write / cache read / out): %s. It measures use; nothing counts or caps it.\n' \
+      "$step" "$gate" "$_turns" "$(( (${_ms:-0} + 30000) / 60000 ))" "${_words:-none reported}" | tee -a "$log"
+    printf '%s\n' "$_rows" | awk -v e="$(date +%s)" -v d="$(date +%Y-%m-%d)" -v g="$gate" -v s="$step" -v t="$_turns" -v ms="$_ms" \
+      'NF == 5 { printf "%s\t%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\t%s\t%s\n", e, d, g, s, $1, t, ms / 1000, $2, $3, $4, $5 }' >> "$logs/usage.tsv"
+  else
+    cat "$log.out" >> "$log" 2>/dev/null
+  fi
+  rm -f "$log.out"
+}
+# touched_words: the build prompt's sentence on tests, where the project names a command that runs
+# only the tests of what changed ("driver.touched_tests"): run it after each task, and the whole
+# suite once, when every task is ticked. Without it the prompt says nothing of tests, as before.
+touched_words() {
+  _tt=$(sb_get "$SB_CFG" driver.touched_tests 2>/dev/null) && [ -n "$_tt" ] || return 0
+  printf ' After each task, run only the tests of what it touched, with: %s; and when every task is ticked, run the full suite once before you finish.' "$_tt"
+}
+# The standing approvals, appended to a session's prompt so it acts on them without asking, where
+# the session-start hook does not already list them: a project whose hooks are off ("hooks":
+# false), and a draft, whose worktree the hook tells only that it is one. Elsewhere the hook's copy
+# is the one, so the list is not carried twice in every turn.
 with_standing() {
-  if [ -n "$standing" ]; then
+  if [ -n "$standing" ] && { [ "$step" = draft ] || ! sb_hooks_on; }; then
     printf '%s\n\nThe owner has approved these in advance; do them without asking, and report what you did:\n%s' "$1" "$standing"
   else
     printf '%s' "$1"
@@ -626,7 +727,7 @@ while :; do
   case "${SB_NEXT:+own}$step" in
     own*) prompt=$(field run)
       [ -n "$prompt" ] || { printf 'advance: %s named the step %s for %s with no run line, so there is nothing to give its session:\n%s\n' "$SB_NEXT" "$step" "$gate" "$state"; exit 1; } ;;
-    build) prompt="Continue the active gate in $(sb_plan_file): work through its unticked tasks in order, tick each one when it is done, and commit per the project's commit policy. Do not run /serial-build:red or /serial-build:handoff in this session; a separate session attacks the gate, and it ships only on the owner's acceptance or, where the approved plan says Demo by: agent, on its proofs, in a session of its own. Where it helps you get the work right, run a research agent, the adversarial-reviewer agent on your own approach, or a recursive scoping pass on a task that turns out bigger than it looked. If a task needs a decision only the product owner can make, or meets a fork the plan did not foresee, do not guess: run sh \"$SB_PLUGIN/scripts/next-step.sh\" park \"<the question, its options, and what happens on each>\" and stop." ;;
+    build) prompt="Continue the active gate in $(sb_plan_file): work through its unticked tasks in order, tick each one when it is done, and commit per the project's commit policy.$(touched_words) Do not run /serial-build:red or /serial-build:handoff in this session; a separate session attacks the gate, and it ships only on the owner's acceptance or, where the approved plan says Demo by: agent, on its proofs, in a session of its own. Where it helps you get the work right, run a research agent, the adversarial-reviewer agent on your own approach, or a recursive scoping pass on a task that turns out bigger than it looked. If a task needs a decision only the product owner can make, or meets a fork the plan did not foresee, do not guess: run sh \"$SB_PLUGIN/scripts/next-step.sh\" park \"<the question, its options, and what happens on each>\" and stop." ;;
     commit) prompt="Every task of the active gate in $(sb_plan_file) is ticked, but files are not committed, and the red lane attacks only committed work. Commit the gate's work per the project's commit policy. A new file that is not the gate's work (a tool's or a demo's own output, a scratch file) is not committed: leave it exactly where it is, and never delete, move or ignore it; the driver then leaves it untracked by rule and names it to the owner. Change nothing else, and do not run /serial-build:red or /serial-build:handoff in this session." ;;
     draft)
       if [ -z "$dry" ]; then
@@ -637,10 +738,33 @@ while :; do
       prompt="/serial-build:gate --draft $gate" ;;
     *) prompt=$(field run) ;;
   esac
-  prompt=$(with_standing "$prompt")
+  # The accept step: the driver runs the proofs itself first, with no model, and the session reads
+  # their output instead of waiting turn after turn on a run that may take hours.
+  proofs_note=
+  if [ -z "$SB_NEXT" ] && [ "$step" = accept ] && [ -z "$dry" ]; then
+    mkdir -p "$logs"
+    proofs_log="$logs/$stamp-$((n + 1))-proofs.log"
+    printf 'advance: running the proofs for %s before its accept session (run-proofs.sh --plan, no model); output in %s\n' "$gate" "$proofs_log"
+    sh "$SB_PLUGIN/scripts/run-proofs.sh" --plan > "$proofs_log" 2>&1; prc=$?
+    case $prc in
+      0) printf 'advance: every proof passed.\n'
+         proofs_note="The driver has already run step 1's proofs, sh \"$SB_PLUGIN/scripts/run-proofs.sh\" --plan, with no model, just before this session, and every one passed; its whole output is in $proofs_log. Quote that output for step 1 and do not run the proofs again: ship-gate.sh takes the pass it recorded while the commit and the tree stay as they are." ;;
+      3) printf 'advance: another proof run is live, so the accept session runs the proofs itself, as before.\n' ;;
+      *) printf 'advance: a proof failed; the accept session is given the output.\n'
+         proofs_note="The driver has already run step 1's proofs, sh \"$SB_PLUGIN/scripts/run-proofs.sh\" --plan, with no model, just before this session, and a proof failed; its whole output is in $proofs_log, and the failures are these:
+$(grep -A 21 '^FAIL' "$proofs_log" | head -n 80)
+$(grep '^run-proofs: ' "$proofs_log")
+Act on that output as step 1 says (a shipped gate that fails is moved back with ship-gate.sh --regress; a proof of the gate in flight that fails means it does not ship) without running the proofs again, unless you change what made one fail." ;;
+    esac
+  fi
+  case "$step" in build|commit) [ -n "$SB_NEXT" ] || prompt="$prompt$(limit_words)" ;; esac
+  prompt=$(with_standing "$prompt${proofs_note:+
+
+$proofs_note}")
   n=$((n + 1))
   if [ -n "$dry" ]; then
-    printf 'advance: would run %s for %s (%s):\n  %s %s -p "%s"\n' "$step" "$gate" "$why" "$claude" "${SB_CLAUDE_ARGS:-}" "$prompt"
+    printf 'advance: would run %s for %s (%s):\n  %s %s -p "%s"%s%s%s\n' "$step" "$gate" "$why" "$claude" "${SB_CLAUDE_ARGS:-}" "$prompt" \
+      "$(has_arg --output-format || printf ' --output-format json')" "$(_m=$(step_model); [ -z "$_m" ] || printf ' --model %s' "$_m")" "$(_m=$(step_mcp 2>/dev/null); [ -z "$_m" ] || printf " --strict-mcp-config --mcp-config '%s'" "$_m")"
     exit 0
   fi
   printf 'advance: step %s: %s for %s (%s)\n' "$n" "$step" "$gate" "$why"

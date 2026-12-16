@@ -31,6 +31,43 @@ fi
 [ "$(sb_get "$cfg" hooks)" = false ] && say "hooks: off, save the red lane's two guards, which act only while the plugin's own red lane runs; the scripts and the driver still read this file"
 dn=$(sb_get "$cfg" driver.next) || dn=
 [ -n "$dn" ] && say "driver: asks \`$dn\` what is next, in place of next-step.sh, and gives each session only the run line it prints"
+# The driver's per-step model, its sessions' MCP servers, and the build's touched-tests command.
+for k in $(printf '%s\n' "$cfg" | sed -n 's/^driver\.\([A-Za-z_]*\).*/\1/p' | sort -u); do
+  case "$k" in next|models|mcp_config|touched_tests) ;; *) warn "\"driver\" has an unknown key \"$k\" (next, models, mcp_config, touched_tests), which is ignored" ;; esac
+done
+if printf '%s\n' "$cfg" | grep -q '^driver\.models'; then
+  if sb_get "$cfg" driver.models >/dev/null 2>&1 || printf '%s\n' "$cfg" | grep -q '^driver\.models\.[0-9#]'; then
+    err "\"driver.models\" is an object keyed by step name (\"build\": \"claude-opus-5-5\"), with \"default\" for the rest"
+  else
+    # Read from a here-document, not a pipe, so an error counts in this shell.
+    ms=$(printf '%s\n' "$cfg" | awk -F '\t' '$1 ~ /^driver\.models\./ { print substr($1, 15) "\t" $2 }')
+    while IFS="$(printf '\t')" read -r st md; do
+      [ -n "$st" ] || continue
+      case "$st" in *.*) err "driver.models.$st: each step names one model, a string"; continue ;; esac
+      case "$md" in
+        ''|*[[:space:]]*) err "driver.models.$st names no model, or one with a space in it: \"$md\"" ;;
+        *) if [ "$st" = default ]; then say "driver: every step not named under driver.models runs on $md"; else say "driver: the $st step runs on $md"; fi ;;
+      esac
+    done <<MODELS
+$ms
+MODELS
+  fi
+fi
+if mc=$(sb_get "$cfg" driver.mcp_config); then
+  if [ -z "$mc" ]; then say "driver: its sessions load no MCP server (driver.mcp_config is \"\")"
+  else
+    case "$mc" in /*) mf=$mc ;; *) mf="$(dirname "$(dirname "$file")")/$mc" ;; esac
+    if [ ! -f "$mf" ]; then err "\"driver.mcp_config\" names $mc, which does not exist; the driver's sessions would load every MCP server"
+    elif ! mflat=$(sb_flatten < "$mf" 2>/dev/null); then err "\"driver.mcp_config\" names $mc, which is not valid JSON"
+    elif ! printf '%s\n' "$mflat" | grep -q '^mcpServers'; then err "\"driver.mcp_config\" names $mc, which has no \"mcpServers\" object (the shape claude --mcp-config takes)"
+    else say "driver: its sessions load only the MCP servers in $mc: $(printf '%s\n' "$mflat" | sed -n 's/^mcpServers\.\([^.	]*\)[.	].*/\1/p' | sort -u | tr '\n' ' ' | sed 's/ $//'); not the project's .mcp.json, the plugins' or the claude.ai connectors"
+    fi
+  fi
+fi
+if tt=$(sb_get "$cfg" driver.touched_tests); then
+  case "$tt" in *[![:space:]]*) say "driver: a build session runs \`$tt\` after each task, and the full suite once when every task is ticked" ;;
+    *) err "\"driver.touched_tests\" is empty: the command that runs only the tests of what changed, or remove the key" ;; esac
+fi
 owner=$(sb_get "$cfg" owner.name) || owner=
 [ -n "$owner" ] || err "\"owner.name\" is missing; the skills address the product owner by it"
 [ -n "$owner" ] && say "product owner: $owner"
@@ -139,7 +176,8 @@ for event in on_edit on_stop; do
     if [ "$event" = on_edit ]; then
       say "after each edit to $paths: $name runs \`$run\`; a failure is fed back to the session"
     else
-      say "at stop, when $paths has uncommitted changes not yet passed: $name runs \`$run\`; a failure keeps the session working"
+      up=; [ "$(sb_get "$cfg" "$rule.unpushed")" = true ] && up=" or commits not yet pushed"
+      say "at stop, when $paths has uncommitted changes$up not yet passed: $name runs \`$run\`; a failure keeps the session working when it made one of the failing changes"
     fi
     i=$((i + 1))
   done

@@ -269,9 +269,14 @@ proof run names one that does not.
 
 ## 4. Adversarial review, on every draft
 
-Do not call ExitPlanMode on the first draft, and not on the folded one either. Launch the
-`serial-build:adversarial-reviewer` agent with: the draft's path or text, the gate's roadmap
-section, the decision records and open questions it names, the source files the tasks touch, and
+Do not call ExitPlanMode on the first draft, and not on the folded one either. First write the
+review pack, which bundles what the reviewer would otherwise read one file at a time (the draft,
+the gate's roadmap section, the decision records and open questions it names, CLAUDE.md, the
+threat model, and every file the draft names in backticks):
+`sh "${CLAUDE_PLUGIN_ROOT}/scripts/review-pack.sh" <the draft's path> --out "${TMPDIR:-/tmp}/review-pack-<gate>.md"`.
+Name the source files the tasks touch in backticks in the draft, so the pack holds them. Launch the
+`serial-build:adversarial-reviewer` agent with: the pack's path (tell it to read the pack first,
+whole), any source file the pack lists as too large, and
 three to five attack questions specific to this gate (what would make it fail its own QA, what
 contradicts a record, what would not build). Tell it it may copy the repository into a scratch
 folder and try the risky parts, and must measure rather than assume.
@@ -299,8 +304,8 @@ command shows is a major finding, and a sentence that needs judgement means `Dem
 
 Fold in every accepted finding; the reviewer lists findings that need a setup outside the
 project's threat model unscored, under "For intake", and those are never folded (they go to
-`/serial-build:intake` after approval). Then review again with the prior findings listed as
-already folded, so the second pass hunts for new ones. Stop after a pass with no major finding
+`/serial-build:intake` after approval). Then write the pack again (the draft changed) and review
+again with the prior findings listed as already folded, so the second pass hunts for new ones. Stop after a pass with no major finding
 (+5), after a second or later pass whose verdict is "Approve as is" or "Fold and approve" (fold
 it; that fold needs no new review), or after three passes, and say which in one line at the end
 of the draft. A third pass's finding in the same area as an earlier pass's is not folded: it

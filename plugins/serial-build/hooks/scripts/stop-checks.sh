@@ -1,7 +1,13 @@
 #!/bin/sh
 # Stop: runs each "checks.on_stop" rule (usually a test suite) when files under
-# its paths have uncommitted changes, so a session cannot end its turn on red tests
-# it caused. The result is remembered by a checksum of the changed files: an
+# its paths have uncommitted changes (and, for a rule with "unpushed": true, when
+# commits not yet on the remote's default branch changed them), so a session cannot
+# end its turn on red tests it caused. Another session may be mid-task in the same
+# checkout (a driver's build, say), so a failure keeps this one working only when
+# it made at least one of the failing changes (lib.sh, sb_mine: its edit tools wrote
+# the file, or the file changed since it started and no other session's edit tools
+# wrote it); a failure on others' changes alone is reported, and the turn may end.
+# The result is remembered by a checksum of the changed files: an
 # unchanged tree never re-runs, whether it last passed or failed. A failure blocks
 # (exit 2, keeping the session working, with the failure on stderr) only the first
 # time that exact tree fails; ending the turn again on the same tree is allowed,
@@ -18,8 +24,9 @@
 set -u
 SB_PLUGIN=$(cd "$(dirname "$0")/../.." && pwd)
 . "$SB_PLUGIN/scripts/lib.sh"
-input=$(sb_read_input "stop_hook_active")
+input=$(sb_read_input "stop_hook_active session_id")
 [ "$(sb_get "$input" stop_hook_active)" = true ] && exit 0
+session=$(sb_get "$input" session_id 2>/dev/null) || session=
 
 # one ROOT: the checks for the project at ROOT, in a subshell of its own (its own
 # traps and exit). Exit 2 when a check failed for the first time on this tree.
@@ -37,7 +44,12 @@ one() (
   fi
 
   changed=$(sb_changed_files)
-  [ -n "$changed" ] || exit 0
+  # Commits not yet pushed count only for a rule that asks for them (issue 74).
+  unpushed= head=
+  if printf '%s\n' "$SB_CFG" | awk -F '\t' '$1 ~ /^checks\.on_stop\.[0-9]+\.unpushed$/ && $2 == "true" { f = 1 } END { exit !f }'; then
+    unpushed=$(sb_unpushed_files); head=$(git -C "$SB_ROOT" rev-parse -q --verify HEAD 2>/dev/null)
+  fi
+  [ -n "$changed$unpushed" ] || exit 0
 
   state=$(sb_state_dir)
   out=$(mktemp "${TMPDIR:-/tmp}/sb-stop.XXXXXX") || exit 0
@@ -54,9 +66,14 @@ one() (
     i=$((i + 1))
     run=$(sb_get "$SB_CFG" "$rule.run") || continue
     name=$(sb_get "$SB_CFG" "$rule.name") || name=$run
-    matched=$(printf '%s\n' "$changed" | sb_filter "$SB_CFG" "$rule.paths")
+    files=$changed at=
+    if [ -n "$unpushed" ] && [ "$(sb_get "$SB_CFG" "$rule.unpushed")" = true ]; then
+      files=$(printf '%s\n%s\n' "$changed" "$unpushed" | sed '/^$/d' | LC_ALL=C sort -u); at=$head
+    fi
+    matched=$(printf '%s\n' "$files" | sb_filter "$SB_CFG" "$rule.paths")
     [ -n "$matched" ] || continue
-    fingerprint=$( { printf '%s\n%s\n' "$run" "$matched"
+    # The commit is part of what was checked when unpushed commits are: a new one checks again.
+    fingerprint=$( { printf '%s\n%s\n%s\n' "$run" "$at" "$matched"
       printf '%s\n' "$matched" | (cd "$SB_ROOT" && tr '\n' '\0' | xargs -0 cksum 2>/dev/null); } | sb_hash)
     last=$(cat "$stamp" 2>/dev/null)
     if [ "$last" = "$fingerprint:pass" ]; then continue; fi
@@ -67,11 +84,18 @@ one() (
     if sb_run_rule "$run" "$out"; then
       printf '%s\n' "$fingerprint:pass" > "$stamp"
       rm -f "$stamp.why"
-      printf '%s passed on the uncommitted changes.\n' "$name"
+      printf '%s passed on the uncommitted changes%s.\n' "$name" "${at:+ and the commits not yet pushed}"
     else
       printf '%s\n' "$fingerprint:fail" > "$stamp"
       { printf '%s failed at the last turn end (command: %s):\n' "$name" "$run"; tail -n 10 "$out"; } > "$stamp.why"
-      printf '%s failed on the uncommitted changes (command: %s):\n%s\n' "$name" "$run" "$(tail -n 40 "$out")" >&2
+      mine=$(printf '%s\n' "$matched" | sb_mine "$session")
+      if [ -z "$mine" ]; then
+        # Not this session's changes: it is told, and its turn may end.
+        printf '%s failed (command: %s), but on changes this session did not make: another session in this checkout (a driver'"'"'s build, say) may be mid-task. This turn may end; leave that work to its session. The changes: %s\n%s\n' "$name" "$run" "$(printf '%s' "$matched" | tr '\n' ' ')" "$(tail -n 20 "$out")"
+        continue
+      fi
+      printf '%s failed on the changes (command: %s):\n%s\n' "$name" "$run" "$(tail -n 40 "$out")" >&2
+      printf 'This session changed %s. Another session may be mid-task in this checkout too (a driver'"'"'s build, say): fix what this session changed, and leave another session'"'"'s work to it.\n' "$(printf '%s' "$mine" | tr '\n' ' ' | sed 's/ $//')" >&2
       [ "$proofs" -eq 2 ] && printf 'A proof run (pid %s) died without finishing, so this may be a temporary change it left in the tree, not yours; see git status.\n' "$pid" >&2
       status=2
     fi
