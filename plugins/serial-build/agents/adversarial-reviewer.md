@@ -117,10 +117,14 @@ Return exactly this, and nothing before it:
 <sum of points> (<n> major improvements, <n> major, <n> minor)
 
 ## Verdict
-<one of: "Approve as is", "Fold and approve", "Fold and review again">, and one sentence why.
+Verdict: <one of: "Approve as is", "Fold and approve", "Fold and review again">. <one sentence why>
 ```
 
-Leave "For intake" out when it is empty. The verdicts mean:
+Leave "For intake" out when it is empty. Keep the `Verdict:` label at the start of the line under
+"## Verdict", and write exactly one such line: a project's pre-push check may look for it to know
+the review finished. Its reason sentence must not use the words "review again" unless the verdict
+is "Fold and review again": a check that refuses any line containing them, so that verdict can
+never pass as an approval, would refuse an approving verdict that happened to say them. The verdicts mean:
 
 - **Approve as is**: nothing to fold.
 - **Fold and approve**: fold the findings as written; the fold needs no new review. A later
