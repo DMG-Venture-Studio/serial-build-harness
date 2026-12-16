@@ -361,7 +361,7 @@ expect "(a regression gate needs no line in the index)" 0 "PASS  every file of t
 echo "-- the driver runs a gate the owner demos, in the files layout"
 cat > "$WORK/fakeclaude" <<'EOF'
 #!/bin/sh
-printf '%s\n' "$*" >> "$FAKE_LOG"
+printf '%s\n' "$*" | sed 's/ --output-format json//' >> "$FAKE_LOG"
 prompt=
 while [ $# -gt 0 ]; do [ "$1" = -p ] && prompt=${2:-}; shift; done
 trap 'printf "{\"type\":\"result\",\"total_cost_usd\":0}\n"' EXIT

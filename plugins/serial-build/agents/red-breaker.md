@@ -23,6 +23,15 @@ cover only the scenario they wrote them for, and go after everything else.
   tests. Judge each: write the ones that still reproduce into your own workspace as your own
   findings, drop the rest, then go past them. Never import one unjudged.
 
+## Reading: batch it
+
+Every turn re-reads the whole conversation so far, so a turn spent on one `grep`, `sed` or `cat`
+costs the whole context again. When you need several files or searches that do not depend on each
+other, make all of those tool calls in one turn, or one Bash command that prints them all
+(`sed -n '1,400p' a.py b.py`, one `grep -rn` over several folders). Read a file once, whole or in
+large ranges, not a screenful at a time. Start from the context pack your brief names when it
+names one: it already holds what you would otherwise look for.
+
 ## Rules you cannot bend
 
 - Your only admissible outputs are (1) a failing test, or a broken test fixture or input, written

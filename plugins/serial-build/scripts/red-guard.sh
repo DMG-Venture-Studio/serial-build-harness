@@ -131,31 +131,8 @@ case "$mode" in
     # What the project ignores outside its .gitignore files is ignored there too.
     [ -f "$common/info/exclude" ] && mkdir -p "$dir/.git/info" && cp "$common/info/exclude" "$dir/.git/info/exclude"
     printf '%s\n%s\n' "$(pwd -P)" "$was" > "$dir/.git/$SB_CLONE_MARK"
-    # Ignored files a .worktreeinclude names, copied; never one git tracks.
-    (cd "$top" && git -c core.quotePath=false ls-files -z --others --ignored --exclude-per-directory=.worktreeinclude 2>/dev/null) |
-      tr '\0' '\n' | sed '/^$/d' | while IFS= read -r f; do
-        (cd "$top" && git check-ignore -q -- "$f") || continue
-        [ -f "$top/$f" ] && [ ! -e "$dir/$f" ] || continue
-        mkdir -p "$dir/$(dirname "$f")" && cp -p "$top/$f" "$dir/$f"
-      done
-    # Dependency folders, linked: the project's settings, then the repository top's.
-    for pair in "$SB_ROOT|$there" "$top|$dir"; do
-      from=${pair%%|*} to=${pair#*|}
-      [ -f "$from/.claude/settings.json" ] || continue
-      links=$(sb_flatten < "$from/.claude/settings.json" 2>/dev/null) || continue
-      k=0 m=$(sb_count "$links" worktree.symlinkDirectories)
-      while [ "$k" -lt "$m" ]; do
-        d=$(sb_get "$links" "worktree.symlinkDirectories.$k")
-        if [ -n "$d" ] && [ -e "$from/$d" ] && [ ! -e "$to/$d" ] && [ ! -L "$to/$d" ]; then
-          mkdir -p "$(dirname "$to/$d")" && ln -s "$from/$d" "$to/$d"
-          # A link is not the folder a ".venv/" ignore rule names, so the clone ignores it by path.
-          rel=${to#"$dir"}; rel=${rel#/}
-          mkdir -p "$dir/.git/info" && printf '/%s\n' "${rel:+$rel/}$d" >> "$dir/.git/info/exclude"
-        fi
-        k=$((k + 1))
-      done
-      [ "$SB_ROOT" = "$top" ] && break
-    done
+    # The untracked files the tests need, by the rule Claude Code uses for a worktree (lib.sh).
+    sb_seed_checkout "$top" "$dir" "$there"
     [ -d "$there" ] || { rm -rf "$dir"; refuse "the commit $was has no folder ${prefix:-.} for the project"; }
     printf '%s\n' "$there"
     ;;

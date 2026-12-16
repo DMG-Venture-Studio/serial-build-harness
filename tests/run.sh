@@ -1506,13 +1506,17 @@ echo "-- advance: the driver runs each ownerless step in its own headless sessio
 # A stand-in for Claude Code: logs the call, then does what that step's session would do.
 cat > "$WORK/fakeclaude" <<'EOF'
 #!/bin/sh
-printf '%s\n' "$*" >> "$FAKE_LOG"
+printf '%s\n' "$*" | sed 's/ --output-format json//' >> "$FAKE_LOG"
+# What the driver asked of the session beyond its prompt: the JSON result, and the Bash timeouts.
+case " $* " in *" --output-format json"*) echo json >> "$FAKE_LOG.fmt" ;; esac
+env | grep '^BASH_[A-Z_]*TIMEOUT_MS=' | sort > "$FAKE_LOG.env"
 prompt=
 while [ $# -gt 0 ]; do [ "$1" = -p ] && prompt=${2:-}; shift; done
 # With FAKE_COST set, the session's only output is a JSON result reporting that cost, as
 # claude -p --output-format json prints.
 if [ -n "${FAKE_COST:-}" ]; then exec 3>&1 >> "$FAKE_LOG.out" 2>&1; trap 'printf "{\"type\":\"result\",\"total_cost_usd\":%s}\n" "$FAKE_COST" >&3' EXIT
 # Otherwise it reports nothing spent, as a real session reports its cost, after its own output.
+elif [ -n "${FAKE_JSON:-}" ]; then trap 'printf "%s\n" "$FAKE_JSON"' EXIT
 else trap 'printf "{\"type\":\"result\",\"total_cost_usd\":0}\n"' EXIT; fi
 case "${FAKE_MODE:-}" in idle) exit 0 ;; fail) echo "the model was unreachable"; exit 1 ;; esac
 case "${FAKE_MODE:-}:$prompt" in
@@ -1620,7 +1624,7 @@ adv() { (cd "$dv" && SB_CLAUDE="$WORK/fakeclaude" SB_CLAUDE_ARGS="--permission-m
 dvp="$WORK/dvp"; ns_project "$dvp"; ns_plan | sed 's/^- \[ \] Refuse an empty name\./&\n- [ ] Trim the name./' | awk '{ gsub(/\\n/, "\n"); print }' > "$dvp/docs/plan.md"; commit "$dvp" "Plan: first-gate, two tasks"
 (cd "$dvp" && FAKE_MODE=idle FAKE_COST=500 SB_CLAUDE="$WORK/fakeclaude" "$SHELL_UNDER_TEST" "$S/advance.sh" --max-steps 1) > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out"); err=
 expect "a run needs no budget: Claude sessions bill nothing, whatever the CLI reports (the owner's correction)" 1 "build already ran for first-gate in this run without moving anything"
-check "(the session ran uncapped and was never asked for its cost)" '[ "$(grep -c . "$FAKE_LOG")" -eq 1 ] && ! grep -q -- "--max-budget-usd" "$FAKE_LOG" && ! grep -q -- "--output-format" "$FAKE_LOG" && ! printf "%s" "$out" | grep -q "cost"' "$(cat "$FAKE_LOG")$out"
+check "(the session ran uncapped, and no cost of it was printed)" '[ "$(grep -c . "$FAKE_LOG")" -eq 1 ] && ! grep -q -- "--max-budget-usd" "$FAKE_LOG" && ! printf "%s" "$out" | grep -q "cost"' "$(cat "$FAKE_LOG")$out"
 : > "$FAKE_LOG"
 (cd "$dvp" && FAKE_MODE=onetask SB_CLAUDE="$WORK/fakeclaude" "$SHELL_UNDER_TEST" "$S/advance.sh" --budget 5 --max-steps 2) > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out"); err=
 expect "a build that ticked a task and committed may be followed by another build, as a big gate needs" 1 "limit of 2 steps"
@@ -1628,6 +1632,30 @@ check "(two build sessions ran, each ticking one task)" '[ "$(grep -c "unticked 
 : > "$FAKE_LOG"
 (cd "$dvp" && FAKE_MODE=hang SB_STEP_TIMEOUT=2 SB_CLAUDE="$WORK/fakeclaude" "$SHELL_UNDER_TEST" "$S/advance.sh" --budget 5 --max-steps 1) > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out"); err=
 expect "a session that hangs is stopped at SB_STEP_TIMEOUT, saying so" 1 "ran past 2 seconds (SB_STEP_TIMEOUT) and was stopped"
+echo "-- advance: what a step used, its model, its MCP servers, its Bash timeouts, its tests (Release 1: P4a, P1, item 4, item 5, P2)"
+: > "$FAKE_LOG"; rm -f "$FAKE_LOG.fmt" "$FAKE_LOG.env"
+dvu="$WORK/dvu"; ns_project "$dvu"; ns_plan > "$dvu/docs/plan.md"; commit "$dvu" "Plan: first-gate"
+FJ='{"type":"result","result":"Ticked nothing.","num_turns":7,"duration_ms":125000,"usage":{"input_tokens":3},"modelUsage":{"claude-opus-5-5":{"inputTokens":3,"outputTokens":40,"cacheReadInputTokens":9000,"cacheCreationInputTokens":500},"claude-haiku-5-5":{"inputTokens":1,"outputTokens":2,"cacheReadInputTokens":30,"cacheCreationInputTokens":4}}}'
+(cd "$dvu" && FAKE_MODE=idle FAKE_JSON=$FJ SB_CLAUDE="$WORK/fakeclaude" "$SHELL_UNDER_TEST" "$S/advance.sh" --max-steps 1) > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out"); err=
+check "each step's session is asked for its result as JSON, and one line says what it used, by model, subagents included" 'grep -qx json "$FAKE_LOG.fmt" && printf "%s" "$out" | grep -q "^advance: the build session for first-gate used 7 turns over 2 min; tokens by model (uncached in / cache write / cache read / out): claude-opus-5-5 3 / 500 / 9000 / 40; claude-haiku-5-5 1 / 4 / 30 / 2\."' "$out"
+ul=$(find "$TMPDIR" -name usage.tsv -exec grep -l "	first-gate	build	" {} + | head -n 1); slog=$(find "$TMPDIR" -path '*/advance/*-build.log' -exec grep -lx "Ticked nothing." {} + | head -n 1)
+check "(the reply is in the step's log as text, and usage.tsv has one row per model, with no cost)" 'grep -qx "Ticked nothing." "$slog" && [ "$(grep -c "	first-gate	build	" "$ul")" -eq 2 ] && grep -q "	first-gate	build	claude-opus-5-5	7	125	3	500	9000	40$" "$ul"' "$(cat "$slog" "$ul" 2>&1)"
+check "the session's Bash commands may run in the foreground for an hour, two hours less ten minutes at most, under the step limit" 'grep -qx "BASH_DEFAULT_TIMEOUT_MS=3600000" "$FAKE_LOG.env" && grep -qx "BASH_MAX_TIMEOUT_MS=6600000" "$FAKE_LOG.env"' "$(cat "$FAKE_LOG.env")"
+check "and the build is told its time limit, so it commits as it goes" 'grep -q "This session is stopped after 120 minutes" "$FAKE_LOG"' "$(cat "$FAKE_LOG")"
+check "with no driver keys, no model, MCP or tests flag is added" '! grep -q -- "--model\|--mcp-config\|test-touched" "$FAKE_LOG"' "$(cat "$FAKE_LOG")"
+cp "$dvu/.claude/serial-build.json" "$WORK/dvu.cfg"
+printf '{"mcpServers":{"db":{"command":"true"}}}\n' > "$dvu/.claude/driver-mcp.json"
+sed 's/^{/{"driver":{"models":{"build":"claude-opus-5-5","default":"sonnet"},"mcp_config":".claude\/driver-mcp.json","touched_tests":"make test-touched"},/' "$WORK/dvu.cfg" > "$dvu/.claude/serial-build.json"
+commit "$dvu" "driver keys"
+: > "$FAKE_LOG"
+(cd "$dvu" && FAKE_MODE=idle SB_CLAUDE="$WORK/fakeclaude" "$SHELL_UNDER_TEST" "$S/advance.sh" --max-steps 1) > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out"); err=
+check "driver.models picks the build's model, driver.mcp_config its only MCP servers, after the prompt" 'grep -q -- " --model claude-opus-5-5 --strict-mcp-config --mcp-config $dvu/.claude/driver-mcp.json$" "$FAKE_LOG"' "$(cat "$FAKE_LOG")"
+check "driver.touched_tests: the build runs it after each task, the full suite once at the end" 'grep -q "After each task, run only the tests of what it touched, with: make test-touched; and when every task is ticked, run the full suite once" "$FAKE_LOG"' "$(cat "$FAKE_LOG")"
+: > "$FAKE_LOG"
+(cd "$dvu" && FAKE_MODE=idle SB_CLAUDE="$WORK/fakeclaude" SB_CLAUDE_ARGS="--model haiku" "$SHELL_UNDER_TEST" "$S/advance.sh" --max-steps 1) > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out"); err=
+check "the owner's own --model in SB_CLAUDE_ARGS decides instead" 'grep -q -- "^--model haiku -p " "$FAKE_LOG" && ! grep -q -- "--model claude-opus-5-5" "$FAKE_LOG"' "$(cat "$FAKE_LOG")"
+script "$dvu" check-config.sh
+expect "check-config reads the driver keys out to the owner" 0 "driver: its sessions load only the MCP servers in .claude/driver-mcp.json: db"
 : > "$FAKE_LOG"
 adv --dry-run; expect "a dry run names the first step and why" 0 "would run build for first-gate"
 check "a dry run starts no session" '[ ! -s "$FAKE_LOG" ]'
@@ -1704,7 +1732,7 @@ drive "$do_" --until first-gate --said "build until first-gate, I'm out today" -
 expect "under a \$1 budget, sessions reporting \$0.40 each run on: Claude sessions are never spend (the owner's correction)" 1 "limit of 3 steps"
 check "it drafted, approved the clean draft without the owner, and built: three sessions" '[ "$(grep -c "^-p " "$FAKE_LOG")" -eq 3 ] && git -C "$do_" log --format=%s | grep -q "approved under the owner.s standing order"' "$(cat "$FAKE_LOG")"
 check "no session is capped or asked for its cost" '! grep -q -- "--max-budget-usd" "$FAKE_LOG" && ! grep -q -- "--output-format" "$FAKE_LOG" && ! printf "%s" "$out" | grep -q "stopped at the budget"' "$(cut -c 1-80 "$FAKE_LOG")$out"
-check "every session was told the owner's standing approvals" '[ "$(grep -c "push and merge once the tests pass" "$FAKE_LOG")" -ge 3 ]'
+check "the draft session is told the owner's standing approvals in its prompt; the others hear them once, from session start (Release 1, item 6)" '[ "$(grep -c "push and merge once the tests pass" "$FAKE_LOG")" -eq 1 ] && grep -A3 -- "-p /serial-build:gate --draft" "$FAKE_LOG" | grep -q "push and merge once the tests pass"' "$(cat "$FAKE_LOG")"
 script "$do_" advance.sh --order
 expect "--order shows the order, the owner's words and its third-party spend, and says Claude sessions are not counted" 0 "Third-party spend recorded under it (services, infrastructure, paid APIs; Claude sessions bill nothing and are not counted): \$0 of \$1."
 check "--order quotes the owner's words" 'printf "%s" "$out" | grep -q "I.m out today"'
@@ -2297,6 +2325,7 @@ ns_plan | awk '/^Acceptance: / { print "Demo by: agent (a command with exact out
 drive "$da"
 expect "a plain run builds, attacks and ships such a gate, then stops for the stage's demo" 2 "stopped for the owner at stage-demo"
 check "(three sessions: the build, the red lane, the handoff; no demo brief, no demo-runner)" '[ "$(sed -n "s/^-p \([^ ]*\).*/\1/p" "$FAKE_LOG" | tr "\n" " ")" = "Continue /serial-build:red /serial-build:handoff " ]' "$(cut -c 1-60 "$FAKE_LOG")"
+check "before the accept session the driver ran the proofs itself, with no model, and told the session they passed and where the output is (Release 1, item 1)" 'printf "%s" "$out" | grep -q "^advance: running the proofs for .* before its accept session (run-proofs.sh --plan, no model)" && printf "%s" "$out" | grep -q "^advance: every proof passed\.$" && grep -q "The driver has already run step 1.s proofs.*every one passed; its whole output is in .*-proofs.log" "$FAKE_LOG"' "$out$(cat "$FAKE_LOG")"
 check "(the done entry says the approved plan's Demo by: agent accepted it)" 'grep -q "^Accepted: \"Demo by: agent, in the plan the owner approved: " "$da/docs/done.md"' "$(grep Accepted "$da/docs/done.md" 2>/dev/null)"
 du="$WORK/du"; ns_project "$du"
 ns_plan | awk '/^Acceptance: / { print "Demo by: agent (a command with exact output, nothing judged by feel)"; print "" } { print }' > "$du/docs/plan.md"; commit "$du" "Plan: first-gate"; : > "$FAKE_LOG"

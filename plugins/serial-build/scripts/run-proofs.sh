@@ -29,6 +29,12 @@
 #   run-proofs.sh --clear   removes a marker a run left when it died. Refuses
 #                           while the run that holds it is alive.
 #
+# A command listed under several gates (the whole suite, an image build) runs once per run:
+# its first result is reported under every gate that lists it, saying so, and a failure counts
+# against each of them. A proof whose result depends on what ran before it is a broken proof
+# already, and the left-the-tree-changed check below names the ones that change what the next
+# command sees.
+#
 # Run from the project root. Let it finish: run it in the background when it
 # may outlast the tool's timeout, rather than running proofs one by one.
 set -u
@@ -97,26 +103,44 @@ if ! sb_proof_hold run-proofs.sh; then
   exit 3
 fi
 out=$(mktemp "${TMPDIR:-/tmp}/sb-proofs.XXXXXX") || exit 1
-trap 'sb_proof_release; rm -f "$out"' EXIT
+# Each command's result, kept for the rest of the run: <checksum of the command>.status (pass or
+# fail), .out (its output's tail) and .gate (the gate it first ran for).
+memo=$(mktemp -d "${TMPDIR:-/tmp}/sb-proofs-memo.XXXXXX") || exit 1
+trap 'sb_proof_release; rm -rf "$out" "$memo"' EXIT
 trap 'exit 130' INT TERM HUP
 
 # tree: the uncommitted files and their checksums, to see what a proof left.
 tree() { sb_changed_files | while IFS= read -r f; do printf '%s %s\n' "$(sb_sum "$f")" "$f"; done; }
 
 failed= left= status=0 pfailed=
+# failed_for GATE: a failure counts against GATE (the gate in flight's own, or a shipped one's).
+failed_for() { case "$1" in "plan "*) pfailed=1 ;; *) failed="$failed $1" ;; esac; status=1; }
 while IFS="$TAB" read -r gate cmd; do
   case "$cmd" in
     MANUAL) echo "manual, not re-run: $gate"; continue ;;
     NONE) echo "no proof to re-run: $gate"; continue ;;
   esac
+  m="$memo/$(printf '%s' "$cmd" | sb_hash)"
+  if [ -f "$m.status" ]; then
+    # Run already in this run, for another gate: its result stands for this one too.
+    if [ "$(cat "$m.status")" = pass ]; then
+      echo "pass: $gate: $cmd (ran once for $(cat "$m.gate"), not run again)"
+    else
+      echo "FAIL: $gate: $cmd (ran once for $(cat "$m.gate"), not run again; its output is above)"
+      failed_for "$gate"
+    fi
+    continue
+  fi
+  printf '%s' "$gate" > "$m.gate"
   before=$(tree)
   if (sh -c "$cmd") > "$out" 2>&1 < /dev/null; then
+    echo pass > "$m.status"
     echo "pass: $gate: $cmd"
   else
+    echo fail > "$m.status"
     echo "FAIL: $gate: $cmd"
     tail -n 20 "$out" | sed 's/^/    /'
-    case "$gate" in "plan "*) pfailed=1 ;; *) failed="$failed $gate" ;; esac
-    status=1
+    failed_for "$gate"
   fi
   after=$(tree)
   if [ "$before" != "$after" ]; then

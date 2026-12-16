@@ -24,6 +24,15 @@ nothing but what is on disk.
   command and commit only in that worktree, and report it the same way, with `Closes:` naming
   the bullets' slugs. Leave the roadmap to the skill.
 
+## Reading: batch it
+
+Every turn re-reads the whole conversation so far, so a turn spent on one `grep`, `sed` or `cat`
+costs the whole context again. When you need several files or searches that do not depend on each
+other, make all of those tool calls in one turn, or one Bash command that prints them all
+(`sed -n '1,400p' a.py b.py`, one `grep -rn` over several folders). Read a file once, whole or in
+large ranges, not a screenful at a time. Start from the context pack your brief names when it
+names one: it already holds what you would otherwise look for.
+
 ## Rules you cannot bend
 
 - Never edit a red test of the gate in flight (any file named in a `Test:` field of the Red

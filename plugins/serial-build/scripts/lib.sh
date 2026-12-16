@@ -562,11 +562,16 @@ sb_review_hold() {
 sb_hold_hard() { awk -F '\t' '$1 == "hard" || $NF ~ /^docs\/plan\.md \(/ { f = 1 } END { exit !f }' "$1"; }
 
 # sb_standing: the owner's standing approvals in the loaded config (SB_CFG), one "- <approval>" line
-# each, then the spend allowance when standing.spend_usd is set. Empty when there are none.
+# each, then the spend allowance when standing.spend_usd is set. Empty when there are none. An
+# approval that lasts "until <gate> ships" (or "has shipped", "is shipped") is left out once that
+# gate has shipped: it has run out, and a session told it would act on it.
 sb_standing() {
   _sb_n=$(sb_count "$SB_CFG" standing.approvals); _sb_i=0
   while [ "$_sb_i" -lt "$_sb_n" ]; do
-    printf -- '- %s\n' "$(sb_get "$SB_CFG" "standing.approvals.$_sb_i")"; _sb_i=$((_sb_i + 1))
+    _sb_a=$(sb_get "$SB_CFG" "standing.approvals.$_sb_i"); _sb_i=$((_sb_i + 1))
+    _sb_g=$(printf '%s\n' "$_sb_a" | sed -nE 's/.*[Uu]ntil `*([a-z0-9][a-z0-9-]*)`* (ships|has shipped|is shipped).*/\1/p' | head -n 1)
+    [ -n "$_sb_g" ] && sb_gate_shipped "$_sb_g" && continue
+    printf -- '- %s\n' "$_sb_a"
   done
   if _sb_s=$(sb_get "$SB_CFG" standing.spend_usd) && [ -n "$_sb_s" ]; then
     printf -- '- spend up to $%s per task on third-party spend: money a third party bills, such as infrastructure and services you create (a Railway service, a database, a domain) and paid APIs you call, recurring ones included. Claude Code sessions are not spend: they run on the owner'"'"'s Claude login and bill nothing, so never count, estimate or limit them. Before creating anything a third party bills, estimate its cost and record it with: sh "%s/scripts/next-step.sh" spend <dollars> "<what>" [--per-day] (it refuses a spend the budget cannot cover; then park the question instead); record --stopped "<what>" when you tear it down. The allowance is a total, and a recurring item counts for every day it runs; one billing more than $1 a day is reported to the owner as soon as it starts, the rest afterwards\n' "$_sb_s" "$SB_PLUGIN"
@@ -1006,6 +1011,88 @@ sb_inbox_items() {
 # sb_run_rule CMD FILE: runs CMD with sh from the project root, output to FILE.
 sb_run_rule() {
   (cd "$SB_ROOT" && sh -c "$1") > "$2" 2>&1
+}
+
+# Which session made a change, for the end-of-turn check: a session that ends its turn on failing
+# tests is kept working only when it made at least one of the failing changes, since another
+# session (a driver's build, say) may be mid-task in the same checkout.
+# sb_started_file SESSION: the marker the session-start hook leaves when SESSION starts (per user).
+sb_started_file() {
+  _sb_dir="${TMPDIR:-/tmp}"
+  printf '%s/serial-build-%s/started-%s\n' "${_sb_dir%/}" "$(id -u)" "$1"
+}
+# sb_touched_file SESSION: the files of SB_ROOT that SESSION's edit tools (Edit, Write, MultiEdit,
+# NotebookEdit) wrote, one path from the project root per line (hooks/scripts/touch-record.sh).
+sb_touched_file() { printf '%s/touched-%s\n' "$(sb_state_dir)" "$1"; }
+# sb_mine SESSION: of the files on stdin (paths from SB_ROOT), those SESSION made: one its edit
+# tools wrote, or one changed on disk since it started (by a command it ran, say) that no other
+# session's edit tools wrote since. A file that is gone counts as its own. Without a session, or
+# with no marker of its start (a session from before this check knew of sessions), every file is
+# its own, as the check always took them.
+sb_mine() {
+  _sb_st=$(sb_started_file "${1:-}")
+  if [ -z "${1:-}" ] || [ ! -f "$_sb_st" ]; then cat; return 0; fi
+  _sb_me=$(sb_touched_file "$1")
+  _sb_ot=$(find "$(sb_state_dir)" -name 'touched-*' ! -name "touched-$1" -newer "$_sb_st" 2>/dev/null)
+  while IFS= read -r _sb_f; do
+    [ -n "$_sb_f" ] || continue
+    if [ -f "$_sb_me" ] && grep -qxF -- "$_sb_f" "$_sb_me"; then printf '%s\n' "$_sb_f"; continue; fi
+    if [ ! -e "$SB_ROOT/$_sb_f" ]; then printf '%s\n' "$_sb_f"; continue; fi
+    [ -n "$(find "$SB_ROOT/$_sb_f" -prune -newer "$_sb_st" 2>/dev/null)" ] || continue
+    if [ -n "$_sb_ot" ] && printf '%s\n' "$_sb_ot" | while IFS= read -r _sb_o; do grep -qxF -- "$_sb_f" "$_sb_o" && exit 0; done; then continue; fi
+    printf '%s\n' "$_sb_f"
+  done
+}
+# sb_unpushed_files: the files of SB_ROOT changed by commits not yet on the remote's default branch
+# (origin/HEAD, else origin/main or origin/master), from where they part; nothing without such a
+# remote branch. For an on_stop rule with "unpushed": true (issue 74).
+sb_unpushed_files() {
+  _sb_ub=$(git -C "$SB_ROOT" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null) || _sb_ub=
+  if [ -z "$_sb_ub" ]; then
+    for _sb_c in origin/main origin/master; do
+      git -C "$SB_ROOT" rev-parse -q --verify "$_sb_c" >/dev/null 2>&1 && { _sb_ub=$_sb_c; break; }
+    done
+  fi
+  [ -n "$_sb_ub" ] || return 0
+  (cd "$SB_ROOT" && git -c core.quotePath=false diff --no-renames --name-only --relative "$_sb_ub...HEAD" -- . "$SB_NOT_WORKTREES" "$SB_NOT_LOCAL" 2>/dev/null) |
+    sed '/^$/d' | sb_drop_local | LC_ALL=C sort -u
+}
+
+# sb_seed_checkout TOP DIR THERE: gives a new checkout of the repository whose top is TOP (DIR, its
+# top; THERE, the project's folder in it) the untracked files the project's tests need, by the rule
+# Claude Code uses for a worktree: every ignored file a .worktreeinclude names is copied (never one
+# git tracks, and never over a file already there), and every folder worktree.symlinkDirectories
+# names in .claude/settings.json (the project's at SB_ROOT, then TOP's) is linked. The red lane's
+# clones and the plan drafts' worktrees are cut with it, so a test cache listed there (a
+# .testmondata) makes their first run of the touched tests a short one, not the whole suite.
+sb_seed_checkout() {
+  (cd "$1" && git -c core.quotePath=false ls-files -z --others --ignored --exclude-per-directory=.worktreeinclude 2>/dev/null) |
+    tr '\0' '\n' | sed '/^$/d' | while IFS= read -r _sb_f; do
+      (cd "$1" && git check-ignore -q -- "$_sb_f") || continue
+      [ -f "$1/$_sb_f" ] && [ ! -e "$2/$_sb_f" ] || continue
+      mkdir -p "$2/$(dirname "$_sb_f")" && cp -p "$1/$_sb_f" "$2/$_sb_f"
+    done
+  for _sb_p in "$SB_ROOT|$3" "$1|$2"; do
+    _sb_from=${_sb_p%%|*} _sb_to=${_sb_p#*|}
+    if [ -f "$_sb_from/.claude/settings.json" ] && _sb_ln=$(sb_flatten < "$_sb_from/.claude/settings.json" 2>/dev/null); then
+      _sb_k=0 _sb_m=$(sb_count "$_sb_ln" worktree.symlinkDirectories)
+      while [ "$_sb_k" -lt "$_sb_m" ]; do
+        _sb_d=$(sb_get "$_sb_ln" "worktree.symlinkDirectories.$_sb_k")
+        if [ -n "$_sb_d" ] && [ -e "$_sb_from/$_sb_d" ] && [ ! -e "$_sb_to/$_sb_d" ] && [ ! -L "$_sb_to/$_sb_d" ]; then
+          mkdir -p "$(dirname "$_sb_to/$_sb_d")" && ln -s "$_sb_from/$_sb_d" "$_sb_to/$_sb_d"
+          # A link is not the folder a ".venv/" ignore rule names, so a clone ignores it by path.
+          # A worktree shares its exclude file with the checkout it came from, so it is left alone.
+          if [ -d "$2/.git" ]; then
+            _sb_r=${_sb_to#"$2"}; _sb_r=${_sb_r#/}
+            mkdir -p "$2/.git/info" && printf '/%s\n' "${_sb_r:+$_sb_r/}$_sb_d" >> "$2/.git/info/exclude"
+          fi
+        fi
+        _sb_k=$((_sb_k + 1))
+      done
+    fi
+    [ "$SB_ROOT" = "$1" ] && break
+  done
+  return 0
 }
 
 # Files with uncommitted changes under SB_ROOT, one per line, relative to it:

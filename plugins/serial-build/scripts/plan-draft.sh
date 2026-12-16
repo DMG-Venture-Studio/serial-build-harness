@@ -8,8 +8,11 @@
 # draft session writes reaches the project. The
 # owner approves it, as any plan, when /serial-build:gate takes it.
 #
-#   start <gate>          cuts the branch at HEAD and its worktree, and prints the
-#                         command that launches the draft session there
+#   start <gate>          cuts the branch at HEAD and its worktree, copies into it the
+#                         ignored files a .worktreeinclude names and links the folders
+#                         worktree.symlinkDirectories names, as the red lane's clones
+#                         get them, and prints the command that launches the draft
+#                         session there
 #   save <gate> [file]    commits the draft (default: docs/plan.md in the draft
 #                         worktree) on the branch, recording the commit it was
 #                         reviewed against. Refuses a draft that says "Demo by:
@@ -79,6 +82,9 @@ case "$mode" in
     git worktree add -q -b "$branch" "$wt" HEAD || refuse "could not make the draft worktree"
     mkdir -p "${from%/*}" && pwd -P > "$from"
     there="$wt/${prefix%/}"; there=${there%/}
+    # The untracked files the tests need (.worktreeinclude, worktree.symlinkDirectories), as the
+    # red lane's clones get them, so a reviewer's run of the tests there starts warm.
+    sb_seed_checkout "$(git rev-parse --show-toplevel)" "$wt" "$there"
     printf 'plan-draft: the draft of %s will be written in %s, on the branch %s, cut at %s.\nLaunch the draft session there:\n  cd "%s" && claude --bg --name "draft plan: %s" "/serial-build:gate --draft %s"\n' "$gate" "$there" "$branch" "$(git rev-parse --short HEAD)" "$there" "$gate" "$gate"
     ;;
   save)

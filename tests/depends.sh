@@ -121,7 +121,7 @@ check "a gate in flight does not count as shipped: reads has a plan and no done 
 # The driver takes waits as nothing to run, and runs no session.
 cat > "$WORK/fakeclaude" <<'EOF'
 #!/bin/sh
-printf '%s\n' "$*" >> "$FAKE_LOG"
+printf '%s\n' "$*" | sed 's/ --output-format json//' >> "$FAKE_LOG"
 EOF
 chmod +x "$WORK/fakeclaude"; export FAKE_LOG="$WORK/fake.log"; : > "$FAKE_LOG"
 (cd "$w" && SB_GATE=aerials SB_CLAUDE="$WORK/fakeclaude" "$SHELL_UNDER_TEST" "$S/advance.sh") > "$WORK/out" 2>&1; code=$? out=$(cat "$WORK/out")

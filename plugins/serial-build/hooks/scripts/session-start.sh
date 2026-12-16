@@ -120,6 +120,16 @@ report() (
 )
 
 home=${CLAUDE_PROJECT_DIR:-$(pwd)}
+# When this session started, once (a resumed or compacted session keeps its first start), so the
+# end-of-turn check can tell what this session changed from what another one did (lib.sh, sb_mine).
+input=$(sb_read_input "session_id")
+session=$(sb_get "$input" session_id 2>/dev/null) || session=
+case "$session" in ''|*/*) ;; *)
+  if sb_find_root "$home" >/dev/null || [ -n "$(sb_projects "$home")" ]; then
+    started=$(sb_started_file "$session"); mkdir -p "${started%/*}" 2>/dev/null
+    [ -f "$started" ] || : > "$started"
+  fi ;;
+esac
 if root=$(sb_find_root "$home"); then report "$root"; exit 0; fi
 roots=$(sb_projects "$home")
 [ -n "$roots" ] || exit 0

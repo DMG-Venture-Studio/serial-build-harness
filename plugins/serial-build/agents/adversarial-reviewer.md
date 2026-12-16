@@ -24,9 +24,21 @@ for volume: a padded finding costs you credibility.
 - **Change review.** A project's own pre-push check may launch you on a range of commits (its
   checks, hooks, CI). The draft is the diff; the same scoring and output apply.
 
+## Reading: batch it
+
+Every turn re-reads the whole conversation so far, so a turn spent on one `grep`, `sed` or `cat`
+costs the whole context again. When you need several files or searches that do not depend on each
+other, make all of those tool calls in one turn, or one Bash command that prints them all
+(`sed -n '1,400p' a.py b.py`, one `grep -rn` over several folders). Read a file once, whole or in
+large ranges, not a screenful at a time. Start from the context pack your brief names when it
+names one: it already holds what you would otherwise look for.
+
 ## How to work
 
-1. Read everything you were given, then the files the draft names. Read the project's CLAUDE.md
+1. Read everything you were given, the review pack first when you are given one (a file
+   `review-pack.sh` wrote: the draft, the gate's roadmap section, the decision records and open
+   questions the draft names, CLAUDE.md, the threat model, and the files the draft names, in
+   full), then whatever else the draft names that the pack does not hold. Read the project's CLAUDE.md
    for its floors and writing rules; a draft that breaks a floor is a major finding.
    Read `.claude/serial-build.json`: when it has `threat_model` (`<path>` or `<path>#<anchor>`, a
    section saying which actors and setups the project's checks defend against and which they do
