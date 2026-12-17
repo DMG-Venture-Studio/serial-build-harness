@@ -1380,12 +1380,27 @@ sb_product_files() {
     else _sb_every=; fi
     _sb_li=$((_sb_li + 1))
   done
+  _sb_pg=$(printf '%s\n' "$_sb_in" | sb_product_generated)
   printf '%s\n' "$_sb_in" | while IFS= read -r _sb_pf; do
     printf '%s\n' "$_sb_tests" | grep -qxF -- "$_sb_pf" && continue
+    # A lock file, or what red.product_generated names, is product code though generated: a
+    # dependency bump changes what runs, wherever its file sits.
+    if printf '%s\n' "$_sb_pg" | grep -qxF -- "$_sb_pf"; then printf '%s\n' "$_sb_pf"; continue; fi
     sb_generated "$_sb_pf" && continue
     if [ -n "$_sb_every" ]; then printf '%s\n' "$_sb_inlane" | grep -qxF -- "$_sb_pf" || continue; fi
     printf '%s\n' "$_sb_pf"
   done
+}
+
+# sb_product_generated: the lines of stdin (paths) that are product code even when the project
+# lists them as generated: the package managers' lock files, and what "red.product_generated"
+# names. They count whatever lane they sit outside of.
+sb_product_generated() {
+  _sb_lk=$(LC_ALL=C awk '{ n = $0; sub(/.*\//, "", n) }
+    n ~ /^(package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|uv\.lock|poetry\.lock|Pipfile\.lock|pdm\.lock|requirements[^\/]*\.txt|Cargo\.lock|Gemfile\.lock|go\.sum|composer\.lock|mix\.lock|Podfile\.lock|Package\.resolved|packages\.lock\.json|gradle\.lockfile|flake\.lock)$/ { print }')
+  _sb_pn=
+  sb_get "$SB_CFG" red.product_generated.# >/dev/null 2>&1 && _sb_pn=$(printf '%s\n' "$_sb_in" | sb_filter "$SB_CFG" red.product_generated)
+  printf '%s\n%s\n' "$_sb_lk" "$_sb_pn" | sed '/^$/d' | LC_ALL=C sort -u
 }
 
 # sb_red_threshold NAME: red.thresholds.NAME is true in the config.

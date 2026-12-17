@@ -269,6 +269,9 @@ exit "$rc"
 EOF
 chmod +x "$WORK/fakelane"
 export LANE_LOG="$WORK/lane.log" ENDS="$WORK/ends" ENTRIES="$WORK/entries" SB_LANE_CMD="$WORK/fakelane" SB_LANES_POLL=1
+# Sized runs (no --max) measure this Mac before each start; the tests answer for it, and start
+# lanes back to back.
+export SB_LANES_ROOM='echo "room, for a test"; exit 0' SB_LANES_WARMUP=0
 mkdir -p "$ENDS" "$ENTRIES" "$ENDS/a" "$ENDS/b"
 for g in reads aerials captures lookup dumps; do entry "$g" > "$ENTRIES/$g"; done
 p="$WORK/p"; project "$p"; export SB_LANES="$WORK/planes"; : > "$LANE_LOG"
@@ -310,6 +313,20 @@ check "the summary says what each gate left on origin waits for" 'printf "%s" "$
 : > "$LANE_LOG"; printf '3\n' > "$ENDS/captures"
 script "$q" lanes.sh --max 1
 check "a lane with nothing to run is started again once origin has moved (reads shipped meanwhile), and only then" '[ "$(grep -c "^captures " "$LANE_LOG")" = 2 ] && [ "$(sed -n 1p "$LANE_LOG" | awk "{ print \$1 }")" = reads ] && printf "%s" "$out" | grep -q "  captures: shipped"' "$(cat "$LANE_LOG") $out"
+
+echo "-- lanes.sh: how many lanes at once is measured, not set (0.29.0)"
+r="$WORK/r"; project "$r"; export SB_LANES="$WORK/rlanes"; : > "$LANE_LOG"
+script "$r" lanes.sh --dry-run
+check "with no --max, a dry run would start the first ready gate and says the rest start as this Mac has room, with the measure" '[ "$(printf "%s\n" "$out" | grep -c "would start")" = 1 ] && printf "%s" "$out" | grep -q "captures is ready, and starts once this Mac has room for another lane (measured before each start: room, for a test)"' "$out"
+SB_LANES_ROOM='echo "this Mac is full, for a test"; exit 1' script "$r" lanes.sh
+check "with no room, only the first lane starts, the next ready gate waits, naming why, and the run still ends" '[ "$(grep -c . "$LANE_LOG")" -ge 1 ] && printf "%s" "$out" | grep -q "waits: this Mac is full, for a test" && printf "%s" "$out" | grep -q "as many lanes at once as this Mac has room for"' "$out $(cat "$LANE_LOG")"
+check "and never two at once: each lane started after the one before ended" '! printf "%s\n" "$out" | awk "/^lanes: started/ { if (open) bad = 1; open = 1 } /^lanes: [a-z-]*: / { open = 0 } END { exit !bad }"' "$out"
+r2="$WORK/r2"; project "$r2"; export SB_LANES="$WORK/r2lanes"; : > "$LANE_LOG"
+SB_LANES_ROOM='exit 2' SB_LANES_POLL=1 script "$r2" lanes.sh --dry-run
+check "where nothing can be measured, a dry run still names what waits" '[ "$code" = 0 ] && printf "%s" "$out" | grep -q "would start reads"' "$out"
+printf '{"version":1,"owner":{"name":"Ada"},"ledger":{"layout":"files"},"lanes": {"max": 1},"red":{"test_paths":["tests/**"]}}\n' > "$r2/.claude/serial-build.json"; commit "$r2" "a ceiling of one lane"; git -C "$r2" push -q origin HEAD 2>/dev/null
+script "$r2" lanes.sh --dry-run
+check "lanes.max is a ceiling on the measure, said in the dry run" '[ "$(printf "%s\n" "$out" | grep -c "would start")" = 1 ] && printf "%s" "$out" | grep -q "waits for a free lane (at most 1 at once)"' "$out"
 
 echo "-- lanes.sh --all: every project of a repository, as one run"
 m="$WORK/m"; mkdir -p "$m" && (cd "$m" && git init -q -b main)
