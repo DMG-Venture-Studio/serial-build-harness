@@ -232,6 +232,11 @@ for k in $(printf '%s\n' "$cfg" | sed -n 's/^red\.thresholds\.\([A-Za-z_]*\).*/\
     *) err "\"red.thresholds\" has an unknown key \"$k\" (no_product_change, clean_run_ends, untouched_lanes)" ;;
   esac
 done
+if sb_get "$cfg" red.product_generated >/dev/null 2>&1 && ! sb_get "$cfg" red.product_generated.# >/dev/null 2>&1; then
+  err "\"red.product_generated\" must be a list of path patterns"
+elif [ "$(sb_count "$cfg" red.product_generated)" -gt 0 ]; then
+  say "red threshold: generated files that still count as product code: $(k=0; n=$(sb_count "$cfg" red.product_generated); while [ "$k" -lt "$n" ]; do printf '%s ' "$(sb_get "$cfg" "red.product_generated.$k")"; k=$((k + 1)); done)(lock files always do)"
+fi
 if sb_get "$cfg" red.delta_paths.# >/dev/null 2>&1; then
   n=$(sb_count "$cfg" red.delta_paths)
   if [ "$n" -eq 0 ]; then err "\"red.delta_paths\" is empty: list the shared code whose change a delta run is due for, or leave it out"
@@ -296,10 +301,15 @@ if [ -n "$lanes_seen" ]; then
   else
     say "lanes: several gates may be in flight at once; a gate starts (its plan approved, its tasks built) only when every gate the first sentence of its \"Depends on:\" names has shipped, and next-step.sh says waits until then"
     for k in $(printf '%s\n' "$cfg" | sed -n 's/^lanes\.\([A-Za-z_]*\).*/\1/p' | sort -u); do
-      case "$k" in dir|setup|max|env_drop) ;; *) err "\"lanes\" has an unknown key \"$k\" (dir, setup, max, env_drop)" ;; esac
+      case "$k" in dir|setup|max|env_drop|load_per_core|ram_gb) ;; *) err "\"lanes\" has an unknown key \"$k\" (dir, setup, max, env_drop, load_per_core, ram_gb)" ;; esac
     done
     _lm=$(sb_get "$cfg" lanes.max 2>/dev/null) || _lm=
     case "$_lm" in '') ;; *[!0-9]*|0) err "\"lanes.max\" is \"$_lm\": the most lanes lanes.sh runs at once, a whole number of 1 or more" ;; esac
+    for _lk in load_per_core ram_gb; do
+      _lv=$(sb_get "$cfg" "lanes.$_lk" 2>/dev/null) || continue
+      printf '%s' "$_lv" | grep -Eq '^[0-9]+(\.[0-9]+)?$' && awk -v v="$_lv" 'BEGIN { exit !(v > 0) }' \
+        || err "\"lanes.$_lk\" is \"$_lv\": a number above 0"
+    done
     _ls=$(sb_get "$cfg" lanes.setup 2>/dev/null) || _ls=
     _i=0 _n=$(sb_count "$cfg" lanes.env_drop 2>/dev/null) || _n=0
     while [ "$_i" -lt "${_n:-0}" ]; do
@@ -324,7 +334,7 @@ done
 # What the owner settled for every gate: "autonomy".
 if printf '%s\n' "$cfg" | grep -q '^autonomy\.'; then
   for k in $(printf '%s\n' "$cfg" | sed -n 's/^autonomy\.\([A-Za-z_]*\).*/\1/p' | sort -u); do
-    case "$k" in plans|demos|hold|hold_review) ;; *) err "\"autonomy\" has an unknown key \"$k\" (plans, demos, hold, hold_review)" ;; esac
+    case "$k" in plans|demos|hold|hold_review|owner_reasons) ;; *) err "\"autonomy\" has an unknown key \"$k\" (plans, demos, hold, hold_review, owner_reasons)" ;; esac
   done
   _ap=$(sb_get "$cfg" autonomy.plans 2>/dev/null) || _ap=
   _ah=$(_i=0 _n=$(sb_count "$cfg" autonomy.hold); while [ "$_i" -lt "$_n" ]; do sb_get "$cfg" "autonomy.hold.$_i"; _i=$((_i + 1)); done | tr '\n' ' ' | sed 's/ $//')
@@ -334,9 +344,16 @@ if printf '%s\n' "$cfg" | grep -q '^autonomy\.'; then
   _ar=$(sb_get "$cfg" autonomy.hold_review 2>/dev/null) || _ar=
   case "$_ar" in
     '') ;;
-    agent) say "autonomy.hold_review: a driver session's change to what only the owner decides is put to the adversarial reviewer, which clears the hold on Approve as is or a committed Fold and approve; it still stops for the owner on spend, an irreversible deletion, a floor or Owner only question, or a new noun, adapter, surface or external, and never clears a change to the red lane's record or a recorded answer. Every clearing is listed in the driver's hold-reviews.tsv" ;;
+    agent) say "autonomy.hold_review: a driver session's change to what only the owner decides is put to the adversarial reviewer, which clears the hold on Approve as is or a committed Fold and approve; it still stops for the owner on spend, an irreversible deletion, a floor or Owner only question, a new noun, adapter, surface or external, or a loosened rule, check or list that limits what the product may do, say or collect (and any that serves autonomy.owner_reasons), and never clears a change to the red lane's record or a recorded answer. Every clearing is listed in the driver's hold-reviews.tsv" ;;
     *) err "\"autonomy.hold_review\" is \"$_ar\": \"agent\", or leave it out (the owner reads a held change and clears it with --reviewed)" ;;
   esac
+  _on=$(sb_count "$cfg" autonomy.owner_reasons)
+  if printf '%s\n' "$cfg" | grep -q '^autonomy\.owner_reasons'; then
+    _oi=0 _ok=1
+    while [ "$_oi" -lt "$_on" ]; do [ -n "$(sb_get "$cfg" "autonomy.owner_reasons.$_oi" 2>/dev/null)" ] || _ok=; _oi=$((_oi + 1)); done
+    if [ "$_on" -eq 0 ] || [ -z "$_ok" ]; then err "\"autonomy.owner_reasons\" is a list of the reasons, in words, that only the owner may loosen a rule for (such as [\"owner privacy\", \"a source's own terms\"])"
+    else say "autonomy.owner_reasons: a change that loosens a rule, check or list serving one of these $_on reason(s) goes back to the owner under hold_review, floor or not"; fi
+  fi
   case "$_ap" in
     '') ;;
     reviewed) say "autonomy.plans: a plan draft that is saved, so adversarially reviewed, is approved without the owner and without a standing order when every question it raises carries a recommendation and none is marked \"Owner only\"; each is taken and recorded as taken (advance.sh --taken), for the owner to overrule through intake" ;;
