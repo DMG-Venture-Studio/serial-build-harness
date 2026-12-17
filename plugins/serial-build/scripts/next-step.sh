@@ -456,7 +456,18 @@ if [ -f "$plan" ]; then
   # Said with the step, so whoever reads it knows why a gate planned as short is not.
   promoted=$(top | sb_lane_line | sed -n 's/^.*(promoted at \(.*\))[[:space:]]*$/\1/p')
   [ -z "$promoted" ] || promoted="; the gate left the short lane at $promoted, so it takes the full red lane and the owner's demo"
+  # The red lane's thresholds (red-skip.sh), each off unless the config turns it on: a gate whose
+  # commits touch no product code, or whose last run found nothing on product code that has not
+  # changed since, needs no red run. The skip is written into the record and committed, and the
+  # gate goes on to the step after the red lane; red-status.sh checks the reason again each time.
+  if in_git && ! red_clear && _skip=$(sh "$SB_SCRIPTS/red-skip.sh" auto 2>&1); then
+    printf '%s\n' "$_skip" >&2
+    planv=$(sb_plan_view)
+  fi
   if ! red_clear; then
+    # A clean last run with product code moved since: only a delta run on what moved.
+    _moved=$(sh "$SB_SCRIPTS/red-skip.sh" clean-run 2>/dev/null | sed -n 's/^red-skip: \(the last red run, cut from .*a delta run on what moved is due\).*$/\1/p')
+    [ -z "$_moved" ] || [ "$lane" = short ] || say red no "the gate is built, and $_moved$promoted" "/serial-build:red --delta"
     # The red lane's own stopping rule: two fix rounds that still found failures
     # are the owner's choice, never a third round (the count red-file.sh makes).
     deltas=$(awk '/^Red run:/ {

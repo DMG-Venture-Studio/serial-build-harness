@@ -215,6 +215,33 @@ if [ "$n" -gt 0 ]; then
 else
   say "red lane: one breaker per run (no \"red.lanes\")"
 fi
+# The red lane's thresholds (red-skip.sh): each spares a run that could find nothing, and is off
+# unless it is true here.
+for k in $(printf '%s\n' "$cfg" | sed -n 's/^red\.thresholds\.\([A-Za-z_]*\).*/\1/p' | sort -u); do
+  case "$k" in
+    no_product_change|clean_run_ends|untouched_lanes)
+      case "$(sb_get "$cfg" "red.thresholds.$k")" in
+        true) case "$k" in
+            no_product_change) say "red threshold: a gate whose own commits touch no product code (only docs, tests or generated files) gets no red run" ;;
+            clean_run_ends) say "red threshold: a run that found nothing ends the red lane while no product code changes after it; when some does, only a delta run on what moved" ;;
+            untouched_lanes) say "red threshold: a lane of red.lanes, after the first, whose paths the gate does not touch is skipped" ;;
+          esac ;;
+        false) ;;
+        *) err "\"red.thresholds.$k\" is \"$(sb_get "$cfg" "red.thresholds.$k")\": true or false" ;;
+      esac ;;
+    *) err "\"red.thresholds\" has an unknown key \"$k\" (no_product_change, clean_run_ends, untouched_lanes)" ;;
+  esac
+done
+if sb_get "$cfg" red.delta_paths.# >/dev/null 2>&1; then
+  n=$(sb_count "$cfg" red.delta_paths)
+  if [ "$n" -eq 0 ]; then err "\"red.delta_paths\" is empty: list the shared code whose change a delta run is due for, or leave it out"
+  else
+    paths=$(k=0; while [ "$k" -lt "$n" ]; do printf '%s ' "$(sb_get "$cfg" "red.delta_paths.$k")"; k=$((k + 1)); done)
+    say "red threshold: after a run with findings, a delta run is due only when the fixes touch $paths"
+  fi
+elif sb_get "$cfg" red.delta_paths >/dev/null 2>&1; then
+  err "\"red.delta_paths\" must be a list of path patterns"
+fi
 
 # The short lane: which paths a gate may add or change and still skip the demo and all but one
 # red run (short-lane.sh decides, from the plan's list of files and then from the diff). Absent,

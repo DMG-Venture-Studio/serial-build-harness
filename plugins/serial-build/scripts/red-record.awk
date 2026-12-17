@@ -12,6 +12,7 @@
 #   ORPHAN  <findings above the first run line>
 #   COST    <run n> <what the run cost, from "Cost: ..." on its run line>
 #   VOID    <the "Voided red run:" line>   (a run red-guard or red-import threw away)
+#   SKIP    <the runs above it> <the "Red skipped:" line>   (a run a threshold spared, red-skip.sh)
 #
 # A finding bullet may wrap: indented lines after it belong to it.
 
@@ -58,6 +59,7 @@ bullet != "" && /^[ \t]+[^ \t]/ { bullet = bullet " " trim($0); next }
   if (match($0, /Cost: .*$/)) { c = substr($0, RSTART + 6); sub(/\.$/, "", c); C[run] = c }
   next
 }
+/^Red skipped:/ { inatt = 0; printf "SKIP\t%d\t%s\n", run, $0; next }
 /^Voided red run:/ { inatt = 0; V[++nv] = $0; next }
 /^Attempts that found nothing:/ { H[run] = 1; inatt = 1; next }
 /^- red-/ { inatt = 0; bullet = trim($0); next }

@@ -1330,3 +1330,79 @@ sb_filter() {
 sb_sum() {
   if [ -f "$1" ]; then cksum < "$1" | awk '{print $1 "-" $2}'; else echo gone; fi
 }
+
+# The red lane's thresholds (red.thresholds and red.delta_paths in the config): rules that spare a
+# red run which could find nothing. Each is off unless the config turns it on. Every skip is
+# written into the record as a "Red skipped:" line, and red-status.sh checks its reason again
+# each time, so a skip stops counting once the code it rested on changes. red-skip.sh applies them.
+
+# sb_own_changes BASE: "<A|M|D><TAB><path>" for each path this branch's own commits changed since
+# BASE, judged by how it differs between BASE and HEAD: each commit on the first-parent line, a
+# merge commit counting only for what it changed against every parent. Then "MERGED<TAB><n>" when
+# n more paths differ only through what a merge brought in from another branch. Status 1 when git
+# cannot compare.
+sb_own_changes() {
+  _sb_net=$(git diff --name-status --no-renames --relative "$1" HEAD -- . 2>/dev/null) || return 1
+  _sb_own=$(git log --first-parent --cc --no-renames --relative --format= --name-only "$1..HEAD" -- . 2>/dev/null) || return 1
+  printf '%s\n' "$_sb_net" | SB_OWN=$_sb_own awk -F '\t' '
+    BEGIN { n = split(ENVIRON["SB_OWN"], o, "\n"); for (i = 1; i <= n; i++) if (o[i] != "") own[o[i]] = 1 }
+    $0 == "" { next }
+    ($2 in own) { print; next }
+    { m++ }
+    END { if (m) printf "MERGED\t%d\n", m }'
+}
+
+# sb_generated PATH: PATH is one of the project's generated files ("generated" in the config).
+sb_generated() {
+  _sb_gi=0 _sb_gn=$(sb_count "$SB_CFG" generated)
+  while [ "$_sb_gi" -lt "$_sb_gn" ]; do
+    _sb_gp=$(sb_get "$SB_CFG" "generated.$_sb_gi.path" 2>/dev/null) || _sb_gp=
+    [ -n "$_sb_gp" ] && sb_match "$1" "$_sb_gp" && return 0
+    _sb_gi=$((_sb_gi + 1))
+  done
+  return 1
+}
+
+# sb_product_files: the lines of stdin (paths) that are the project's product code, as the red
+# lane's thresholds read it: not under docs/, not a generated file, not under red.test_paths, and,
+# when every lane of red.lanes names its paths, under one of them. Needs SB_CFG.
+sb_product_files() {
+  _sb_in=$(sed '/^$/d' | grep -v '^docs/')
+  [ -n "$_sb_in" ] || return 0
+  _sb_tests=
+  sb_get "$SB_CFG" red.test_paths.# >/dev/null 2>&1 && _sb_tests=$(printf '%s\n' "$_sb_in" | sb_filter "$SB_CFG" red.test_paths)
+  _sb_ln=$(sb_count "$SB_CFG" red.lanes) _sb_li=0 _sb_every= _sb_inlane=
+  [ "$_sb_ln" -gt 0 ] && _sb_every=1
+  while [ "$_sb_li" -lt "$_sb_ln" ]; do
+    if sb_get "$SB_CFG" "red.lanes.$_sb_li.paths.#" >/dev/null 2>&1; then
+      _sb_inlane="$_sb_inlane$(printf '%s\n' "$_sb_in" | sb_filter "$SB_CFG" "red.lanes.$_sb_li.paths")
+"
+    else _sb_every=; fi
+    _sb_li=$((_sb_li + 1))
+  done
+  printf '%s\n' "$_sb_in" | while IFS= read -r _sb_pf; do
+    printf '%s\n' "$_sb_tests" | grep -qxF -- "$_sb_pf" && continue
+    sb_generated "$_sb_pf" && continue
+    if [ -n "$_sb_every" ]; then printf '%s\n' "$_sb_inlane" | grep -qxF -- "$_sb_pf" || continue; fi
+    printf '%s\n' "$_sb_pf"
+  done
+}
+
+# sb_red_threshold NAME: red.thresholds.NAME is true in the config.
+sb_red_threshold() { [ "$(sb_get "$SB_CFG" "red.thresholds.$1" 2>/dev/null)" = true ]; }
+
+# sb_red_gate_product BASE: the product files the gate's own commits changed since BASE (what a
+# merge brought in from another branch is not the gate's), committed or not.
+sb_red_gate_product() {
+  { sb_own_changes "$1" | grep -v '^MERGED	' | cut -f 2; sb_changed_files; } | LC_ALL=C sort -u | sb_product_files
+}
+
+# sb_red_moved COMMIT: the product files that differ now (committed or not) from COMMIT.
+sb_red_moved() { sb_tracked_changes "$1" | sb_product_files; }
+
+# sb_red_delta_due COMMIT: the product files that differ now from COMMIT under red.delta_paths, the
+# shared code whose change a delta run is due for; nothing when the config has no red.delta_paths.
+sb_red_delta_due() {
+  sb_get "$SB_CFG" red.delta_paths.# >/dev/null 2>&1 || return 0
+  sb_tracked_changes "$1" | sb_product_files | sb_filter "$SB_CFG" red.delta_paths
+}

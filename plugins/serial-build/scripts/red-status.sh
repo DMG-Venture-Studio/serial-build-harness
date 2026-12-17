@@ -93,10 +93,42 @@ if [ -n "$uncov" ]; then printf '%s\n' "$records" | sb_red_uncovered; exit 0; fi
 problems=
 tried=$(rows TRIED | cut -f 2)
 runs=$(rows RUN | grep -c .)
+# A run a threshold spared (red-skip.sh, "Red skipped:" lines) counts only while its reason still
+# holds, so each is checked again here; one above a later run is spent and not read.
+skips=$(rows SKIP | awk -F '\t' -v r="$runs" '$2 == r')
+skipcheck() { _sw=$(sh "$SB_SCRIPTS/red-skip.sh" "$1" 2>&1); _sc=$?; _sw=$(printf '%s\n' "$_sw" | sed 's/^red-skip: //; s/^applies: //'); return "$_sc"; }
 if [ "$runs" -eq 0 ]; then
+  if printf '%s\n' "$skips" | grep -q '	Red skipped: no product change since '; then
+    if ! skipcheck no-change; then
+      echo "red-status: $gate: its red run was skipped as having no product change, and that no longer holds: $_sw. Run /serial-build:red before handing off."
+      exit 1
+    fi
+    if [ -z "$record" ] && ! sb_plan_at HEAD 2>/dev/null | grep -q '^Red skipped: no product change since '; then
+      echo "red-status: $gate: the skip in $plan_red is not committed; it counts once committed (red-skip.sh --write commits it)."
+      exit 1
+    fi
+    echo "red-status: $gate: no red run, and none is due: ${_sw#Red skipped: } Clear to hand off."
+    exit 0
+  fi
   echo "red-status: $gate has no red run recorded in $plan_red; run /serial-build:red before handing off"
   exit 1
 fi
+# The record as counted: a clean last run whose skip holds counts as a whole run, even where code
+# moving while it ran filed it as a partial run.
+counted=$records
+if printf '%s\n' "$skips" | grep -q '	Red skipped: the last run, cut from '; then
+  if skipcheck clean-run; then
+    counted=$(printf '%s\n' "$records" | awk -F '\t' -v r="$runs" 'BEGIN { OFS = "\t" } $1 == "RUN" && $2 == r { sub(/ Partial run\./, "", $9) } { print }')
+  else
+    problems="${problems}the last run's skip (no further run after a clean one) no longer holds: $_sw
+"
+  fi
+fi
+if printf '%s\n' "$skips" | grep -q '	Red skipped: no delta run, ' && ! skipcheck delta; then
+  problems="${problems}the delta run after the last run's fixes was skipped, and that no longer holds: $_sw
+"
+fi
+crows() { printf '%s\n' "$counted" | awk -F '\t' -v k="$1" '$1 == k'; }
 most=0 prev=0
 while IFS="$TAB" read -r kind r n d src has att found runline; do
   [ "$kind" = RUN ] || continue
@@ -127,7 +159,7 @@ while IFS="$TAB" read -r kind r n d src has att found runline; do
 "
   fi
 done <<EOF
-$(rows RUN)
+$(crows RUN)
 EOF
 # A short-lane run attacked only what the gate added. Once the gate has left the short lane
 # (next-step.sh promoted it: its diff touched what takes the full loop), that run no longer
@@ -136,7 +168,7 @@ if [ "$(sb_lane < "$plan")" != short ] && rows RUN | tail -n 1 | grep -q ' Short
   problems="${problems}the last red run was a short-lane run, on only the files the gate added, and the gate is no longer in the short lane ($(sb_lane_words < "$plan")); the full red lane has not run on it
 "
 fi
-uncovered=$(printf '%s\n' "$records" | sb_red_uncovered)
+uncovered=$(printf '%s\n' "$counted" | sb_red_uncovered)
 if [ -z "$(rows COVER)" ]; then
   [ "$most" -ge "${tried:-0}" ] || problems="${problems}no run (or partial run with the run after it) declares at least the $tried attempts on the plan's Tried to break list (the most is $most)
 "

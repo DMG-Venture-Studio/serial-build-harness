@@ -92,11 +92,8 @@ else
     [ -n "$base" ] || fail "the plan has never been committed, so there is no commit the gate started from"
   fi
   base=$(git rev-parse -q --verify "$base^{commit}" 2>/dev/null) || fail "no commit named $arg"
-  git diff --name-status --no-renames --relative "$base" HEAD -- . > "$tmp/net" 2>/dev/null || fail "git could not compare $base with HEAD"
-  # The files this branch's own commits touched: each commit on the first-parent line since the
-  # base, a merge commit counting only for what it changed against every parent.
-  git log --first-parent --cc --no-renames --relative --format= --name-only "$base..HEAD" -- . 2>/dev/null | LC_ALL=C sort -u > "$tmp/own" || fail "git could not list the commits since $base"
-  awk -F '\t' 'NR == FNR { if ($0 != "") own[$0] = 1; next } ($2 in own) { print; next } { n++ } END { if (n) printf "MERGED\t%d\n", n }' "$tmp/own" "$tmp/net" > "$tmp/paths"
+  # The files this branch's own commits touched (lib.sh, sb_own_changes).
+  sb_own_changes "$base" > "$tmp/paths" || fail "git could not compare $base with HEAD"
 fi
 nmerged=$(sed -n 's/^MERGED	//p' "$tmp/paths")
 grep -v '^MERGED	' "$tmp/paths" > "$tmp/paths.t"; mv "$tmp/paths.t" "$tmp/paths"
