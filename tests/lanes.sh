@@ -1,0 +1,293 @@
+#!/bin/sh
+# Several gates in flight, second part: the lane and the scheduler. A lane (lane.sh) is one gate
+# in a clone of origin, with the driver working on that gate and no other; the scheduler
+# (lanes.sh) starts one for every gate origin's ledger says is ready. These tests cover the step
+# next-step.sh names for the gate SB_GATE names (not the roadmap's first), what lane.sh refuses,
+# makes, sets up, merges and runs, how it ends, and what the scheduler starts, in which order,
+# and what it does with each way a lane ends, for one project and for every project of a
+# repository. No model calls: the Claude command and, for the scheduler, the lane are stand-ins.
+#
+# Usage: sh tests/lanes.sh [shell to run the scripts with, default sh]
+. "$(dirname "$0")/helpers.sh"
+
+echo "== lanes and their scheduler, running with: $SHELL_UNDER_TEST"
+
+field() { printf '%s\n' "$out" | sed -n "s/^$1: //p" | head -n 1; }
+entry() {
+  _t=$(printf '## %s\n\nDate: 2026-10-01\n\nStage: one\n\nSummary: it shipped.\n\nAccepted: "Yes."\nAccepted by: Ada\n' "$1")
+  printf '%s\n<!-- ship-gate %s -->\n' "$_t" "$(printf '%s\n' "$_t" | cksum | awk '{print $1 "-" $2}')"
+}
+gate_file() {
+  printf '# %s\n\nBuilds: the thing %s is.\n\nDemo: run it. Break it: give it nothing.\n\nDepends on: %s\n' "$1" "$1" "$2"
+  printf '\nDecided: nothing yet.\n\nDecide by proof: nothing.\n\nOpen: none.\n\nQA: the test suite.\n\nTried to break:\n- nothing given\n\nAcceptance: Ada can say %s works.\n' "$1"
+}
+a_plan() {
+  cat <<EOF
+# $1
+
+Demo by: owner
+
+Acceptance: Ada runs it and can say $1 works.
+
+- [ ] Build it.
+- [ ] Run /serial-build:red on this gate, from a fresh session and never the builder's; its fixer
+      fixes every red finding it reproduces.
+
+Proof (the commands done will re-run):
+
+    sh tests/check.sh
+
+Tried to break (the red lane attempts at least these):
+- nothing given
+
+Blocking open questions: none
+EOF
+}
+LANES='{"version":1,"owner":{"name":"Ada"},"ledger":{"layout":"files"},"lanes":{},"red":{"test_paths":["tests/**"]}}'
+SERIAL='{"version":1,"owner":{"name":"Ada"},"ledger":{"layout":"files"},"red":{"test_paths":["tests/**"]}}'
+# fill DIR [CONFIG]: a project in the files layout: a shipped gate (base); reads (on base),
+# aerials (on reads), captures (on nothing), lookup (on reads and base) and dumps (on base),
+# written out; far-off, one line.
+fill() {
+  mkdir -p "$1/.claude" "$1/docs/decisions/sources" "$1/docs/tech" "$1/docs/roadmap" "$1/docs/done" "$1/docs/plan" "$1/src" "$1/tests"
+  printf '%s\n' "${2:-$LANES}" > "$1/.claude/serial-build.json"
+  for f in design glossary tech/architecture; do printf '# %s\n\nPlain prose.\n' "${f##*/}" > "$1/docs/$f.md"; done
+  printf '# Done\n' > "$1/docs/done.md"; printf '# Open questions\n' > "$1/docs/open.md"
+  printf '# Roadmap\n\n## Stage: one\n\nGoal: a place is read.\n\nLater:\n- reads: the place reads.\n- aerials: aerial photographs.\n- captures: dated captures.\n- lookup: a sheet lookup.\n- dumps: database dumps.\n- far-off: a gate not written out yet.\n\n## Tooling fixes\n\n- fix-thing: not a gate.\n' > "$1/docs/roadmap.md"
+  entry base > "$1/docs/done/base.md"
+  gate_file reads '`base` (the release it reads).' > "$1/docs/roadmap/reads.md"
+  gate_file aerials '`reads` (the read service).' > "$1/docs/roadmap/aerials.md"
+  gate_file captures 'none.' > "$1/docs/roadmap/captures.md"
+  gate_file lookup 'reads; base (the header record).' > "$1/docs/roadmap/lookup.md"
+  gate_file dumps '`base`.' > "$1/docs/roadmap/dumps.md"
+  echo 'x = 1' > "$1/src/app.py"; printf 'exit 0\n' > "$1/tests/check.sh"
+}
+# project DIR [CONFIG]: that project at the top of a repository of its own, pushed to an origin
+# (DIR.git) it was cloned from nowhere: the origin a lane is cloned from.
+project() {
+  mkdir -p "$1" && (cd "$1" && git init -q -b main)
+  fill "$1" "${2:-$LANES}"
+  printf '.env\n' > "$1/.gitignore"; printf '.env\n' > "$1/.worktreeinclude"; echo 'KEY=1' > "$1/.env"
+  commit "$1" scope
+  git init -q --bare -b main "$1.git"
+  (cd "$1" && git remote add origin "$1.git" && git push -q -u origin main) >/dev/null 2>&1
+}
+push() { (cd "$1" && git add -A && git commit -qm "$2" && git push -q origin main) >/dev/null 2>&1; }
+# The stand-in for Claude Code: it logs the gate, the folder and the prompt of every session, and
+# then does what FAKE_DOES says: nothing, or "ship" (it ships SB_GATE the way a handoff leaves
+# the ledger: the done entry there, the plan and the written-out gate gone, committed), or
+# "ship-push" (the same, pushed).
+cat > "$WORK/fakeclaude" <<'EOF'
+#!/bin/sh
+printf '%s|%s|%s\n' "${SB_GATE:-}" "$(pwd -P)" "$(printf '%s' "$*" | sed 's/ --output-format json//')" >> "$FAKE_LOG"
+case "${FAKE_DOES:-}" in ship|ship-push)
+  cp "$FAKE_ENTRY" "docs/done/$SB_GATE.md"; rm -f "docs/plan/$SB_GATE.md" "docs/roadmap/$SB_GATE.md"
+  git add -A && git commit -qm "$SB_GATE shipped"
+  [ "$FAKE_DOES" = ship ] || git push -q origin HEAD ;;
+esac
+exit 0
+EOF
+chmod +x "$WORK/fakeclaude"; export FAKE_LOG="$WORK/fake.log"; : > "$FAKE_LOG"
+export SB_CLAUDE="$WORK/fakeclaude"
+# gated DIR GATE SCRIPT ARGS...: a plugin script run in DIR with SB_GATE naming GATE.
+gated() {
+  _d=$1 _g=$2 _s=$3; shift 3
+  (cd "$_d" && SB_GATE=$_g "$SHELL_UNDER_TEST" "$S/$_s" "$@") > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out")
+}
+
+echo "-- next-step.sh works on the gate SB_GATE names, not the roadmap's first"
+w="$WORK/w"; project "$w"
+script "$w" next-step.sh
+check "with no SB_GATE the next gate is the roadmap's first, as ever" '[ "$(field gate)" = reads ] && [ "$(field step)" = draft ]' "$out"
+gated "$w" captures next-step.sh
+check "SB_GATE names a written-out gate that is not the first: its plan is the one drafted" '[ "$code" = 0 ] && [ "$(field gate)" = captures ] && [ "$(field step)" = draft ] && field run | grep -q "gate --draft captures"' "$out"
+gated "$w" far-off next-step.sh
+check "a gate that is still one line is written out, by name" '[ "$code" = 0 ] && [ "$(field gate)" = far-off ] && [ "$(field step)" = intake ] && field run | grep -q "Write out the one-line roadmap gate far-off in full"' "$out"
+gated "$w" base next-step.sh
+check "a gate that has shipped leaves nothing to run" '[ "$code" = 3 ] && [ "$(field step)" = none ] && field why | grep -q "^base, the gate this checkout works on (SB_GATE), has shipped"' "$out"
+gated "$w" nope next-step.sh
+expect "a slug that is no gate of the project is refused" 1 "SB_GATE names nope, which is no gate of docs/roadmap.md"
+gated "$w" 'Bad Gate' next-step.sh
+expect "and so is one that is no slug" 1 "is no gate's slug"
+gated "$w" aerials next-step.sh
+check "a gate whose dependency has not shipped still has its plan drafted ahead" '[ "$(field gate)" = aerials ] && [ "$(field step)" = draft ]' "$out"
+a_plan reads > "$w/docs/plan/reads.md"; a_plan dumps > "$w/docs/plan/dumps.md"; commit "$w" "two plans, as two other lanes would hold them"
+gated "$w" captures next-step.sh
+check "other gates' plans in the checkout do not make it ask which gate: SB_GATE said" '[ "$code" = 0 ] && [ "$(field gate)" = captures ] && [ "$(field step)" = draft ]' "$out"
+script "$w" next-step.sh
+expect "(with no SB_GATE and two plans it still asks)" 1 "several gates are in flight"
+{ a_plan captures; printf '\nNew open questions (written to docs/open.md on approval):\n- none\n'; } > "$WORK/draft.md"
+gated "$w" captures plan-draft.sh start captures; gated "$w" captures plan-draft.sh save captures "$WORK/draft.md"
+gated "$w" captures next-step.sh
+check "its saved draft goes to the owner, the command naming the gate" '[ "$code" = 2 ] && [ "$(field step)" = gate ] && [ "$(field run)" = "/serial-build:gate captures" ]' "$out"
+gated "$w" captures advance.sh --until captures --said "build captures" --dry-run
+check "and under their standing order it is approved, by name" 'printf "%s" "$out" | grep -q "would run approve for captures" && printf "%s" "$out" | grep -q "/serial-build:gate --by-order captures"' "$out"
+gated "$w" captures plan-draft.sh drop captures
+n="$WORK/n"; project "$n" "$SERIAL"
+gated "$n" captures next-step.sh
+check "a project that builds one gate at a time takes no gate from SB_GATE" '[ "$(field gate)" = reads ]' "$out"
+
+echo "-- lane.sh: what it refuses, before anything is made"
+export SB_LANES="$WORK/lanes"
+l="$WORK/l"; project "$l"
+script "$n" lane.sh captures
+expect "a project with no lanes key has no lanes" 1 "this project builds one gate at a time"
+script "$l" lane.sh base
+expect "a gate that has shipped" 1 "base has shipped already"
+script "$l" lane.sh nope
+expect "a slug that is no gate" 1 "nope is no gate of docs/roadmap.md"
+script "$l" lane.sh aerials
+expect "a gate whose dependency has not shipped: nothing to run now, and how to plan it ahead" 3 "aerials depends on reads, not shipped yet"
+check "(--plan is named)" 'printf "%s" "$out" | grep -q -- "--plan drafts its plan ahead"' "$out"
+check "nothing was made for any of them" '[ ! -e "$SB_LANES" ]' "$(ls "$SB_LANES" 2>/dev/null)"
+script "$l" lane.sh --ledger lookup
+check "what the ledger makes of a gate, in a line" '[ "$out" = "waits reads" ]' "$out"
+script "$l" lane.sh --ledger far-off
+check "(a one-line gate)" '[ "$out" = one-line ]' "$out"
+script "$l" lane.sh --where captures
+check "where a gate's clone would be" '[ "$out" = "$SB_LANES/captures" ]' "$out"
+(cd "$l" && SB_LANES="$l/inside" "$SHELL_UNDER_TEST" "$S/lane.sh" captures) > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out")
+expect "a lanes folder inside the repository is refused" 1 "is inside this repository"
+mkdir -p "$WORK/other" && (cd "$WORK/other" && git init -q)
+(cd "$l" && SB_LANES="$WORK/other/lanes" "$SHELL_UNDER_TEST" "$S/lane.sh" captures) > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out")
+expect "and so is one inside another checkout" 1 "would be inside the git checkout"
+script "$l" lane.sh captures --dry-run
+check "a dry run says what would be cloned and run, and makes nothing" '[ "$code" = 0 ] && printf "%s" "$out" | grep -q "would clone $l.git into $SB_LANES/captures" && printf "%s" "$out" | grep -q "SB_GATE=captures: advance.sh --max-steps 200" && [ ! -e "$SB_LANES" ]' "$out"
+noorigin="$WORK/noorigin"; mkdir -p "$noorigin" && (cd "$noorigin" && git init -q -b main); fill "$noorigin"; commit "$noorigin" scope
+script "$noorigin" lane.sh captures
+expect "a repository with no origin has nowhere to clone a lane from" 1 "has no origin to clone the lane from"
+
+echo "-- lane.sh: the clone, its setup, and the driver on its gate"
+: > "$FAKE_LOG"
+script "$l" lane.sh captures
+check "the gate's clone is made from origin, outside the repository" '[ -d "$SB_LANES/captures/.git" ] && [ "$(git -C "$SB_LANES/captures" remote get-url origin)" = "$l.git" ]' "$out"
+check "it is kept out of the Spotlight index by a file git does not see there" '[ -f "$SB_LANES/captures/.metadata_never_index" ] && [ -z "$(git -C "$SB_LANES/captures" status --porcelain)" ]' "$(git -C "$SB_LANES/captures" status --porcelain)"
+check "it is given the ignored files .worktreeinclude names" '[ "$(cat "$SB_LANES/captures/.env" 2>/dev/null)" = "KEY=1" ]' ""
+check "the driver ran there for that gate: its draft session has SB_GATE and the gate's own command" 'grep -q "^captures|.*|.*-p /serial-build:gate --draft captures" "$FAKE_LOG"' "$(cat "$FAKE_LOG")"
+check "a driver that stops for another reason ends the lane with 1, saying where" '[ "$code" = 1 ] && printf "%s" "$out" | grep -q "lane captures: the driver stopped" && printf "%s" "$out" | grep -q "ended without saving a plan"' "$out"
+check "this checkout is untouched: no draft, no plan, no order" '[ -z "$(cd "$l" && git status --porcelain)" ] && [ -z "$(cd "$l" && git branch --list "serial-build/*")" ]' "$(cd "$l" && git status --porcelain; git branch)"
+(cd "$SB_LANES/captures" && SB_GATE=captures "$SHELL_UNDER_TEST" "$S/plan-draft.sh" drop captures) >/dev/null 2>&1
+echo changed > "$l/.env"
+script "$l" lane.sh captures
+check "run again, the lane goes on in its clone, which is not set up twice" 'printf "%s" "$out" | grep -q "lane captures: going on in $SB_LANES/captures" && [ "$(cat "$SB_LANES/captures/.env")" = "KEY=1" ]' "$out"
+(cd "$SB_LANES/captures" && SB_GATE=captures "$SHELL_UNDER_TEST" "$S/plan-draft.sh" drop captures) >/dev/null 2>&1
+mkdir -p "$SB_LANES/dumps" && (cd "$SB_LANES/dumps" && git init -q)
+script "$l" lane.sh dumps
+expect "a folder in the lane's place that is no clone of origin is refused" 1 "is there and is not a clone of"
+rm -rf "$SB_LANES/dumps"
+# A project whose every checkout has stacks of its own names its setup.
+s="$WORK/s"; project "$s" '{"version":1,"owner":{"name":"Ada"},"ledger":{"layout":"files"},"lanes": {"setup": "echo set >> .lane-setup; echo \"gate=${SB_GATE:-none}\" >> .lane-setup"},"red":{"test_paths":["tests/**"]}}'
+(cd "$s" && SB_LANES="$WORK/slanes" SB_GATE=reads "$SHELL_UNDER_TEST" "$S/lane.sh" captures; SB_LANES="$WORK/slanes" "$SHELL_UNDER_TEST" "$S/lane.sh" captures) > "$WORK/out" 2>&1; out=$(cat "$WORK/out")
+check "\"lanes.setup\" sets a new clone up, once, in place of the copied files, with no gate of the caller's in its environment" '[ "$(cat "$WORK/slanes/captures/.lane-setup")" = "set
+gate=none" ] && [ ! -e "$WORK/slanes/captures/.env" ]' "$out $(cat "$WORK/slanes/captures/.lane-setup" 2>&1)"
+script "$s" check-config.sh
+expect "the config check says what the setup is" 0 "lanes.setup"
+
+echo "-- lane.sh: a lane takes what origin gained, by a merge"
+(cd "$SB_LANES/captures" && SB_GATE=captures "$SHELL_UNDER_TEST" "$S/plan-draft.sh" drop captures) >/dev/null 2>&1
+echo 'y = 2' > "$l/src/other.py"; push "$l" "another lane landed"
+(cd "$SB_LANES/captures" && echo 'z = 3' > src/mine.py && git add -A && git commit -qm "the lane's own work")
+before=$(git -C "$SB_LANES/captures" rev-parse HEAD)
+script "$l" lane.sh captures
+check "origin's new commit is merged into the lane before the driver runs, the lane's own commits kept as they were" 'printf "%s" "$out" | grep -q "lane captures: merged what origin gained" && [ -f "$SB_LANES/captures/src/other.py" ] && git -C "$SB_LANES/captures" merge-base --is-ancestor "$before" HEAD' "$out"
+(cd "$SB_LANES/captures" && SB_GATE=captures "$SHELL_UNDER_TEST" "$S/plan-draft.sh" drop captures) >/dev/null 2>&1
+echo 'x = origin' > "$l/src/app.py"; push "$l" "origin changes a line"
+(cd "$SB_LANES/captures" && echo 'x = lane' > src/app.py && git add -A && git commit -qm "the lane changes the same line")
+: > "$FAKE_LOG"
+script "$l" lane.sh captures
+check "a merge that conflicts stops the lane, names the file, is undone, and runs no session" '[ "$code" = 1 ] && printf "%s" "$out" | grep -q "does not merge into the lane of captures (conflicts: src/app.py)" && [ -z "$(git -C "$SB_LANES/captures" status --porcelain)" ] && [ ! -s "$FAKE_LOG" ]' "$out"
+(cd "$SB_LANES/captures" && git reset -q --hard HEAD~1 && echo dirty >> src/mine.py)
+script "$l" lane.sh captures
+check "nothing is merged into a tree that holds uncommitted work" 'printf "%s" "$out" | grep -q "holds uncommitted work, so nothing is merged yet" && [ "$(cat "$SB_LANES/captures/src/app.py")" = "x = 1" ]' "$out"
+
+echo "-- lane.sh: how a lane ends"
+e="$WORK/e"; project "$e"
+a_plan dumps > "$e/docs/plan/dumps.md"; a_plan lookup > "$e/docs/plan/lookup.md"; push "$e" "two plans approved"
+entry dumps > "$WORK/entry-dumps"; entry reads > "$WORK/entry-reads"
+(cd "$e" && SB_LANES="$WORK/elanes" FAKE_DOES=ship-push FAKE_ENTRY="$WORK/entry-dumps" "$SHELL_UNDER_TEST" "$S/lane.sh" dumps) > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out")
+check "a gate that ships in its lane, and is pushed, ends it with 0" '[ "$code" = 0 ] && printf "%s" "$out" | tail -n 1 | grep -q "^lane dumps: shipped, and origin has it$"' "$out"
+check "(origin holds its done entry, and this checkout was never written to)" 'git -C "$e.git" cat-file -e main:docs/done/dumps.md && [ ! -f "$e/docs/done/dumps.md" ]' ""
+(cd "$e" && SB_LANES="$WORK/elanes" "$SHELL_UNDER_TEST" "$S/lane.sh" lookup) > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out")
+check "an approved plan whose dependency has not shipped: the lane is refused here as waiting, with 3" '[ "$code" = 3 ]' "$out"
+(cd "$e" && SB_LANES="$WORK/elanes" "$SHELL_UNDER_TEST" "$S/lane.sh" lookup --plan) > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out")
+check "with --plan it starts, and the driver has nothing to run while it waits: 3" '[ "$code" = 3 ] && printf "%s" "$out" | grep -q "nothing to run now: lookup depends on reads" && printf "%s" "$out" | tail -n 1 | grep -q "^lane lookup: nothing to run now"' "$out"
+git clone -q "$e.git" "$WORK/e2" && cp "$WORK/entry-reads" "$WORK/e2/docs/done/reads.md" && rm -f "$WORK/e2/docs/roadmap/reads.md" && push "$WORK/e2" "reads shipped"
+(cd "$e" && git pull -q origin main) >/dev/null 2>&1
+entry lookup > "$WORK/entry-lookup"
+(cd "$e" && SB_LANES="$WORK/elanes" FAKE_DOES=ship FAKE_ENTRY="$WORK/entry-lookup" "$SHELL_UNDER_TEST" "$S/lane.sh" lookup) > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out")
+check "once its dependency is on origin the lane merges it and builds; shipped but not pushed, it says origin does not have it" '[ "$code" = 0 ] && printf "%s" "$out" | grep -q "merged what origin gained" && printf "%s" "$out" | tail -n 1 | grep -q "^lane lookup: shipped in its clone at .*, and origin does not have it yet"' "$out"
+(cd "$e" && SB_LANES="$WORK/elanes" "$SHELL_UNDER_TEST" "$S/lane.sh" --ledger captures) >/dev/null
+a_plan captures | sed 's/^# captures$/&\n\nAsk first: which captures?/' > "$WORK/asked.md"
+{ printf '# captures\n\nAsk first: which captures?\n'; a_plan captures | sed 1d; } > "$WORK/e2/docs/plan/captures.md"; push "$WORK/e2" "a plan with a question"
+(cd "$e" && git pull -q origin main) >/dev/null 2>&1
+(cd "$e" && SB_LANES="$WORK/elanes" "$SHELL_UNDER_TEST" "$S/lane.sh" captures) > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out")
+check "a driver that stops for the owner ends the lane with 2, the question above it" '[ "$code" = 2 ] && printf "%s" "$out" | grep -q "which captures?" && printf "%s" "$out" | tail -n 1 | grep -q "^lane captures: the driver stopped for the owner"' "$out"
+
+echo "-- lanes.sh: what the scheduler starts"
+# The stand-in for a lane: it logs its gate and arguments, waits a moment, and ends as the file
+# $ENDS/<gate> says (default 0). Ending 0 it ships the gate on origin, as a lane does.
+cat > "$WORK/fakelane" <<'EOF'
+#!/bin/sh
+g=$1; shift
+pre=$(git rev-parse --show-prefix)
+printf '%s%s %s\n' "$pre" "$g" "$*" >> "$LANE_LOG"
+rc=0; [ -f "$ENDS/$pre$g" ] && { rc=$(head -n 1 "$ENDS/$pre$g"); sed 1d "$ENDS/$pre$g" > "$ENDS/$pre$g.t"; if [ -s "$ENDS/$pre$g.t" ]; then mv "$ENDS/$pre$g.t" "$ENDS/$pre$g"; else rm -f "$ENDS/$pre$g.t" "$ENDS/$pre$g"; fi; }
+sleep 1
+if [ "$rc" = 0 ]; then
+  c=$(mktemp -d "$TMPDIR/fl.XXXXXX"); git clone -q "$(git remote get-url origin)" "$c/r"
+  cd "$c/r/$pre" && cp "$ENTRIES/$g" "docs/done/$g.md" && rm -f "docs/roadmap/$g.md" && git add -A && git commit -qm "$pre$g shipped"
+  i=0; until git push -q origin HEAD 2>/dev/null; do i=$((i + 1)); [ "$i" -lt 20 ] || exit 9; git pull -q --no-rebase --no-edit origin main; done
+  echo "lane $g: shipped, and origin has it"
+else echo "lane $g: ended with $rc"; fi
+exit "$rc"
+EOF
+chmod +x "$WORK/fakelane"
+export LANE_LOG="$WORK/lane.log" ENDS="$WORK/ends" ENTRIES="$WORK/entries" SB_LANE_CMD="$WORK/fakelane" SB_LANES_POLL=1
+mkdir -p "$ENDS" "$ENTRIES" "$ENDS/a" "$ENDS/b"
+for g in reads aerials captures lookup dumps; do entry "$g" > "$ENTRIES/$g"; done
+p="$WORK/p"; project "$p"; export SB_LANES="$WORK/planes"; : > "$LANE_LOG"
+script "$n" lanes.sh
+expect "a project with no lanes key has no scheduler" 1 "this project builds one gate at a time"
+script "$noorigin" lanes.sh
+expect "nor has a repository with no origin" 1 "has no origin"
+script "$p" lanes.sh --dry-run --max 2
+check "a dry run names, in roadmap order, the ready gates it would start up to the most lanes" '[ "$code" = 0 ] && [ "$(printf "%s\n" "$out" | grep "would start" | tr "\n" " ")" = "lanes: would start reads lanes: would start captures " ]' "$out"
+check "the ready gate that waits for a free lane, the gates that wait for a gate, and the one not written out" 'printf "%s" "$out" | grep -q "dumps is ready, and waits for a free lane (at most 2 at once)" && printf "%s" "$out" | grep -q "aerials waits for reads, not shipped on origin yet" && printf "%s" "$out" | grep -q "lookup waits for reads, not shipped on origin yet" && printf "%s" "$out" | grep -q "far-off is one line of a Later list"' "$out"
+check "and starts nothing" '[ ! -s "$LANE_LOG" ]' "$(cat "$LANE_LOG")"
+script "$p" lanes.sh --max 2 --said "build them all" -- --budget 5
+started=$(awk '{ print $1 }' "$LANE_LOG" | tr '\n' ' ')
+check "the run starts every gate once what it depends on is on origin, and all five ship" '[ "$(printf "%s\n" $started | sort | tr "\n" " ")" = "aerials captures dumps lookup reads " ]' "$started"
+check "the gates that depend on reads start only after it" 'case "$started" in *reads*aerials*) case "$started" in *reads*lookup*) true ;; *) false ;; esac ;; *) false ;; esac' "$started"
+check "the first round starts no more than the most lanes, in roadmap order" '[ "$(sed -n 1,2p "$LANE_LOG" | awk "{ print \$1 }" | sort | tr "\n" " ")" = "captures reads " ]' "$(cat "$LANE_LOG")"
+check "each lane is given the owner's order for its own gate, and the driver's arguments" 'grep -qx "dumps -- --until dumps --said build them all --budget 5" "$LANE_LOG"' "$(cat "$LANE_LOG")"
+check "it ends with 3 when only a gate not written out is left, naming it" '[ "$code" = 3 ] && printf "%s" "$out" | grep -q "far-off: one line of a Later list; write it out through /serial-build:intake" && [ "$(printf "%s\n" "$out" | grep -c ": shipped (log: ")" = 5 ]' "$out"
+check "this checkout was never written to" '[ -z "$(cd "$p" && git status --porcelain)" ] && [ ! -f "$p/docs/done/reads.md" ]' "$(cd "$p" && git status --porcelain)"
+script "$p" lanes.sh --status
+expect "--status prints the last run" 0 "reads: shipped (log: "
+
+echo "-- lanes.sh: a lane that stops does not stop the others"
+q="$WORK/q"; project "$q"; export SB_LANES="$WORK/qlanes"; : > "$LANE_LOG"
+echo 2 > "$ENDS/reads"; echo 1 > "$ENDS/captures"
+script "$q" lanes.sh
+check "dumps ships while reads stops for the owner and captures fails; the exit status is the owner's, 2" '[ "$code" = 2 ] && printf "%s" "$out" | grep -q "  dumps: shipped" && printf "%s" "$out" | grep -q "  reads: stopped for the owner" && printf "%s" "$out" | grep -q "  captures: stopped (exit 1)"' "$out"
+check "neither is started again in the run, and the gates behind reads never start" '[ "$(grep -c "^reads " "$LANE_LOG")" = 1 ] && [ "$(grep -c "^captures " "$LANE_LOG")" = 1 ] && ! grep -q "^aerials \|^lookup " "$LANE_LOG"' "$(cat "$LANE_LOG")"
+check "the summary says what each gate left on origin waits for" 'printf "%s" "$out" | grep -q "aerials: waits for reads, not shipped on origin" && printf "%s" "$out" | grep -q "reads: ready, not started again in this run (stopped for the owner)"' "$out"
+: > "$LANE_LOG"; printf '3\n' > "$ENDS/captures"
+script "$q" lanes.sh --max 1
+check "a lane with nothing to run is started again once origin has moved (reads shipped meanwhile), and only then" '[ "$(grep -c "^captures " "$LANE_LOG")" = 2 ] && [ "$(sed -n 1p "$LANE_LOG" | awk "{ print \$1 }")" = reads ] && printf "%s" "$out" | grep -q "  captures: shipped"' "$(cat "$LANE_LOG") $out"
+
+echo "-- lanes.sh --all: every project of a repository, as one run"
+m="$WORK/m"; mkdir -p "$m" && (cd "$m" && git init -q -b main)
+fill "$m/a"; fill "$m/b" '{"version":1,"owner":{"name":"Ada"},"ledger":{"layout":"files"},"lanes": {"max": 1},"red":{"test_paths":["tests/**"]}}'; fill "$m/c" "$SERIAL"
+commit "$m" scope; git init -q --bare -b main "$m.git"; (cd "$m" && git remote add origin "$m.git" && git push -q -u origin main) >/dev/null 2>&1
+export SB_LANES="$WORK/mlanes"; : > "$LANE_LOG"
+script "$m" lanes.sh
+expect "above the projects, a plain run names --all" 1 "--all schedules every project of the repository"
+script "$m" lanes.sh --all --dry-run --max 5
+check "the dry run takes the projects that switch lanes on, shares the most lanes between them, and keeps a project to its own \"lanes.max\"" '[ "$(printf "%s\n" "$out" | grep "would start" | tr "\n" " ")" = "lanes: would start a/reads lanes: would start a/captures lanes: would start a/dumps lanes: would start b/reads " ] && printf "%s" "$out" | grep -q "b/captures is ready, and waits for a free lane (at most 1 at once)" && ! printf "%s" "$out" | grep -q " c/"' "$out"
+script "$m/a" lanes.sh --all --max 4
+check "run from inside one project, --all still schedules them all, and every written-out gate of both ships" '[ "$code" = 3 ] && [ "$(grep -c "^a/" "$LANE_LOG")" = 5 ] && [ "$(grep -c "^b/" "$LANE_LOG")" = 5 ] && ! grep -q "^c/" "$LANE_LOG" && git -C "$m.git" cat-file -e main:a/docs/done/lookup.md && git -C "$m.git" cat-file -e main:b/docs/done/aerials.md' "$out $(cat "$LANE_LOG")"
+script "$m/b" lane.sh --where captures
+check "a lane of a project in a subfolder is cloned under that folder's name, the project inside it" '[ "$out" = "$SB_LANES/b/captures/b" ]' "$out"
+
+finish

@@ -266,6 +266,13 @@ if [ -n "$lanes_seen" ]; then
     err "\"lanes\" (several gates in flight) needs \"ledger\": {\"layout\": \"files\"}: only there does a ship edit no file two gates share (ledger-migrate.sh moves a project to it)"
   else
     say "lanes: several gates may be in flight at once; a gate starts (its plan approved, its tasks built) only when every gate the first sentence of its \"Depends on:\" names has shipped, and next-step.sh says waits until then"
+    for k in $(printf '%s\n' "$cfg" | sed -n 's/^lanes\.\([A-Za-z_]*\).*/\1/p' | sort -u); do
+      case "$k" in dir|setup|max) ;; *) err "\"lanes\" has an unknown key \"$k\" (dir, setup, max)" ;; esac
+    done
+    _lm=$(sb_get "$cfg" lanes.max 2>/dev/null) || _lm=
+    case "$_lm" in '') ;; *[!0-9]*|0) err "\"lanes.max\" is \"$_lm\": the most lanes lanes.sh runs at once, a whole number of 1 or more" ;; esac
+    _ls=$(sb_get "$cfg" lanes.setup 2>/dev/null) || _ls=
+    say "lanes.sh starts a lane (lane.sh: the gate in a clone of origin, the driver on that gate alone) for every written-out gate that is ready, at most ${_lm:-3} at once; clones go under $(sb_get "$cfg" lanes.dir 2>/dev/null || echo 'the folder beside the repository named after it with -lanes'); lanes.setup: $([ -n "$_ls" ] && printf 'a new clone is set up with: %s' "$_ls" || echo 'not set, so a new clone gets the files .worktreeinclude names and the folders worktree.symlinkDirectories names')"
   fi
 fi
 

@@ -1,0 +1,256 @@
+#!/bin/sh
+# The scheduler over lane.sh: starts a lane for every pending gate that is ready, starts the next
+# as each ships, and keeps going with nobody at the keyboard, for one project or for every
+# project of a repository.
+#
+#   lanes.sh [--all] [--max N] [--said "<the owner's words>"] [--dry-run] [-- <driver arguments>]
+#   lanes.sh --status          what the last run of this checkout started, and how each ended
+#
+# What is ready is read from what origin holds, never from this checkout's working tree, since
+# a lane is a clone of origin and ships by pushing there: the scheduler keeps a clone of its own
+# (<lanes>/.ledger, lane.sh's <lanes>), brings it to origin's default branch before every round,
+# and asks the plugin's ledger there. In roadmap order, a written-out gate is started when every
+# gate the first sentence of its "Depends on:" names has an entry in origin's done record
+# (lib.sh sb_gate_unshipped) and fewer than the most lanes are running. A gate that is one line
+# of a Later list is not started: it is named in the summary, to be written out through
+# /serial-build:intake, since writing gates out changes the roadmap's index, which every lane
+# shares.
+#
+# The most lanes at once: --max, else "lanes.max" in the config, else 3. With --all it is shared
+# by the projects, each of which may still name a smaller "lanes.max" of its own.
+#
+# Each lane runs lane.sh <gate> -- <driver arguments>, its output in a log of its own (the
+# summary names it). --said gives every lane the owner's standing order for its own gate
+# (advance.sh --until <gate> --said "<words>"): it is theirs to give, so pass their words.
+# How a lane ended decides what follows:
+#   0  shipped. Gates that depend on it start once origin has its done entry.
+#   2  stopped for the owner. Not started again in this run; the other lanes go on.
+#   3  nothing to run now. Started again only once origin has moved.
+#   1  stopped for another reason. Not started again in this run.
+# The run ends when no lane is running and none can be started. It never stops a lane.
+#
+# --all: run from anywhere in a repository, schedules every project in it whose config switches
+# lanes on (a folder holding .claude/serial-build.json that git tracks), as one run.
+#
+# Exit 0: no pending gate is left on origin. 2: a lane stopped for the owner. 1: a lane stopped
+# for another reason. 3: gates are left and none can start (they wait on a gate not shipped, or
+# are not written out). --dry-run prints what the first round would start and starts nothing.
+# Environment: SB_LANES (lane.sh), SB_LANES_POLL (seconds between rounds, default 30),
+# SB_LANE_CMD (the command run in place of lane.sh, for a test).
+set -u
+SB_PLUGIN=$(cd "$(dirname "$0")/.." && pwd)
+. "$SB_PLUGIN/scripts/lib.sh"
+refuse() { printf 'lanes: %s\n' "$1" >&2; exit "${2:-1}"; }
+usage() { refuse 'usage: lanes.sh [--all] [--max N] [--said "<the owner'"'"'s words>"] [--dry-run] [-- <driver arguments>] | --status'; }
+all= max= said= dry= status=
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --all) all=1 ;;
+    --dry-run) dry=1 ;;
+    --status) status=1 ;;
+    --max) [ $# -ge 2 ] || usage; max=$2; case "$max" in ''|*[!0-9]*|0) usage ;; esac; shift ;;
+    --said) [ $# -ge 2 ] || usage; said=$2; shift ;;
+    --) shift; break ;;
+    *) usage ;;
+  esac
+  shift
+done
+TAB=$(printf '\t')
+git rev-parse --is-inside-work-tree >/dev/null 2>&1 || refuse "$(pwd) is not in a git work tree"
+top=$(cd "$(git rev-parse --show-toplevel)" && pwd -P)
+
+# The projects scheduled, as folders from the repository's top ("." for one at the top).
+if [ -n "$all" ]; then
+  projects=$(git -C "$top" ls-files -- '.claude/serial-build.json' '*/.claude/serial-build.json' | sed 's|/*\.claude/serial-build\.json$||; s|^$|.|' | while IFS= read -r _p; do
+    (SB_ROOT="$top/$_p"; sb_lanes_on) && printf '%s\n' "$_p"; done)
+  [ -n "$projects" ] || refuse "no project of this repository switches lanes on (\"lanes\": {} in its .claude/serial-build.json, in the files layout)"
+  home=$top
+else
+  sb_load_config || refuse "no .claude/serial-build.json here (or it is switched off, or not JSON), so this is not a serial-build project.$(sb_below_hint) --all schedules every project of the repository."
+  cd "$SB_ROOT" || exit 1
+  SB_ROOT=$(pwd -P)
+  sb_lanes_on || refuse "this project builds one gate at a time: lanes need \"lanes\": {} in .claude/serial-build.json, with \"ledger\": {\"layout\": \"files\"}"
+  projects=$(git rev-parse --show-prefix); projects=${projects%/}; projects=${projects:-.}
+  home=$SB_ROOT
+fi
+# The run's record, per checkout and scope: one line per lane started,
+# <project>TAB<gate>TAB<state>TAB<log>, state being running, or how it ended.
+SB_ROOT=$home
+state="$(sb_state_dir)/lanes${all:+-all}"
+record="$state/record"
+words() {
+  case "$1" in
+    '') echo "not started" ;; running) echo "running" ;; 0) echo "shipped" ;; 2) echo "stopped for the owner" ;;
+    3) echo "nothing to run now" ;; *) echo "stopped (exit $1)" ;;
+  esac
+}
+name() { if [ "$1" = . ]; then printf '%s' "$2"; else printf '%s/%s' "$1" "$2"; fi; }
+show() {
+  [ -s "$record" ] || return 0
+  awk -F '\t' '{ print }' "$record" | while IFS="$TAB" read -r _p _g _s _l; do
+    printf '  %s: %s (log: %s)\n' "$(name "$_p" "$_g")" "$(words "$_s")" "$_l"
+  done
+}
+if [ -n "$status" ]; then
+  if [ -s "$record" ]; then printf 'lanes: the last run here:\n'; show; else echo "lanes: no run is recorded for this checkout."; fi
+  exit 0
+fi
+
+origin=$(git -C "$top" remote get-url origin 2>/dev/null) || origin=
+[ -n "$origin" ] || refuse "this repository has no origin: a lane is a clone of it, and ships by pushing there"
+# <lanes>, as lane.sh has it; with --all only SB_LANES or the default, since each project's
+# "lanes.dir" is its own.
+lanes=${SB_LANES:-}
+[ -n "$lanes" ] || [ -n "$all" ] || lanes=$(sb_get "$SB_CFG" lanes.dir 2>/dev/null) || lanes=
+[ -n "$lanes" ] || lanes="${top%/*}/${top##*/}-lanes"
+case "$lanes" in /*) ;; *) lanes="$top/$lanes" ;; esac
+case "$lanes/" in "$top"/*) refuse "$lanes is inside this repository; set SB_LANES, or \"lanes.dir\" in the config, to a folder outside it" ;; esac
+ledger="$lanes/.ledger"
+
+# refresh: the scheduler's own clone, at what origin's default branch holds now. Status 1 when
+# origin cannot be read, and the round then works on what it last held.
+refresh() {
+  if [ ! -d "$ledger/.git" ]; then
+    mkdir -p "$lanes" && git clone -q --reference-if-able "$top" --dissociate "$origin" "$ledger" 2>/dev/null \
+      || refuse "git could not clone $origin into $ledger"
+    : > "$ledger/.metadata_never_index" && printf '/.metadata_never_index\n' >> "$ledger/.git/info/exclude"
+    return 0
+  fi
+  git -C "$ledger" fetch -q origin 2>/dev/null || return 1
+  git -C "$ledger" reset -q --hard '@{upstream}' 2>/dev/null
+}
+# in_ledger PROJECT SCRIPT...: runs sh code with the library loaded for PROJECT's folder of the
+# scheduler's clone.
+in_ledger() {
+  _ip=$1; shift
+  (cd "$ledger/$_ip" 2>/dev/null || exit 0
+   unset SB_PROJECT SB_AT SB_GATE _SB_LY _SB_LY_ROOT; SB_ROOT=$(pwd -P); sb_load_config >/dev/null 2>&1 || exit 0
+   SB_ROOT=$(pwd -P); eval "$1")
+}
+# pending PROJECT: every pending gate origin's roadmap holds, in its order, one per line:
+# <gate>TAB<ready | one-line | waits <gates>>.
+pending() {
+  in_ledger "$1" '
+    rv=$(sb_roadmap_view); [ -f "$rv" ] || exit 0
+    awk '"'"'/^## Tooling fixes/ { skip = 1; next } /^## / { skip = 0; on = 0 } skip { next }
+      /^### / { print substr($0, 5) "\tfull"; on = 0; next }
+      { t = tolower($0); gsub(/^[ \t*]+/, "", t) }
+      t ~ /^later[ \t]*(\([^)]*\))?[ \t]*:/ { on = 1; next } /^#/ { on = 0 }
+      on && /^- [a-z0-9][a-z0-9-]*: / { s = substr($0, 3); sub(/:.*/, "", s); print s "\tline" }'"'"' "$rv" |
+    while IFS="	" read -r g kind; do
+      sb_gate_shipped "$g" && continue
+      if [ "$kind" = line ]; then printf "%s\tone-line\n" "$g"; continue; fi
+      left=$(sb_gate_unshipped "$g" | tr "\n" " " | sed "s/ $//")
+      if [ -n "$left" ]; then printf "%s\twaits %s\n" "$g" "$left"; else printf "%s\tready\n" "$g"; fi
+    done'
+}
+# most PROJECT: the most lanes PROJECT runs at once, by its own config; nothing when it names none.
+most() { in_ledger "$1" 'm=$(sb_get "$SB_CFG" lanes.max 2>/dev/null) || m=; case "$m" in ""|*[!0-9]*|0) ;; *) echo "$m" ;; esac'; }
+
+# The record of this run. set_state PROJECT GATE STATE [LOG]; state_of PROJECT GATE.
+set_state() {
+  _log=${4:-$(awk -F '\t' -v p="$1" -v g="$2" '$1 == p && $2 == g { print $4 }' "$record" 2>/dev/null)}
+  { awk -F '\t' -v p="$1" -v g="$2" '!($1 == p && $2 == g)' "$record" 2>/dev/null; printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$_log"; } > "$record.sb-tmp" && mv "$record.sb-tmp" "$record"
+}
+state_of() { awk -F '\t' -v p="$1" -v g="$2" '$1 == p && $2 == g { print $3 }' "$record" 2>/dev/null; }
+running() { awk -F '\t' -v p="${1:-}" '$3 == "running" && (p == "" || $1 == p) { n++ } END { print n + 0 }' "$record" 2>/dev/null; }
+key() { printf '%s' "$(name "$1" "$2")" | tr / _; }
+
+refresh || refuse "origin ($origin) could not be fetched into $ledger"
+[ -n "$max" ] || { [ -n "$all" ] || max=$(most "$projects"); }
+max=${max:-3}
+
+mkdir -p "$state" || refuse "could not make $state"
+if [ -n "$dry" ]; then
+  left=$max
+  for p in $projects; do
+    pm=$(most "$p"); pm=${pm:-$max}; pn=0
+    pending "$p" > "$state/dry"
+    while IFS="$TAB" read -r g what; do
+      case "$what" in
+        ready) if [ "$left" -gt 0 ] && [ "$pn" -lt "$pm" ]; then printf 'lanes: would start %s\n' "$(name "$p" "$g")"; left=$((left - 1)); pn=$((pn + 1))
+               else printf 'lanes: %s is ready, and waits for a free lane (at most %s at once)\n' "$(name "$p" "$g")" "$([ "$pn" -lt "$pm" ] && echo "$max" || echo "$pm")"; fi ;;
+        one-line) printf 'lanes: %s is one line of a Later list: written out through /serial-build:intake before it can start\n' "$(name "$p" "$g")" ;;
+        *) printf 'lanes: %s %s, not shipped on origin yet\n' "$(name "$p" "$g")" "$(printf '%s' "$what" | sed 's/^waits /waits for /')" ;;
+      esac
+    done < "$state/dry"
+    rm -f "$state/dry"
+  done
+  exit 0
+fi
+
+: > "$record"
+stamp=$(date +%Y%m%d-%H%M%S)
+# start PROJECT GATE [driver arguments]: one lane, in the background; its exit status is left in
+# a file beside its log when it ends.
+start() {
+  _p=$1 _g=$2; shift 2
+  _k=$(key "$_p" "$_g"); _log="$state/$stamp-$_k.log"
+  rm -f "$state/$_k.rc"
+  set_state "$_p" "$_g" running "$_log"
+  if [ -n "$said" ]; then set -- --until "$_g" --said "$said" "$@"; fi
+  (cd "$top/$_p" && unset SB_PROJECT SB_AT SB_GATE
+   if [ -n "${SB_LANE_CMD:-}" ]; then sh -c "$SB_LANE_CMD"' "$@"' lane "$_g" -- "$@"; else sh "$SB_PLUGIN/scripts/lane.sh" "$_g" -- "$@"; fi > "$_log" 2>&1 < /dev/null
+   echo $? > "$state/$_k.rc.sb-tmp"; mv "$state/$_k.rc.sb-tmp" "$state/$_k.rc") &
+  printf 'lanes: started %s (log: %s)\n' "$(name "$_p" "$_g")" "$_log"
+}
+# reap: every running lane whose status file is there has ended.
+reap() {
+  awk -F '\t' '$3 == "running" { print $1 "\t" $2 }' "$record" | while IFS="$TAB" read -r _p _g; do
+    _k=$(key "$_p" "$_g"); [ -f "$state/$_k.rc" ] || continue
+    _rc=$(cat "$state/$_k.rc"); case "$_rc" in ''|*[!0-9]*) _rc=1 ;; esac
+    set_state "$_p" "$_g" "$_rc"
+    # A lane with nothing to run is tried again only once origin has moved from here.
+    [ "$_rc" != 3 ] || git -C "$ledger" rev-parse HEAD > "$state/$_k.at" 2>/dev/null
+    printf 'lanes: %s: %s%s\n' "$(name "$_p" "$_g")" "$(words "$_rc")" "$(tail -n 1 "$(awk -F '\t' -v p="$_p" -v g="$_g" '$1 == p && $2 == g { print $4 }' "$record")" 2>/dev/null | sed 's/^/: /')"
+  done
+}
+# may_start PROJECT GATE: the gate was not started in this run, or ended with nothing to run and
+# origin has moved since.
+may_start() {
+  case "$(state_of "$1" "$2")" in
+    '') return 0 ;;
+    3) [ "$(cat "$state/$(key "$1" "$2").at" 2>/dev/null)" != "$(git -C "$ledger" rev-parse HEAD 2>/dev/null)" ] ;;
+    *) return 1 ;;
+  esac
+}
+poll=${SB_LANES_POLL:-30}
+case "$poll" in ''|*[!0-9]*) poll=30 ;; esac
+printf 'lanes: scheduling %s, at most %s lane(s) at once; clones under %s\n' "$(printf '%s' "$projects" | tr '\n' ' ' | sed 's/ $//; s/^\.$/this project/')" "$max" "$lanes"
+while :; do
+  reap
+  refresh || printf 'lanes: origin could not be fetched this round; working on what it last held\n'
+  started=0
+  for p in $projects; do
+    pm=$(most "$p"); pm=${pm:-$max}
+    for g in $(pending "$p" | awk -F '\t' '$2 == "ready" { print $1 }'); do
+      [ "$(running)" -lt "$max" ] || break 2
+      [ "$(running "$p")" -lt "$pm" ] || break
+      may_start "$p" "$g" || continue
+      start "$p" "$g" "$@"; started=$((started + 1))
+    done
+  done
+  [ "$(running)" -gt 0 ] || [ "$started" -gt 0 ] || break
+  sleep "$poll"
+done
+
+# The summary: how each lane ended, and what is left on origin.
+printf 'lanes: no lane is running and none can start. This run:\n'
+show
+rc=0 left=
+for p in $projects; do
+  rest=$(pending "$p" | while IFS="$TAB" read -r g what; do
+    case "$what" in
+      (ready) if [ "$(state_of "$p" "$g")" = 0 ]; then printf '  %s: shipped in its clone, and origin does not have it yet: push it, and the gates that depend on it can start\n' "$(name "$p" "$g")"
+             else printf '  %s: ready, not started again in this run (%s)\n' "$(name "$p" "$g")" "$(words "$(state_of "$p" "$g")")"; fi ;;
+      (one-line) printf '  %s: one line of a Later list; write it out through /serial-build:intake\n' "$(name "$p" "$g")" ;;
+      (*) printf '  %s: %s, not shipped on origin\n' "$(name "$p" "$g")" "$(printf '%s' "$what" | sed 's/^waits /waits for /')" ;;
+    esac
+  done)
+  [ -z "$rest" ] || left="$left$rest
+"
+done
+if [ -n "$left" ]; then printf 'lanes: still pending on origin:\n%s' "$left"; rc=3; else printf 'lanes: no pending gate is left on origin.\n'; fi
+awk -F '\t' '$3 == 2 { o = 1 } $3 != 0 && $3 != 2 && $3 != 3 { f = 1 } END { exit o ? 2 : f ? 1 : 0 }' "$record"; ended=$?
+[ "$ended" -eq 0 ] || rc=$ended
+exit "$rc"

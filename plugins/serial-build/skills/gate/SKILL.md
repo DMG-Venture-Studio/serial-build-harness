@@ -6,6 +6,10 @@ argument-hint: Optional gate slug, default the first gate in docs/roadmap.md
 
 Gate asked for: "$ARGUMENTS" (empty means the first gate in docs/roadmap.md).
 
+A gate slug in the arguments, alone or after `--by-order` or `--draft`, is the gate to plan,
+wherever it stands in the roadmap: in a lane (a clone that works on one gate, `SB_GATE` in the
+environment) the driver names it, and "the first gate" below then reads "the gate named".
+
 Which project: the folder holding `.claude/serial-build.json` that the working folder is in. In
 a session started above it (a monorepo's root), `cd` into that folder first, because the plugin's
 scripts find the project from the working folder; the arguments may name it. When nothing says

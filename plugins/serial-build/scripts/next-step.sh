@@ -91,6 +91,12 @@
 # owner, nothing to run), at the two points where a gate starts: approving its
 # plan, and building an approved one. Writing the gate out and drafting its plan
 # ahead need nothing built, so they go on.
+# Which gate a checkout works on is said with SB_GATE=<gate>: one of the gates in
+# flight here, or (a lane, lane.sh) a pending gate with no plan in this checkout
+# yet, written out or one line of a Later list, wherever it stands in the roadmap.
+# Every step is then that gate's: it is written out, drafted, approved, built,
+# attacked and shipped here, and once it has shipped nothing is left to run
+# (step none). The commands that plan it name it (/serial-build:gate <gate>).
 #     Exit 0: a step that needs no owner. 2: the owner is needed. 3: nothing to
 #     run now. 1: this is not a serial-build project.
 #
@@ -332,8 +338,16 @@ fi
 [ -f .claude/serial-build.json ] || refuse "no .claude/serial-build.json here, so this is not a serial-build project; /serial-build:scope sets one up"
 # Several gates in flight (one plan each, in the files layout): which one this checkout works on
 # is said, never guessed.
-sb_active_gate >/dev/null 2>&1
-[ $? -ne 2 ] || refuse "several gates are in flight ($(sb_plans | tr '\n' ' ' | sed 's/ $//')), and nothing says which one this checkout works on: set SB_GATE=<gate> to one of them"
+sb_active_gate >/dev/null 2>&1; active=$?
+# A lane (lane.sh): where the project builds several gates at once, SB_GATE may name a pending
+# gate that has no plan in this checkout yet. This checkout then works on that gate and no other:
+# it is written out, drafted, approved and built here, whether or not it is the roadmap's first.
+own=
+if [ "$active" -ne 0 ] && [ -n "${SB_GATE:-}" ] && sb_lanes_on; then
+  case "$SB_GATE" in *[!a-z0-9-]*) refuse "SB_GATE names \"$SB_GATE\", which is no gate's slug (lowercase letters, digits and hyphens)" ;; esac
+  own=$SB_GATE
+fi
+[ "$active" -ne 2 ] || [ -n "$own" ] || refuse "several gates are in flight ($(sb_plans | tr '\n' ' ' | sed 's/ $//')), and nothing says which one this checkout works on: set SB_GATE=<gate> to one of them"
 gate=
 # say STEP OWNER WHY RUN [ASK]: prints the step and exits with its status.
 say() {
@@ -567,6 +581,17 @@ later=$(awk '/^## Tooling fixes/ { skip = 1; next } /^## / { skip = 0 } skip { n
   { t = tolower($0); gsub(/^[ \t*]+/, "", t) }
   t ~ /^later[ \t]*(\([^)]*\))?[ \t]*:/ { on = 1; next } /^#/ { on = 0 }
   on && /^- [a-z0-9][a-z0-9-]*: / { sub(/^- /, ""); sub(/:.*/, ""); print; exit }' "$roadmapv")
+# In a lane the gate is the one SB_GATE names, written out or still one line of a Later list.
+garg=
+if [ -n "$own" ]; then
+  gate=$own
+  if sb_gate_shipped "$own"; then
+    say none no "$own, the gate this checkout works on (SB_GATE), has shipped: it has an entry in $(sb_done_file "$own")" "-"
+  fi
+  sb_roadmap_gate "$own" || refuse "SB_GATE names $own, which is no gate of $roadmap, written out or as a Later line, and has no entry in the done record"
+  garg=" $own"
+  if grep -qxF -- "### $own" "$roadmapv"; then first=$own later=; else first= later=$own; fi
+fi
 if [ -n "$first" ]; then
   gate=$first
   if git rev-parse --is-inside-work-tree >/dev/null 2>&1 && in_git; then
@@ -603,23 +628,23 @@ if [ -n "$first" ]; then
              _df=$(mktemp "${TMPDIR:-/tmp}/sb-draft.XXXXXX") && sh "$SB_PLUGIN/scripts/plan-draft.sh" take "$first" > "$_df" 2>/dev/null
              if sh "$SB_SCRIPTS/short-lane.sh" --plan "$_df" >/dev/null 2>&1; then draft_short=1; fi
              rm -f "$_df"
-             [ -n "$draft_short" ] || say gate yes "the draft for $first says Lane: short, and short-lane.sh does not read the files it lists as short, so the line is not the script's" "/serial-build:gate" \
+             [ -n "$draft_short" ] || say gate yes "the draft for $first says Lane: short, and short-lane.sh does not read the files it lists as short, so the line is not the script's" "/serial-build:gate$garg" \
                "The plan for $first says it is in the short lane (one review, one red run, no demo), but short-lane.sh reads its list of files as full. Approve it as a full-lane plan, or have its list corrected?"
            fi
            # Such a gate is accepted on its Proof block alone, so a draft with no command there is the owner's to settle.
            if [ "$draft_demo" = agent ] && [ -z "$(sh "$SB_PLUGIN/scripts/plan-draft.sh" take "$first" 2>/dev/null | sb_plan_proofs)" ]; then
-             say gate yes "the draft for $first says Demo by: agent, and its Proof block holds no command, so nothing could accept the gate" "/serial-build:gate" \
+             say gate yes "the draft for $first says Demo by: agent, and its Proof block holds no command, so nothing could accept the gate" "/serial-build:gate$garg" \
                "The plan for $first proposes Demo by: agent with no command in its Proof block, so no script could accept it. Which commands show its acceptance sentence, or should the demo be yours?"
            fi
-           [ -z "$draft_short" ] || say approve no "a reviewed draft of the plan for $first $raises and puts the gate in the short lane, as short-lane.sh reads its files; their standing order to build until $SB_ORDER_GATE covers approving it" "/serial-build:gate --by-order"
+           [ -z "$draft_short" ] || say approve no "a reviewed draft of the plan for $first $raises and puts the gate in the short lane, as short-lane.sh reads its files; their standing order to build until $SB_ORDER_GATE covers approving it" "/serial-build:gate --by-order$garg"
            case "$draft_demo: $SB_ORDER_AGENT_DEMOS " in
-             agent:*" $first "*|owner:*|:*) say approve no "a reviewed draft of the plan for $first $raises, and their standing order to build until $SB_ORDER_GATE covers approving it" "/serial-build:gate --by-order" ;;
-             agent:*) say gate yes "the draft for $first says Demo by: agent, so it would be accepted on its proofs with no demo, which the order brief the owner confirmed did not say for this gate" "/serial-build:gate" \
+             agent:*" $first "*|owner:*|:*) say approve no "a reviewed draft of the plan for $first $raises, and their standing order to build until $SB_ORDER_GATE covers approving it" "/serial-build:gate --by-order$garg" ;;
+             agent:*) say gate yes "the draft for $first says Demo by: agent, so it would be accepted on its proofs with no demo, which the order brief the owner confirmed did not say for this gate" "/serial-build:gate$garg" \
                         "The plan for $first proposes Demo by: agent, so it would be accepted on its proofs, with no demo and without you; the brief you confirmed did not list it. Approve that, or should it be yours?" ;;
            esac
          fi
          stage_demo "the reviewed draft of the plan for $first also waits for their approval (/serial-build:gate), which need not wait for the demo"
-         say gate yes "a reviewed draft of the plan for $first is saved; only the owner approves a plan" "/serial-build:gate" \
+         say gate yes "a reviewed draft of the plan for $first is saved; only the owner approves a plan" "/serial-build:gate$garg" \
            "Approve the plan for $first: /serial-build:gate shows the reviewed draft." ;;
       2) say wait no "a draft of the plan for $first was started and is not saved: a session is still writing it, or one died before saving" \
            "wait for it, or drop it so it can be drafted again: sh \"$SB_PLUGIN/scripts/plan-draft.sh\" drop $first" ;;
@@ -628,10 +653,11 @@ if [ -n "$first" ]; then
   fi
   waits "$first" "it is planned once they have"
   stage_demo "the next roadmap gate, $first, also waits to be planned (/serial-build:gate), which need not wait for the demo"
-  say gate yes "the next roadmap gate, $first, has no plan; only the owner approves one" "/serial-build:gate" "Plan $first: /serial-build:gate drafts it, has it reviewed, and shows it for approval."
+  say gate yes "the next roadmap gate, $first, has no plan; only the owner approves one" "/serial-build:gate$garg" "Plan $first: /serial-build:gate drafts it, has it reviewed, and shows it for approval."
 fi
 if [ -n "$later" ]; then
   gate=$later
+  [ -z "$own" ] || say intake no "$later, the gate this checkout works on (SB_GATE), is one line of a Later list, and a one-line gate is not plannable" "/serial-build:intake Write out the one-line roadmap gate $later in full, with every section."
   say intake no "no roadmap gate is written out; the next one-line gate is $later" "/serial-build:intake Write out the next one-line roadmap gate, $later, in full, with every section."
 fi
 fixes=$(awk '/^## Tooling fixes/ { on = 1; next } on && /^## / { on = 0 } on && /^- / { n++ } END { print n + 0 }' "$roadmapv")
