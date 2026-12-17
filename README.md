@@ -145,7 +145,7 @@ the owner finds each one and overrules it through `/serial-build:intake`. A ques
 recommendation still stops it, and so does one marked `Owner only (<spend | destructive |
 floor>)`, whatever it recommends: the drafter marks, and the plan's reviewer checks, a question
 whose answer spends beyond the budget, destroys something or cannot be undone, or touches a
-floor; the script only reads the marker. It approves a draft that says `Demo by: agent` only when the confirmed brief
+floor; the script only reads the marker. A marker may name the gate it holds, `Owner only (spend), gate <slug>: <why>`: it then does not hold the plan of another gate, so a plan that leaves the spend to a gate of its own is not stopped by it. It holds as any marker does when the gate it names is the one being planned, is no gate of the roadmap, or has shipped. It approves a draft that says `Demo by: agent` only when the confirmed brief
 says so for that gate and its Proof block holds a command (any other such draft stops for the
 owner). A `Demo by: agent` gate is accepted on its proofs with or without an order; under one
 whose brief lists it, the done entry names the order, and says no demo was run and that the
@@ -478,6 +478,14 @@ question, a task only a person can do (`(owner)`), the red lane's stop after two
 plan with no proof command, a build's change to what its approved plan decides, and recorded
 spend at the budget.
 
+`"autonomy": {"hold": ["project-spec.toml", "docs/glossary.md", ".claude/rules/**"]}` names the
+files only the owner changes, by the patterns `red.test_paths` uses. A build's or commit's
+change to one stops the driver at once, and nothing runs or ships until the owner has read it
+and started the driver with `--reviewed`, whatever a standing order or the two keys above let
+through. Without the list such a file is not watched, and under `autonomy.demos` a gate ships
+past a build's change to a decision record or the glossary, listing it under "Unread when
+accepted": name there what must never ship unread.
+
 ## Several gates in flight
 
 By default one gate is in flight at a time, and the next is the roadmap's first. A project that
@@ -531,7 +539,9 @@ dependencies have a done entry on origin, in roadmap order and at most `--max` a
 start. A lane that stops for the owner or fails is not started again in that run and does not
 stop the others; one with nothing to run is started again once origin has moved. `--said
 "<words>"` gives every lane the owner's standing order for its own gate; `--dry-run` prints what
-the first round would start; `--status` prints the last run. `--all`, from anywhere in a
+the first round would start; `--status` prints the last run. A gate whose plan the checkout the
+scheduler was started from holds, with no lane's clone for it, is in flight there and is left
+alone; `--skip <gate>` leaves out any other gate. `--all`, from anywhere in a
 repository, schedules every project in it that switches lanes on, as one run sharing the most
 lanes. A gate that is still one line of a Later list is not started: the summary names it, and
 it is written out through `/serial-build:intake` first, since writing gates out changes the

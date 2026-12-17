@@ -1527,6 +1527,10 @@ case "${FAKE_MODE:-}:$prompt" in
   ownstage:/own-red*) sed 's/^Acceptance: .*/Acceptance: Ada reads it./' docs/roadmap/one.md > r.tmp && mv r.tmp docs/roadmap/one.md && echo demo > tools/state && git add -A && git commit -qm "own red, moving the bar"; exit 0 ;;
   own:/own-red*) echo demo > tools/state && git add -A && git commit -qm "own red"; exit 0 ;;
   hang:*) sleep 30; exit 0 ;;
+  spec:*"unticked tasks"*)
+    awk '!d && /^- \[ \]/ && !/serial-build:red/ { sub(/\[ \]/, "[x]"); d = 1 } { print }' docs/plan.md > p.tmp && mv p.tmp docs/plan.md
+    echo 'nouns = ["greeting", "guest"]' > project-spec.toml; echo "A guest may be greeted." >> .claude/rules/words.md
+    git add -A && git commit -qm "one task, and a new noun"; exit 0 ;;
   onetask:*"unticked tasks"*)
     awk '!d && /^- \[ \]/ && !/serial-build:red/ { sub(/\[ \]/, "[x]"); d = 1 } { print }' docs/plan.md > p.tmp && mv p.tmp docs/plan.md
     git add -A && git commit -qm "one task"; exit 0 ;;
@@ -2125,6 +2129,48 @@ export FAKE_PLAN="$(q_plan none "$(printf -- '- delete-old: delete the old greet
 drive "$au2"
 expect "a question marked Owner only still stops the driver for the owner, whatever it recommends" 2 "stopped for the owner at gate"
 check "(only the draft session ran, and no plan was approved)" '[ "$(grep -c "^-p " "$FAKE_LOG")" -eq 1 ] && [ ! -f "$au2/docs/plan.md" ]' "$(cut -c 1-70 "$FAKE_LOG")"
+# "autonomy.hold": a build's change to a file it names stops everything, whatever else is set.
+ah_project() {
+  fresh "$1"
+  printf '{"version":1,"owner":{"name":"Ada"},"autonomy":{"plans":"reviewed","demos":"agent"%s},"red":{"test_paths":["tests/**"]}}\n' "$2" > "$1/.claude/serial-build.json"
+  mkdir -p "$1/.claude/rules"; echo 'nouns = ["greeting"]' > "$1/project-spec.toml"; echo "Greet by name." > "$1/.claude/rules/words.md"
+  commit "$1" "a spec and a rule"; : > "$FAKE_LOG"
+}
+ah="$WORK/ah"; ah_project "$ah" ',"hold":["project-spec.toml",".claude/rules/**"]'
+export FAKE_MODE=spec; drive "$ah"; unset FAKE_MODE
+expect "a build that changes a file \"autonomy.hold\" names stops the driver, under autonomy too" 2 "changed what only the owner decides"
+check "it names each file and why, and nothing ran after the build" 'printf "%s" "$out" | grep -q "^project-spec.toml (the project.s \"autonomy.hold\" names it" && printf "%s" "$out" | grep -q "^.claude/rules/words.md (the project" && [ "$(grep -c "^-p " "$FAKE_LOG")" -eq 1 ]' "$out"
+drive "$ah"
+expect "and nothing more runs until the owner has read it" 2 "nothing runs yet: a build session changed what only the owner decides"
+check "(no session was started)" '[ "$(grep -c "^-p " "$FAKE_LOG")" -eq 1 ]' "$(cat "$FAKE_LOG")"
+script "$ah" check-config.sh
+check "the config check says what the list holds" '[ "$code" = 0 ] && printf "%s" "$out" | grep -q "autonomy.hold: a build.s or commit.s change to a file matching one of these stops the driver.*project-spec.toml .claude/rules/\*\*"' "$out"
+ah2="$WORK/ah2"; ah_project "$ah2" ''
+export FAKE_MODE=spec; drive "$ah2" --max-steps 1; unset FAKE_MODE
+check "with no such list the same build is not held, as before" '! printf "%s" "$out" | grep -q "changed what only the owner decides"' "$out"
+# A marker may name the gate it holds: "Owner only (spend), gate <slug>". It then does not hold
+# the plan of another gate, so a draft that split the spend off into its own gate is approved.
+# It holds as before when the gate it names is this one, no gate of the roadmap, or shipped.
+os_try() {
+  os_n=$((${os_n:-0} + 1)); os="$WORK/os$os_n"; au_project "$os" '"plans":"reviewed"'
+  printf '\n### hosted-gate\n\nBuilds: the hosted greeting.\n\n### old-gate\n\nBuilds: an old greeting.\n' >> "$os/docs/roadmap.md"
+  printf '# Done\n\n## old-gate\n\nAccepted: "yes"\n' > "$os/docs/done.md"
+  commit "$os" "two more gates, one shipped"; : > "$FAKE_LOG"
+  export FAKE_PLAN="$(q_plan none "$(printf -- "- host-spend: pay for the hosted server? $1 Recommendation: keep it out of this gate.")")"
+  drive "$os" --max-steps 2
+}
+os_try 'Owner only (spend), gate hosted-gate: it bills each month.'
+check "a question marked Owner only for another gate that has yet to ship does not hold this gate's plan: it is taken on its recommendation" '[ -f "$os/docs/plan.md" ] && grep -q "^Taken: host-spend: \"keep it out of this gate.\"" "$os/docs/plan.md"' "$out"
+os_try 'Owner only (spend), gate first-gate: it bills each month.'
+expect "a marker that names the gate being planned holds it" 2 "stopped for the owner at gate"
+check "(no plan was approved)" '[ ! -f "$os/docs/plan.md" ]'
+os_try 'Owner only (spend), gate no-such-gate: it bills each month.'
+expect "a marker that names no gate of the roadmap holds, as an unscoped one does" 2 "stopped for the owner at gate"
+os_try 'Owner only (spend), gate old-gate: it bills each month.'
+expect "a marker that names a gate that has shipped holds: nothing is left to stop at" 2 "stopped for the owner at gate"
+os_try 'Owner only (spend), gate hosted-gate: it bills each month. Owner only (destructive): it also drops the table.'
+expect "a second marker in the same question, with no gate, still holds" 2 "stopped for the owner at gate"
+check "(no plan was approved)" '[ ! -f "$os/docs/plan.md" ]'
 au3="$WORK/au3"; au_project "$au3" '"plans":"reviewed"'
 export FAKE_PLAN="$order_plan"
 drive "$au3"

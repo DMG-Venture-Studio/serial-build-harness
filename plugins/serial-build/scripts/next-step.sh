@@ -631,7 +631,7 @@ if [ -n "$first" ]; then
          SB_ORDER_AGENT_DEMOS=
          sb_order_live || SB_ORDER_AGENT_DEMOS=
          ! sb_order_live || cover="their standing order to build until $SB_ORDER_GATE covers approving it"
-         questions=; { sb_order_live || sb_auto_plans; } && questions=$(sh "$SB_PLUGIN/scripts/plan-draft.sh" take "$first" 2>/dev/null | sb_plan_questions "$openv")
+         questions=; { sb_order_live || sb_auto_plans; } && questions=$(sh "$SB_PLUGIN/scripts/plan-draft.sh" take "$first" 2>/dev/null | sb_plan_questions "$openv" "$first")
          if [ -n "$questions" ] && printf '%s\n' "$questions" | awk -F '\t' '
               $1 == "LIST" { have[$2] = 1 } $1 == "ASK" || ($1 == "Q" && $4 != "take") { q = 1 }
               END { exit (q || !have["blocking"] || !have["new"]) }'; then

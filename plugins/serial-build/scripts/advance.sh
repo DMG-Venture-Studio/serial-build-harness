@@ -348,7 +348,8 @@ owner_state() {
   { [ -d docs/decisions ] && find docs/decisions -type f ! -path 'docs/decisions/sources/*' 2>/dev/null
     sb_owner_files
     for _f in docs/glossary.md docs/design.md; do [ -f "$_f" ] && printf '%s\n' "$_f"; done
-  } | LC_ALL=C sort | while IFS= read -r _f; do printf '%s\t%s\n' "$_f" "$(sb_sum "$_f")"; done
+    sb_auto_hold
+  } | LC_ALL=C sort -u | while IFS= read -r _f; do printf '%s\t%s\n' "$_f" "$(sb_sum "$_f")"; done
   if [ -f "$(sb_plan_file)" ]; then
     printf '%s\t%s\n' "$PLAN_TOP" "$(plan_scope < "$(sb_plan_file)" | sb_hash)"
     printf '%s (the red lane'"'"'s record, which only /serial-build:red writes)\t%s\n' "$(sb_red_file)" "$(LC_ALL=C awk -f "$SB_SCRIPTS/red-record.awk" "$(sb_plan_view)" | grep -v "^TRIED$TAB" | sb_hash)"
@@ -796,7 +797,7 @@ $proofs_note}")
   # The questions an approval under the order takes on their recommendations, read from the
   # draft before its session drops it.
   take_rows=
-  [ -n "$SB_NEXT" ] || [ "$step" != approve ] || take_rows=$(sh "$SB_PLUGIN/scripts/plan-draft.sh" take "$gate" 2>/dev/null | sb_plan_questions "$(sb_open_view)" | awk -F '\t' '$1 == "Q" && $4 == "take"')
+  [ -n "$SB_NEXT" ] || [ "$step" != approve ] || take_rows=$(sh "$SB_PLUGIN/scripts/plan-draft.sh" take "$gate" 2>/dev/null | sb_plan_questions "$(sb_open_view)" "$gate" | awk -F '\t' '$1 == "Q" && $4 == "take"')
   run_step "$dir" "$prompt"; rc=$?
   # Anything the session started that keeps billing more than a dollar a day: the owner hears now.
   over=$(tail -n "+$((spend_lines + 1))" "$(sb_spend_file)" 2>/dev/null | awk -F '\t' '$4 == "per-day" && $3 + 0 > 1 { printf "%s%s ($%s/day)", (n++ ? "; " : ""), $5, $3 }')
@@ -828,6 +829,7 @@ $proofs_note}")
           if [ "$_n" = "$PLAN_TOP" ] && [ -n "$plan_before" ] && [ -z "$SB_NEXT" ]; then
             _w=$(plan_hard "$plan_before" "$plan_after")
             if [ -n "$_w" ]; then printf 'hard\t%s (%s)\n' "$(sb_plan_file)" "$_w"; else printf 'unplanned\t%s\n' "$PLAN_SOFT"; fi
+          elif sb_auto_held "$_n"; then printf 'hard\t%s (the project'"'"'s "autonomy.hold" names it: only the owner changes it, and nothing runs or ships past a change to it)\n' "$_n"
           elif ordered "$_n"; then printf 'planned\t%s\n' "$_n"
           else printf 'unplanned\t%s\n' "$_n"; fi
         done

@@ -668,6 +668,28 @@ sb_roadmap_gate() {
 sb_auto_plans() { [ "$(_sb_auto plans)" = reviewed ]; }
 sb_auto_demos() { [ "$(_sb_auto demos)" = agent ]; }
 _sb_auto() { _sb_au=$(sb_flatten < "${SB_ROOT:-.}/.claude/serial-build.json" 2>/dev/null) && sb_get "$_sb_au" "autonomy.$1" 2>/dev/null; }
+# sb_auto_hold: the files of the project that match a pattern under "autonomy": {"hold": [...]},
+# one per line. A build's or commit's change to one stops the driver until the owner has read
+# it, whatever "autonomy" or a standing order lets through: the project's spec, its glossary,
+# its rules. Tracked and untracked files, less what git ignores; patterns as "red.test_paths".
+sb_auto_hold() {
+  _sb_ah=$(sb_flatten < "${SB_ROOT:-.}/.claude/serial-build.json" 2>/dev/null) || return 0
+  _sb_ahp=$(_sb_ahi=0 _sb_ahn=$(sb_count "$_sb_ah" autonomy.hold)
+    while [ "$_sb_ahi" -lt "$_sb_ahn" ]; do sb_get "$_sb_ah" "autonomy.hold.$_sb_ahi"; _sb_ahi=$((_sb_ahi + 1)); done)
+  [ -n "$_sb_ahp" ] || return 0
+  (cd "${SB_ROOT:-.}" && { git ls-files -co --exclude-standard 2>/dev/null || find . -type f | sed 's#^\./##'; }) |
+  P=$_sb_ahp awk 'BEGIN {
+      n = split(ENVIRON["P"], p, "\n")
+      for (i = 1; i <= n; i++) { r = p[i]; gsub(/[][\\.?+(){}|^$]/, "\\\\&", r); gsub(/\*+\/?/, ".*", r); re[i] = "^" r "$" }
+    }
+    { for (i = 1; i <= n; i++) if (p[i] != "" && $0 ~ re[i]) { print; next } }' | LC_ALL=C sort -u
+}
+# sb_auto_held PATH: PATH matches a pattern under "autonomy.hold".
+sb_auto_held() {
+  _sb_ah=$(sb_flatten < "${SB_ROOT:-.}/.claude/serial-build.json" 2>/dev/null) || return 1
+  sb_get "$_sb_ah" 'autonomy.hold.#' >/dev/null 2>&1 || return 1
+  [ "$(sb_count "$_sb_ah" autonomy.hold)" -gt 0 ] && sb_match_any "$1" "$_sb_ah" autonomy.hold
+}
 # The words that open an acceptance made by that setting (next-step.sh writes them, ship-gate.sh
 # knows them).
 SB_AUTO_ACCEPT='Project setting autonomy.demos = agent'
@@ -933,7 +955,25 @@ sb_task_shapes() {
     /^[ \t]*([-*+]|[0-9]+[.)])?[ \t]*\[[ \txX]*\]/ && !match($0, re) { print NR "\t" $0 }'
 }
 
-# sb_plan_questions [OPENFILE]: the questions a plan or a plan draft (stdin) puts to the owner in
+# _sb_pending_gates: every gate of the roadmap that has not shipped, written out or a one-line
+# Later gate, one per line.
+_sb_pending_gates() {
+  _sb_pg=$(sb_in_root "$(sb_roadmap_view)"); [ -f "$_sb_pg" ] || return 0
+  awk '/^## Tooling fixes/ { s = 1; next } /^## / { s = 0 } s { next }
+    /^### / { print substr($0, 5); next }
+    /^- [a-z0-9][a-z0-9-]*: / { g = substr($0, 3); sub(/:.*/, "", g); print g }' "$_sb_pg" |
+  while IFS= read -r _sb_pgg; do sb_gate_shipped "$_sb_pgg" || printf '%s\n' "$_sb_pgg"; done
+}
+
+# sb_abs_path PATH: PATH with its ".." and links resolved, for a folder that may not be there
+# yet: the nearest folder that exists is resolved, and the rest is kept as written.
+sb_abs_path() {
+  _sb_ap=${1%/} _sb_at=
+  while [ -n "$_sb_ap" ] && [ ! -d "$_sb_ap" ]; do _sb_at="/${_sb_ap##*/}$_sb_at"; case "$_sb_ap" in */*) _sb_ap=${_sb_ap%/*} ;; *) _sb_ap=. ;; esac; done
+  printf '%s%s\n' "$(cd "${_sb_ap:-/}" && pwd -P)" "$_sb_at"
+}
+
+# sb_plan_questions [OPENFILE [GATE]]: the questions a plan or a plan draft (stdin) puts to the owner in
 # its top block, as tab-separated rows, so the script that decides whether a standing order may
 # approve a draft (next-step.sh) and the one that records what was taken (advance.sh) read them
 # the same way. OPENFILE is the project's docs/open.md, where a blocking question's text lives.
@@ -948,8 +988,17 @@ sb_task_shapes() {
 # by words, and nowhere says "Owner only (" or "Owner only:", the marker for a question no
 # recommendation settles (spend beyond the budget, something destroyed or not undoable, a floor).
 # A list that is there but says neither "none" nor a question that can be read is a "stop" row.
+#
+# GATE, the gate whose plan this is, lets a marker name the gate it holds:
+# "Owner only (spend), gate <slug>: <why>". Such a marker does not hold the plan of another gate,
+# so a draft that split the spend off into its own gate is not stopped by it; the question is
+# then read as any other (take on a recommendation). It holds as an unscoped marker does when
+# GATE is not given, when it names GATE itself, or when the gate it names is not a gate of the
+# roadmap that has yet to ship: nothing is let through on a slug that names nothing to stop at.
 sb_plan_questions() {
-  awk -v openf="${1:-}" -v oname="$(sb_open_file)" '
+  _sb_pq_others=
+  [ -z "${2:-}" ] || _sb_pq_others=$(_sb_pending_gates | grep -vxF -- "$2")
+  SB_PQ_OTHERS=$_sb_pq_others awk -v openf="${1:-}" -v oname="$(sb_open_file)" '
     function asked(s) { s = tolower(s); gsub(/^[ \t*]+/, "", s); return s ~ /^ask first([:*]|$)/ }
     function clean(s) { gsub(/[*`]/, "", s); gsub(/\t/, " ", s); sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
     function isnone(v) { return tolower(v) ~ /^none([^a-z0-9-]|$)/ }
@@ -959,9 +1008,22 @@ sb_plan_questions() {
       r = substr(s, RSTART + RLENGTH); i = index(r, "\n\n"); if (i) r = substr(r, 1, i - 1)
       gsub(/\n/, " ", r); sub(/^[ \t]+/, "", r); sub(/[ \t]+$/, "", r); return r
     }
+    # held TEXT: TEXT carries an "Owner only" marker that holds this plan: any marker but one
+    # that names another gate of the roadmap, still to ship, as the gate it holds.
+    function held(s,   t, g) {
+      t = tolower(s)
+      while (match(t, /owner only[ \t]*[(:]/)) {
+        t = substr(t, RSTART)
+        if (!match(t, /^owner only[ \t]*\([^)]*\)[ \t]*,?[ \t]*gate[ \t]+[a-z0-9][a-z0-9-]*/)) return 1
+        g = substr(t, 1, RLENGTH); sub(/.*[ \t]/, "", g)
+        if (!(g in other)) return 1
+        t = substr(t, RLENGTH + 1)
+      }
+      return 0
+    }
     function row(kind, slug, text,   r, why) {
       r = rec(text)
-      if (tolower(text) ~ /owner only[ \t]*[(:]/) why = "it is marked Owner only"
+      if (held(text)) why = "it is marked Owner only"
       else if (r == "") why = "it carries no recommendation"
       else if (slug == "-") why = "its slug cannot be read"
       printf "Q\t%s\t%s\t%s\t%s\t%s\n", kind, slug, (why == "" ? "take" : "stop"), (why == "" ? "-" : why), (r == "" ? "-" : r)
@@ -972,6 +1034,7 @@ sb_plan_questions() {
       row("new", slug, cur); cur = ""; read = 1
     }
     BEGIN {
+      no = split(ENVIRON["SB_PQ_OTHERS"], og, "\n"); for (i = 1; i <= no; i++) if (og[i] != "") other[og[i]] = 1
       if (openf != "") while ((getline l < openf) > 0) {
         if (l ~ /^## /) { s = substr(l, 4); isopen[s] = 1; continue }
         if (s != "") { gsub(/[*`\t]/, " ", l); sub(/[ \t]+$/, "", l); otext[s] = otext[s] l "\n" }
