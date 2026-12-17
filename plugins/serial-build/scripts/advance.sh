@@ -834,6 +834,13 @@ $proofs_note}")
       notify "The $step session for $gate changed what only you decide: $(hold_line). Nothing ships until you have read it and started the driver with --reviewed; the red lane and the steps before acceptance go on meanwhile."
     fi
   fi
+  # A session that could not load the plugin did nothing, whatever its exit status: say that, not
+  # what the step it never ran left undone (a clone or a worktree is a folder Claude Code has no
+  # project-scope install for).
+  if grep -q 'plugin "serial-build" is enabled in project settings but isn'"'"'t installed' "$log" 2>/dev/null; then
+    printf 'advance: stopped: the %s session for %s could not load the serial-build plugin: Claude Code says it is enabled in the project'"'"'s settings but not installed for this folder (%s), so the session ran nothing. Give the sessions the plugin with SB_CLAUDE_ARGS="--plugin-dir %s" (lane.sh does), or install it for this folder. Its output is in %s\n' "$step" "$gate" "$dir" "$SB_PLUGIN" "$log"
+    notify "The $step session for $gate could not load the serial-build plugin in $dir, so nothing ran."; exit 1
+  fi
   if [ -n "$timed_out" ]; then
     printf 'advance: stopped: the %s session for %s ran past %s seconds (SB_STEP_TIMEOUT) and was stopped. Its output is in %s\n' "$step" "$gate" "${SB_STEP_TIMEOUT:-7200}" "$log"
     notify "The $step session for $gate ran past its time limit and was stopped."; exit 1

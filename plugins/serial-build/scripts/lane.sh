@@ -34,7 +34,9 @@
 #    the rules that already hold, so a lane that lands second is checked again on what it lands on.
 # 5. The driver runs there with SB_GATE set to the gate (next-step.sh then works on that gate,
 #    whether or not it is the roadmap's first), with the arguments after "--". Without --until or
-#    --max-steps among them it is given --max-steps 200. A standing order is the owner's to give:
+#    --max-steps among them it is given --max-steps 200. Its sessions are given this plugin with
+#    --plugin-dir (added to SB_CLAUDE_ARGS), since a clone is a folder Claude Code has no
+#    project-scope install for. A standing order is the owner's to give:
 #    pass --until <gate> --said "<their words>" on their word, as to advance.sh.
 #
 # Exit 0: the gate has shipped (it has an entry in the clone's done record); the last line says
@@ -183,8 +185,18 @@ case "$said" in
   absent|'') refuse "$gate is no gate of the roadmap origin holds (the clone at $inside): push the roadmap first" ;;
 esac
 
-# 5. The driver, on this gate.
-(cd "$inside" && unset SB_PROJECT SB_AT && SB_GATE=$gate && export SB_GATE && exec sh "$SB_PLUGIN/scripts/advance.sh" $limit "$@")
+# 5. The driver, on this gate. Claude Code records a plugin enabled at project scope per folder,
+# so a new clone has none ("enabled in project settings but isn't installed"): every session of
+# the lane is given this plugin with --plugin-dir, unless SB_CLAUDE_ARGS already names one.
+cargs=${SB_CLAUDE_ARGS:-}
+case " $cargs " in
+  *" --plugin-dir "*|*" --plugin-dir="*) ;;
+  *) case "$SB_PLUGIN" in
+       *' '*) printf 'lane %s: the plugin is in a folder with a space in its name (%s), which SB_CLAUDE_ARGS cannot carry; the sessions find it only if Claude Code has it installed for %s\n' "$gate" "$SB_PLUGIN" "$inside" ;;
+       *) cargs="${cargs:+$cargs }--plugin-dir $SB_PLUGIN" ;;
+     esac ;;
+esac
+(cd "$inside" && unset SB_PROJECT SB_AT && SB_GATE=$gate SB_CLAUDE_ARGS=$cargs && export SB_GATE SB_CLAUDE_ARGS && exec sh "$SB_PLUGIN/scripts/advance.sh" $limit "$@")
 rc=$?
 [ "$(ledger_in "$inside")" != shipped ] || shipped
 case $rc in

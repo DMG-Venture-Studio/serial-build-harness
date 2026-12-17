@@ -164,6 +164,7 @@ check "the gate's clone is made from origin, outside the repository" '[ -d "$SB_
 check "it is kept out of the Spotlight index by a file git does not see there" '[ -f "$SB_LANES/captures/.metadata_never_index" ] && [ -z "$(git -C "$SB_LANES/captures" status --porcelain)" ]' "$(git -C "$SB_LANES/captures" status --porcelain)"
 check "it is given the ignored files .worktreeinclude names" '[ "$(cat "$SB_LANES/captures/.env" 2>/dev/null)" = "KEY=1" ]' ""
 check "the driver ran there for that gate: its draft session has SB_GATE and the gate's own command" 'grep -q "^captures|.*|.*-p /serial-build:gate --draft captures" "$FAKE_LOG"' "$(cat "$FAKE_LOG")"
+check "every session of the lane is given this plugin, since Claude Code has no install for a new clone" 'grep -q "^captures|.*|--plugin-dir $P -p /serial-build:gate --draft captures" "$FAKE_LOG"' "$(cat "$FAKE_LOG")"
 check "a driver that stops for another reason ends the lane with 1, saying where" '[ "$code" = 1 ] && printf "%s" "$out" | grep -q "lane captures: the driver stopped" && printf "%s" "$out" | grep -q "ended without saving a plan"' "$out"
 check "this checkout is untouched: no draft, no plan, no order" '[ -z "$(cd "$l" && git status --porcelain)" ] && [ -z "$(cd "$l" && git branch --list "serial-build/*")" ]' "$(cd "$l" && git status --porcelain; git branch)"
 (cd "$SB_LANES/captures" && SB_GATE=captures "$SHELL_UNDER_TEST" "$S/plan-draft.sh" drop captures) >/dev/null 2>&1
@@ -182,6 +183,19 @@ check "\"lanes.setup\" sets a new clone up, once, in place of the copied files, 
 gate=none" ] && [ ! -e "$WORK/slanes/captures/.env" ]' "$out $(cat "$WORK/slanes/captures/.lane-setup" 2>&1)"
 script "$s" check-config.sh
 expect "the config check says what the setup is" 0 "lanes.setup"
+
+(cd "$SB_LANES/captures" && SB_GATE=captures "$SHELL_UNDER_TEST" "$S/plan-draft.sh" drop captures) >/dev/null 2>&1
+: > "$FAKE_LOG"
+(cd "$l" && SB_CLAUDE_ARGS="--plugin-dir /elsewhere" "$SHELL_UNDER_TEST" "$S/lane.sh" captures) > "$WORK/out" 2>&1
+check "a --plugin-dir the caller already passes is kept, and none is added" 'grep -q "|--plugin-dir /elsewhere -p " "$FAKE_LOG" && ! grep -q "plugin-dir $P" "$FAKE_LOG"' "$(cat "$FAKE_LOG")"
+(cd "$SB_LANES/captures" && SB_GATE=captures "$SHELL_UNDER_TEST" "$S/plan-draft.sh" drop captures) >/dev/null 2>&1
+cat > "$WORK/noplugin" <<'EOF2'
+#!/bin/sh
+echo 'The plugin "serial-build" is enabled in project settings but isn'"'"'t installed. Run /plugin to install it.'
+EOF2
+chmod +x "$WORK/noplugin"
+(cd "$l" && SB_CLAUDE="$WORK/noplugin" "$SHELL_UNDER_TEST" "$S/lane.sh" captures) > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out")
+check "a session that says the plugin is not installed stops the driver with that, not with an unsaved draft" '[ "$code" = 1 ] && printf "%s" "$out" | grep -q "could not load the serial-build plugin" && printf "%s" "$out" | grep -q "SB_CLAUDE_ARGS=\"--plugin-dir $P\"" && ! printf "%s" "$out" | grep -q "ended without saving a plan"' "$out"
 
 echo "-- lane.sh: a lane takes what origin gained, by a merge"
 (cd "$SB_LANES/captures" && SB_GATE=captures "$SHELL_UNDER_TEST" "$S/plan-draft.sh" drop captures) >/dev/null 2>&1

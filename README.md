@@ -490,7 +490,9 @@ after it with `-lanes`, or `SB_LANES`, or `lanes.dir`; `<lanes>/<project folder>
 project in a subfolder), keeps macOS's Spotlight out of it (`.metadata_never_index`), sets the clone up once (`lanes.setup` when the config names it, else
 the files `.worktreeinclude` names and the folders `worktree.symlinkDirectories` names), and
 runs the driver there with `SB_GATE` set, passing on the arguments after `--`
-(`-- --until <gate> --said "<the owner's words>"` gives that lane their standing order). It
+(`-- --until <gate> --said "<the owner's words>"` gives that lane their standing order). Its
+sessions are given the plugin with `--plugin-dir`, since Claude Code records a plugin enabled at
+project scope per folder and a new clone has none. It
 refuses a gate that has shipped, is no gate, or depends on a gate not shipped (`--plan` starts
 it anyway, to draft its plan ahead). Run again, it goes on in the same clone. Before each run
 the clone merges what origin gained since, never rebasing; a merge that conflicts is undone and
