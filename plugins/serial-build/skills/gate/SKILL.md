@@ -186,6 +186,10 @@ question stops the driver for the owner. Mark a question no recommendation may s
 spends third-party money beyond the standing allowance or the order's budget, deletes or
 overwrites something that cannot be put back, or touches a floor (a hard rule in the project's
 CLAUDE.md, or a safety, privacy or legal line). It stops for the owner whatever it recommends.
+When the plan leaves that spend or step to another gate of the roadmap, name the gate the
+marker holds, `Owner only (spend), gate <slug>: <why>`: the question then stops that gate's
+plan and not this one's, where it is taken on its recommendation (which should say the gate
+leaves it out). Name a gate only when this plan truly does none of it.
 When unsure whether a question is one of those, mark it.
 
 `Demo by:` proposes whether the gate has a demo at all; the owner decides by approving the plan,

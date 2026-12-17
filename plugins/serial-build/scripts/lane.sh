@@ -89,6 +89,9 @@ lanes=${SB_LANES:-}
 [ -n "$lanes" ] || lanes=$(sb_get "$SB_CFG" lanes.dir 2>/dev/null) || lanes=
 [ -n "$lanes" ] || lanes="${top%/*}/${top##*/}-lanes"
 case "$lanes" in /*) ;; *) lanes="$top/$lanes" ;; esac
+# A relative "lanes.dir" is read from the repository's top, so ".." is how it names a folder
+# outside it: resolved before the folder is compared with the checkout.
+lanes=$(sb_abs_path "$lanes")
 folder="$lanes${prefix:+/$prefix}/$gate"
 inside="$folder${prefix:+/$prefix}"
 if [ "$mode" = where ]; then printf '%s\n' "$inside"; exit 0; fi
@@ -139,12 +142,20 @@ fi
 [ -d "$inside" ] && [ -f "$inside/.claude/serial-build.json" ] \
   || refuse "$folder has no serial-build project at ${prefix:-its top}, so origin does not hold this project yet: push it first"
 
+# The variables "lanes.env_drop" names are unset for the setup and the driver, so a clone never
+# inherits another checkout's database, ports or paths from the shell the lane was started in.
+drop= _i=0 _n=$(sb_count "$SB_CFG" lanes.env_drop 2>/dev/null) || _n=0
+while [ "$_i" -lt "${_n:-0}" ]; do
+  _v=$(sb_get "$SB_CFG" "lanes.env_drop.$_i" 2>/dev/null) || _v=; _i=$((_i + 1))
+  case "$_v" in ''|[0-9]*|*[!A-Za-z0-9_]*) ;; *) drop="$drop $_v" ;; esac
+done
+
 # 3. Set up once; the marker is in the clone's own git folder.
 marker="$folder/.git/serial-build-lane-setup"
 if [ ! -f "$marker" ]; then
   if [ -n "$setup" ]; then
     printf 'lane %s: setting the clone up: %s\n' "$gate" "$setup"
-    (cd "$inside" && unset SB_PROJECT SB_AT SB_GATE && sh -c "$setup") || refuse "the lane's setup (\"lanes.setup\": $setup) failed in $inside"
+    (cd "$inside" && unset SB_PROJECT SB_AT SB_GATE $drop && sh -c "$setup") || refuse "the lane's setup (\"lanes.setup\": $setup) failed in $inside"
   else
     sb_seed_checkout "$top" "$folder" "$inside"
   fi
@@ -196,7 +207,7 @@ case " $cargs " in
        *) cargs="${cargs:+$cargs }--plugin-dir $SB_PLUGIN" ;;
      esac ;;
 esac
-(cd "$inside" && unset SB_PROJECT SB_AT && SB_GATE=$gate SB_CLAUDE_ARGS=$cargs && export SB_GATE SB_CLAUDE_ARGS && exec sh "$SB_PLUGIN/scripts/advance.sh" $limit "$@")
+(cd "$inside" && unset SB_PROJECT SB_AT $drop && SB_GATE=$gate SB_CLAUDE_ARGS=$cargs && export SB_GATE SB_CLAUDE_ARGS && exec sh "$SB_PLUGIN/scripts/advance.sh" $limit "$@")
 rc=$?
 [ "$(ledger_in "$inside")" != shipped ] || shipped
 case $rc in

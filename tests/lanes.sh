@@ -148,6 +148,13 @@ script "$l" lane.sh --where captures
 check "where a gate's clone would be" '[ "$out" = "$SB_LANES/captures" ]' "$out"
 (cd "$l" && SB_LANES="$l/inside" "$SHELL_UNDER_TEST" "$S/lane.sh" captures) > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out")
 expect "a lanes folder inside the repository is refused" 1 "is inside this repository"
+(cd "$l" && SB_LANES="../rel-lanes.noindex" "$SHELL_UNDER_TEST" "$S/lane.sh" --where captures) > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out")
+check "a relative folder that climbs out of the repository with .. is resolved, not read as inside it" '[ "$code" = 0 ] && [ "$out" = "$(cd "$WORK" && pwd -P)/rel-lanes.noindex/captures" ]' "$out"
+(cd "$l" && SB_LANES="../rel-lanes.noindex" "$SHELL_UNDER_TEST" "$S/lane.sh" captures --dry-run) > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out")
+expect "(and a lane would be cloned there)" 0 "rel-lanes.noindex/captures"
+(cd "$l" && SB_LANES="../rel-lanes.noindex" "$SHELL_UNDER_TEST" "$S/lanes.sh" --dry-run) > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out")
+check "(the scheduler reads it the same way)" '[ "$code" = 0 ] && ! printf "%s" "$out" | grep -q "inside this repository"' "$out"
+rm -rf "$WORK/rel-lanes.noindex"
 mkdir -p "$WORK/other" && (cd "$WORK/other" && git init -q)
 (cd "$l" && SB_LANES="$WORK/other/lanes" "$SHELL_UNDER_TEST" "$S/lane.sh" captures) > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out")
 expect "and so is one inside another checkout" 1 "would be inside the git checkout"
@@ -183,6 +190,11 @@ check "\"lanes.setup\" sets a new clone up, once, in place of the copied files, 
 gate=none" ] && [ ! -e "$WORK/slanes/captures/.env" ]' "$out $(cat "$WORK/slanes/captures/.lane-setup" 2>&1)"
 script "$s" check-config.sh
 expect "the config check says what the setup is" 0 "lanes.setup"
+s2="$WORK/s2"; project "$s2" '{"version":1,"owner":{"name":"Ada"},"ledger":{"layout":"files"},"lanes": {"setup": "echo \"db=${APP_DB:-none} port=${APP_PORT:-none}\" > .lane-env", "env_drop": ["APP_DB"]},"red":{"test_paths":["tests/**"]}}'
+(cd "$s2" && SB_LANES="$WORK/s2lanes" APP_DB=main APP_PORT=5 "$SHELL_UNDER_TEST" "$S/lane.sh" captures) > "$WORK/out" 2>&1; out=$(cat "$WORK/out")
+check "\"lanes.env_drop\" unsets the variables it names for the clone, and no other" '[ "$(cat "$WORK/s2lanes/captures/.lane-env")" = "db=none port=5" ]' "$out $(cat "$WORK/s2lanes/captures/.lane-env" 2>&1)"
+script "$s2" check-config.sh
+expect "the config check says so" 0 "lanes.env_drop: a lane's setup and driver run with 1 variable(s)"
 
 (cd "$SB_LANES/captures" && SB_GATE=captures "$SHELL_UNDER_TEST" "$S/plan-draft.sh" drop captures) >/dev/null 2>&1
 : > "$FAKE_LOG"
@@ -268,6 +280,15 @@ script "$p" lanes.sh --dry-run --max 2
 check "a dry run names, in roadmap order, the ready gates it would start up to the most lanes" '[ "$code" = 0 ] && [ "$(printf "%s\n" "$out" | grep "would start" | tr "\n" " ")" = "lanes: would start reads lanes: would start captures " ]' "$out"
 check "the ready gate that waits for a free lane, the gates that wait for a gate, and the one not written out" 'printf "%s" "$out" | grep -q "dumps is ready, and waits for a free lane (at most 2 at once)" && printf "%s" "$out" | grep -q "aerials waits for reads, not shipped on origin yet" && printf "%s" "$out" | grep -q "lookup waits for reads, not shipped on origin yet" && printf "%s" "$out" | grep -q "far-off is one line of a Later list"' "$out"
 check "and starts nothing" '[ ! -s "$LANE_LOG" ]' "$(cat "$LANE_LOG")"
+script "$p" lanes.sh --dry-run --max 2 --skip reads
+check "--skip leaves a gate to someone else, and the next ready gate takes its lane" 'printf "%s" "$out" | grep -q "reads is left out by --skip" && [ "$(printf "%s\n" "$out" | grep "would start" | tr "\n" " ")" = "lanes: would start captures lanes: would start dumps " ]' "$out"
+a_plan captures > "$p/docs/plan/captures.md"
+script "$p" lanes.sh --dry-run --max 2
+check "a gate whose plan this checkout holds, with no lane's clone, is in flight here: no second driver is started on it" 'printf "%s" "$out" | grep -q "captures is in flight in this checkout (its plan is docs/plan/captures.md here)" && [ "$(printf "%s\n" "$out" | grep "would start" | tr "\n" " ")" = "lanes: would start reads lanes: would start dumps " ]' "$out"
+mkdir -p "$SB_LANES/captures"
+script "$p" lanes.sh --dry-run --max 2
+check "once a lane's clone holds the gate, it is the lane's again" 'printf "%s" "$out" | grep -q "would start captures"' "$out"
+rm -rf "$SB_LANES/captures" "$p/docs/plan/captures.md"
 script "$p" lanes.sh --max 2 --said "build them all" -- --budget 5
 started=$(awk '{ print $1 }' "$LANE_LOG" | tr '\n' ' ')
 check "the run starts every gate once what it depends on is on origin, and all five ship" '[ "$(printf "%s\n" $started | sort | tr "\n" " ")" = "aerials captures dumps lookup reads " ]' "$started"

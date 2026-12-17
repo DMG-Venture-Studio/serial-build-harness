@@ -269,11 +269,17 @@ if [ -n "$lanes_seen" ]; then
   else
     say "lanes: several gates may be in flight at once; a gate starts (its plan approved, its tasks built) only when every gate the first sentence of its \"Depends on:\" names has shipped, and next-step.sh says waits until then"
     for k in $(printf '%s\n' "$cfg" | sed -n 's/^lanes\.\([A-Za-z_]*\).*/\1/p' | sort -u); do
-      case "$k" in dir|setup|max) ;; *) err "\"lanes\" has an unknown key \"$k\" (dir, setup, max)" ;; esac
+      case "$k" in dir|setup|max|env_drop) ;; *) err "\"lanes\" has an unknown key \"$k\" (dir, setup, max, env_drop)" ;; esac
     done
     _lm=$(sb_get "$cfg" lanes.max 2>/dev/null) || _lm=
     case "$_lm" in '') ;; *[!0-9]*|0) err "\"lanes.max\" is \"$_lm\": the most lanes lanes.sh runs at once, a whole number of 1 or more" ;; esac
     _ls=$(sb_get "$cfg" lanes.setup 2>/dev/null) || _ls=
+    _i=0 _n=$(sb_count "$cfg" lanes.env_drop 2>/dev/null) || _n=0
+    while [ "$_i" -lt "${_n:-0}" ]; do
+      _v=$(sb_get "$cfg" "lanes.env_drop.$_i" 2>/dev/null) || _v=; _i=$((_i + 1))
+      case "$_v" in ''|[0-9]*|*[!A-Za-z0-9_]*) err "\"lanes.env_drop\" names \"$_v\", which is no name of an environment variable" ;; esac
+    done
+    [ "${_n:-0}" -eq 0 ] || say "lanes.env_drop: a lane's setup and driver run with $_n variable(s) of the starting shell unset, so a clone does not reach another checkout's database or ports"
     say "lanes.sh starts a lane (lane.sh: the gate in a clone of origin, the driver on that gate alone) for every written-out gate that is ready, at most ${_lm:-3} at once; clones go under $(sb_get "$cfg" lanes.dir 2>/dev/null || echo 'the folder beside the repository named after it with -lanes'); lanes.setup: $([ -n "$_ls" ] && printf 'a new clone is set up with: %s' "$_ls" || echo 'not set, so a new clone gets the files .worktreeinclude names and the folders worktree.symlinkDirectories names')"
   fi
 fi
@@ -281,9 +287,12 @@ fi
 # What the owner settled for every gate: "autonomy".
 if printf '%s\n' "$cfg" | grep -q '^autonomy\.'; then
   for k in $(printf '%s\n' "$cfg" | sed -n 's/^autonomy\.\([A-Za-z_]*\).*/\1/p' | sort -u); do
-    case "$k" in plans|demos) ;; *) err "\"autonomy\" has an unknown key \"$k\" (plans, demos)" ;; esac
+    case "$k" in plans|demos|hold) ;; *) err "\"autonomy\" has an unknown key \"$k\" (plans, demos, hold)" ;; esac
   done
   _ap=$(sb_get "$cfg" autonomy.plans 2>/dev/null) || _ap=
+  _ah=$(_i=0 _n=$(sb_count "$cfg" autonomy.hold); while [ "$_i" -lt "$_n" ]; do sb_get "$cfg" "autonomy.hold.$_i"; _i=$((_i + 1)); done | tr '\n' ' ' | sed 's/ $//')
+  if [ -z "$_ah" ] && printf '%s\n' "$cfg" | grep -q '^autonomy\.hold'; then err "\"autonomy.hold\" is a list of path patterns, such as [\"project-spec.toml\", \".claude/rules/**\"]"; fi
+  [ -z "$_ah" ] || say "autonomy.hold: a build's or commit's change to a file matching one of these stops the driver until the owner has read it, whatever a standing order or the keys above let through: $_ah"
   _ad=$(sb_get "$cfg" autonomy.demos 2>/dev/null) || _ad=
   case "$_ap" in
     '') ;;

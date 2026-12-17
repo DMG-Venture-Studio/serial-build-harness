@@ -3,7 +3,7 @@
 # as each ships, and keeps going with nobody at the keyboard, for one project or for every
 # project of a repository.
 #
-#   lanes.sh [--all] [--max N] [--said "<the owner's words>"] [--dry-run] [-- <driver arguments>]
+#   lanes.sh [--all] [--max N] [--skip <gate>]... [--said "<the owner's words>"] [--dry-run] [-- <driver arguments>]
 #   lanes.sh --status          what the last run of this checkout started, and how each ended
 #
 # What is ready is read from what origin holds, never from this checkout's working tree, since
@@ -41,8 +41,8 @@ set -u
 SB_PLUGIN=$(cd "$(dirname "$0")/.." && pwd)
 . "$SB_PLUGIN/scripts/lib.sh"
 refuse() { printf 'lanes: %s\n' "$1" >&2; exit "${2:-1}"; }
-usage() { refuse 'usage: lanes.sh [--all] [--max N] [--said "<the owner'"'"'s words>"] [--dry-run] [-- <driver arguments>] | --status'; }
-all= max= said= dry= status=
+usage() { refuse 'usage: lanes.sh [--all] [--max N] [--skip <gate>]... [--said "<the owner'"'"'s words>"] [--dry-run] [-- <driver arguments>] | --status'; }
+all= max= said= dry= status= skip=
 while [ $# -gt 0 ]; do
   case "$1" in
     --all) all=1 ;;
@@ -50,6 +50,7 @@ while [ $# -gt 0 ]; do
     --status) status=1 ;;
     --max) [ $# -ge 2 ] || usage; max=$2; case "$max" in ''|*[!0-9]*|0) usage ;; esac; shift ;;
     --said) [ $# -ge 2 ] || usage; said=$2; shift ;;
+    --skip) [ $# -ge 2 ] || usage; case "$2" in ''|*[!a-z0-9-]*) usage ;; esac; skip="$skip $2"; shift ;;
     --) shift; break ;;
     *) usage ;;
   esac
@@ -104,6 +105,9 @@ lanes=${SB_LANES:-}
 [ -n "$lanes" ] || [ -n "$all" ] || lanes=$(sb_get "$SB_CFG" lanes.dir 2>/dev/null) || lanes=
 [ -n "$lanes" ] || lanes="${top%/*}/${top##*/}-lanes"
 case "$lanes" in /*) ;; *) lanes="$top/$lanes" ;; esac
+# A relative "lanes.dir" is read from the repository's top, so ".." is how it names a folder
+# outside it: resolved before the folder is compared with the checkout.
+lanes=$(sb_abs_path "$lanes")
 case "$lanes/" in "$top"/*) refuse "$lanes is inside this repository; set SB_LANES, or \"lanes.dir\" in the config, to a folder outside it" ;; esac
 ledger="$lanes/.ledger"
 
@@ -126,6 +130,20 @@ in_ledger() {
   (cd "$ledger/$_ip" 2>/dev/null || exit 0
    unset SB_PROJECT SB_AT SB_GATE _SB_LY _SB_LY_ROOT; SB_ROOT=$(pwd -P); sb_load_config >/dev/null 2>&1 || exit 0
    SB_ROOT=$(pwd -P); eval "$1")
+}
+# elsewhere PROJECT GATE: why the scheduler leaves GATE to someone else, or nothing: --skip named
+# it, or the checkout the scheduler was started from holds its plan and no lane's clone does, so
+# a driver or a person is on it there and a lane would be a second one on the same gate.
+elsewhere() {
+  case " $skip " in *" $2 "*) printf 'left out by --skip
+'; return 0 ;; esac
+  (cd "$top/$1" 2>/dev/null || exit 0
+   unset SB_PROJECT SB_AT SB_GATE _SB_LY _SB_LY_ROOT; SB_ROOT=$(pwd -P); sb_load_config >/dev/null 2>&1 || exit 0
+   SB_ROOT=$(pwd -P); [ -f "$SB_ROOT/$(sb_plan_file "$2")" ] || exit 0
+   _w=$(SB_LANES=$lanes sh "$SB_PLUGIN/scripts/lane.sh" --where "$2" 2>/dev/null) || _w=
+   [ -n "$_w" ] && [ -d "$_w" ] && exit 0
+   printf 'in flight in this checkout (its plan is %s here), so no lane is started on it; --skip is not needed
+' "$(sb_plan_file "$2")")
 }
 # pending PROJECT: every pending gate origin's roadmap holds, in its order, one per line:
 # <gate>TAB<ready | one-line | waits <gates>>.
@@ -168,7 +186,9 @@ if [ -n "$dry" ]; then
     pending "$p" > "$state/dry"
     while IFS="$TAB" read -r g what; do
       case "$what" in
-        ready) if [ "$left" -gt 0 ] && [ "$pn" -lt "$pm" ]; then printf 'lanes: would start %s\n' "$(name "$p" "$g")"; left=$((left - 1)); pn=$((pn + 1))
+        ready) why=$(elsewhere "$p" "$g")
+               if [ -n "$why" ]; then printf 'lanes: %s is %s\n' "$(name "$p" "$g")" "$why"
+               elif [ "$left" -gt 0 ] && [ "$pn" -lt "$pm" ]; then printf 'lanes: would start %s\n' "$(name "$p" "$g")"; left=$((left - 1)); pn=$((pn + 1))
                else printf 'lanes: %s is ready, and waits for a free lane (at most %s at once)\n' "$(name "$p" "$g")" "$([ "$pn" -lt "$pm" ] && echo "$max" || echo "$pm")"; fi ;;
         one-line) printf 'lanes: %s is one line of a Later list: written out through /serial-build:intake before it can start\n' "$(name "$p" "$g")" ;;
         *) printf 'lanes: %s %s, not shipped on origin yet\n' "$(name "$p" "$g")" "$(printf '%s' "$what" | sed 's/^waits /waits for /')" ;;
@@ -214,7 +234,7 @@ may_start() {
     *) return 1 ;;
   esac
 }
-poll=${SB_LANES_POLL:-30}
+poll=${SB_LANES_POLL:-30} told=
 case "$poll" in ''|*[!0-9]*) poll=30 ;; esac
 printf 'lanes: scheduling %s, at most %s lane(s) at once; clones under %s\n' "$(printf '%s' "$projects" | tr '\n' ' ' | sed 's/ $//; s/^\.$/this project/')" "$max" "$lanes"
 while :; do
@@ -227,6 +247,11 @@ while :; do
       [ "$(running)" -lt "$max" ] || break 2
       [ "$(running "$p")" -lt "$pm" ] || break
       may_start "$p" "$g" || continue
+      why=$(elsewhere "$p" "$g")
+      if [ -n "$why" ]; then
+        case " $told " in *" $p/$g "*) ;; *) told="$told $p/$g"; printf 'lanes: %s is %s\n' "$(name "$p" "$g")" "$why" ;; esac
+        continue
+      fi
       start "$p" "$g" "$@"; started=$((started + 1))
     done
   done
