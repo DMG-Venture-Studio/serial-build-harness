@@ -53,7 +53,7 @@
 # runs on the owner's Claude login and bills nothing, so the driver never counts, caps or stops
 # on them, whatever dollar figure the CLI prints. The budget (--budget, else
 # "standing.spend_usd" in the config) is optional and bounds only that recorded spend: the
-# driver stops before a step once it is reached. With no budget, nothing billed is
+# driver stops before a step once it is reached. A budget of 0 is the same as none. With no budget, nothing billed is
 # pre-approved, so a session that needs it parks the question for the owner.
 #
 # A project that keeps its own roadmap layout and its own gate commands names, as
@@ -240,6 +240,9 @@ if [ "$show" = --order ]; then
   exit 0
 fi
 [ -n "$budget" ] || budget=$(sb_get "$SB_CFG" standing.spend_usd 2>/dev/null) || budget=
+# A budget of 0 pre-approves nothing, which is what no budget means: it is not a budget already
+# reached, so it never stops a run that has recorded no spend.
+budget=$(sb_spend_allowance "$budget")
 if [ -n "$until" ]; then
   if [ -n "$SB_NEXT" ]; then
     [ "$(sb_next_gate "$until")" = pending ] \
@@ -272,11 +275,11 @@ if [ -n "$until" ]; then
   mkdir -p "${order%/*}" 2>/dev/null
   printf 'gate=%s\ndate=%s\nwords=%s\nbudget=%s\nsince=%s\nbrief=%s\nagent_demos=%s\n' "$until" "$(date +%Y-%m-%d)" "$(printf '%s' "${said:-build until $until}" | tr '\n' ' ')" "$budget" "$since" "$brief" "$demos" > "$order"
   if [ -n "$budget" ]; then _w="third-party spend (services, infrastructure, paid APIs) within \$$budget${prev:+, \$$prev already recorded under it}"
-  else _w="no third-party spend pre-approved (no --budget or standing.spend_usd), so anything billed is asked about first"; fi
+  else _w="no third-party spend pre-approved (no --budget or standing.spend_usd above 0), so anything billed is asked about first"; fi
   [ -n "$dry" ] || printf 'advance: standing order recorded: build until %s has shipped; %s. Claude sessions bill nothing and are never limited by it. Gates the confirmed brief leaves without a demo (Demo by: agent, accepted on their proofs): %s.\n' "$until" "$_w" "${demos:-none (no confirmed brief lists one)}"
 fi
 # Under a standing order its budget counts; otherwise this run's.
-if sb_order_live; then budget=$(sed -n 's/^budget=//p' "$order"); fi
+if sb_order_live; then budget=$(sb_spend_allowance "$(sed -n 's/^budget=//p' "$order")"); fi
 # The step limit: --max-steps when given; without it, 12 for a plain run and none while a
 # standing order stands (this run's or an earlier one's), which runs until its gate ships.
 [ -n "$max" ] || { sb_order_live || max=12; }
