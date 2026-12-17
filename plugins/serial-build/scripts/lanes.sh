@@ -16,8 +16,18 @@
 # /serial-build:intake, since writing gates out changes the roadmap's index, which every lane
 # shares.
 #
-# The most lanes at once: --max, else "lanes.max" in the config, else 3. With --all it is shared
-# by the projects, each of which may still name a smaller "lanes.max" of its own.
+# How many lanes at once is measured, not set: with no --max, a lane starts only while this Mac
+# has room for one more, asked again before each start (room, below). Mac-fleet's own answer
+# comes first: `fleet status --json`, its "main.safe_to_start" and "main.reason", which count
+# this Mac's load and memory with every stack running. Where fleet gives none (not installed,
+# no answer, or an older fleet), this Mac is measured here: its load per core under
+# "lanes.load_per_core" (0.8 when unset) and at least "lanes.ram_gb" (6 when unset) of memory
+# free for the next lane's driver and stack. Lanes start one at a time, each at least
+# SB_LANES_WARMUP seconds (300) after the last, so the measure sees the last one's load before
+# another starts; the first lane always starts. Where nothing can be measured, at most 3 run.
+# "lanes.max" in the config is a ceiling on that, and --max sets the number outright, as before.
+# With --all the measure and the ceiling are shared by the projects, each of which may still name
+# a smaller "lanes.max" of its own.
 #
 # Each lane runs lane.sh <gate> -- <driver arguments>, its output in a log of its own (the
 # summary names it). --said gives every lane the owner's standing order for its own gate
@@ -36,7 +46,9 @@
 # for another reason. 3: gates are left and none can start (they wait on a gate not shipped, or
 # are not written out). --dry-run prints what the first round would start and starts nothing.
 # Environment: SB_LANES (lane.sh), SB_LANES_POLL (seconds between rounds, default 30),
-# SB_LANE_CMD (the command run in place of lane.sh, for a test).
+# SB_LANES_WARMUP (seconds between starts while sizing, default 300), SB_LANE_CMD (the command
+# run in place of lane.sh, for a test), SB_LANES_ROOM (a command run in place of the measure, for
+# a test: it prints why, and exits 0 for room, 1 for none, 2 for no measure).
 set -u
 SB_PLUGIN=$(cd "$(dirname "$0")/.." && pwd)
 . "$SB_PLUGIN/scripts/lib.sh"
@@ -175,8 +187,43 @@ running() { awk -F '\t' -v p="${1:-}" '$3 == "running" && (p == "" || $1 == p) {
 key() { printf '%s' "$(name "$1" "$2")" | tr / _; }
 
 refresh || refuse "origin ($origin) could not be fetched into $ledger"
+# sized: no --max, so the number of lanes follows the measure; "lanes.max" is then a ceiling.
+sized=
+[ -n "$max" ] || sized=1
 [ -n "$max" ] || { [ -n "$all" ] || max=$(most "$projects"); }
-max=${max:-3}
+ceiling=$max
+max=${max:-99}
+# room: whether this Mac can take one more lane now, with why on stdout. 0: room; 1: none; 2:
+# nothing could be measured.
+room() {
+  if [ -n "${SB_LANES_ROOM:-}" ]; then sh -c "$SB_LANES_ROOM"; return $?; fi
+  if command -v fleet >/dev/null 2>&1 && _fj=$(fleet status --json 2>/dev/null) && [ -n "$_fj" ]; then
+    _ff=$(printf '%s\n' "$_fj" | sb_flatten 2>/dev/null)
+    _fs=$(sb_get "$_ff" main.safe_to_start 2>/dev/null) || _fs=
+    _fr=$(sb_get "$_ff" main.reason 2>/dev/null) || _fr=
+    case "$_fs" in
+      true) printf 'the fleet says this Mac can take another%s\n' "${_fr:+ ($_fr)}"; return 0 ;;
+      false) printf 'the fleet says this Mac is full%s\n' "${_fr:+ ($_fr)}"; return 1 ;;
+    esac
+  fi
+  _cores=$(sysctl -n hw.ncpu 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || nproc 2>/dev/null) || _cores=
+  _load=$( { sysctl -n vm.loadavg 2>/dev/null || cat /proc/loadavg 2>/dev/null; } | tr -d '{}' | awk '{ print $1; exit }')
+  if [ -n "$(vm_stat 2>/dev/null | head -n 1)" ]; then
+    _free=$(vm_stat 2>/dev/null | awk '/page size of/ { for (i = 1; i <= NF; i++) if ($i ~ /^[0-9]+$/) ps = $i }
+      /^Pages (free|inactive|speculative):/ { gsub(/\./, "", $NF); n += $NF } END { if (ps && n) printf "%.1f", n * ps / 1073741824 }')
+  else
+    _free=$(awk '/^MemAvailable:/ { printf "%.1f", $2 / 1048576 }' /proc/meminfo 2>/dev/null)
+  fi
+  case "$_cores" in ''|*[!0-9]*|0) return 2 ;; esac
+  [ -n "$_load" ] || return 2
+  _lpc=$(sb_get "$SB_CFG" lanes.load_per_core 2>/dev/null) || _lpc=0.8
+  _rg=$(sb_get "$SB_CFG" lanes.ram_gb 2>/dev/null) || _rg=6
+  awk -v l="$_load" -v c="$_cores" -v t="$_lpc" -v f="${_free:-}" -v r="$_rg" 'BEGIN {
+    lpc = l / c
+    if (lpc >= t) { printf "this Mac'"'"'s load is %.2f per core, at or over %s\n", lpc, t; exit 1 }
+    if (f != "" && f + 0 < r + 0) { printf "this Mac has %s GB of memory free, under the %s GB a lane needs\n", f, r; exit 1 }
+    printf "this Mac'"'"'s load is %.2f per core, under %s%s\n", lpc, t, (f != "" ? ", and " f " GB of memory is free" : ""); exit 0 }'
+}
 
 mkdir -p "$state" || refuse "could not make $state"
 if [ -n "$dry" ]; then
@@ -188,6 +235,7 @@ if [ -n "$dry" ]; then
       case "$what" in
         ready) why=$(elsewhere "$p" "$g")
                if [ -n "$why" ]; then printf 'lanes: %s is %s\n' "$(name "$p" "$g")" "$why"
+               elif [ -n "$sized" ] && [ "$left" -lt "$max" ] && [ "$pn" -lt "$pm" ]; then printf 'lanes: %s is ready, and starts once this Mac has room for another lane (measured before each start: %s)\n' "$(name "$p" "$g")" "$(room)"
                elif [ "$left" -gt 0 ] && [ "$pn" -lt "$pm" ]; then printf 'lanes: would start %s\n' "$(name "$p" "$g")"; left=$((left - 1)); pn=$((pn + 1))
                else printf 'lanes: %s is ready, and waits for a free lane (at most %s at once)\n' "$(name "$p" "$g")" "$([ "$pn" -lt "$pm" ] && echo "$max" || echo "$pm")"; fi ;;
         one-line) printf 'lanes: %s is one line of a Later list: written out through /serial-build:intake before it can start\n' "$(name "$p" "$g")" ;;
@@ -236,7 +284,13 @@ may_start() {
 }
 poll=${SB_LANES_POLL:-30} told=
 case "$poll" in ''|*[!0-9]*) poll=30 ;; esac
-printf 'lanes: scheduling %s, at most %s lane(s) at once; clones under %s\n' "$(printf '%s' "$projects" | tr '\n' ' ' | sed 's/ $//; s/^\.$/this project/')" "$max" "$lanes"
+if [ -n "$sized" ]; then
+  howmany="as many lanes at once as this Mac has room for, measured before each start${ceiling:+, and at most $ceiling (lanes.max)}"
+else howmany="at most $max lane(s) at once"; fi
+printf 'lanes: scheduling %s, %s; clones under %s\n' "$(printf '%s' "$projects" | tr '\n' ' ' | sed 's/ $//; s/^\.$/this project/')" "$howmany" "$lanes"
+warm=${SB_LANES_WARMUP:-300}
+case "$warm" in ''|*[!0-9]*) warm=300 ;; esac
+last=0 saidroom=
 while :; do
   reap
   refresh || printf 'lanes: origin could not be fetched this round; working on what it last held\n'
@@ -252,7 +306,21 @@ while :; do
         case " $told " in *" $p/$g "*) ;; *) told="$told $p/$g"; printf 'lanes: %s is %s\n' "$(name "$p" "$g")" "$why" ;; esac
         continue
       fi
-      start "$p" "$g" "$@"; started=$((started + 1))
+      # Sized: one more lane only once the last has run long enough to be measured, and only
+      # while the measure says there is room; the first lane always starts.
+      if [ -n "$sized" ] && [ "$(running)" -gt 0 ]; then
+        [ $(( $(date +%s) - last )) -ge "$warm" ] || break 2
+        _why=$(room); _rc=$?
+        if [ "$_rc" -eq 2 ]; then
+          [ "$(running)" -lt 3 ] || break 2
+        elif [ "$_rc" -ne 0 ]; then
+          [ "$saidroom" = "$_why" ] || { saidroom=$_why; printf 'lanes: %s waits: %s\n' "$(name "$p" "$g")" "${_why:-no room for another lane}"; }
+          break 2
+        fi
+        saidroom=
+      fi
+      start "$p" "$g" "$@"; started=$((started + 1)); last=$(date +%s)
+      [ -z "$sized" ] || break 2
     done
   done
   [ "$(running)" -gt 0 ] || [ "$started" -gt 0 ] || break
