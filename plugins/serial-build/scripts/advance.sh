@@ -47,6 +47,13 @@
 # because it spends beyond the budget, destroys something or cannot be undone, or
 # touches a floor (a hard rule of the project). The drafter writes the marker and
 # the plan's reviewer checks it; this script only reads it.
+#
+# A project whose config says "autonomy": {"plans": "reviewed"} has that step run without an
+# order, for every gate, by the same rule and with the same record ("Taken ... under the
+# project's setting"); one that says "autonomy": {"demos": "agent"} has a "Demo by: agent"
+# draft approved, and such a gate shipped on its proofs past an unread change to the docs,
+# without a brief listing the gate. Both are the owner's choice of 2026-12-17, made in the
+# config; next-step.sh says what each covers. The other stops stand.
 # Spend means money a third party bills: infrastructure and services a session creates (a
 # Railway service, a database, a domain) and paid APIs it calls, each recorded with
 # next-step.sh spend before it is created. Claude Code sessions are NOT spend: headless claude
@@ -498,7 +505,9 @@ left_summary() {
 # blocking question was taken, commits the plan alone, and adds each to the --taken record.
 record_taken() {
   _pf=$(sb_plan_file)
-  _lines=$(printf '%s\n' "$take_rows" | awk -F '\t' -v d="$SB_ORDER_DATE" '{ printf "Taken: %s: \"%s\" Taken on its recommendation under the standing order of %s; not answered by the owner, who may overrule it through /serial-build:intake.\n", $3, $6, d }')
+  if sb_order_live; then _under="the standing order of $SB_ORDER_DATE" _short="the standing order" _yours="your standing order"
+  else _under="the project's setting autonomy.plans = reviewed, on $(date +%Y-%m-%d)" _short="the project's setting autonomy.plans" _yours="the project's setting autonomy.plans"; fi
+  _lines=$(printf '%s\n' "$take_rows" | awk -F '\t' -v d="$_under" '{ printf "Taken: %s: \"%s\" Taken on its recommendation under %s; not answered by the owner, who may overrule it through /serial-build:intake.\n", $3, $6, d }')
   _blocking=$(printf '%s\n' "$take_rows" | awk -F '\t' '$2 == "blocking" { printf "%s%s", (n++ ? ", " : ""), $3 }')
   L=$_lines B=$_blocking awk '
     BEGIN { n = split(ENVIRON["L"], line, "\n") }
@@ -517,8 +526,8 @@ record_taken() {
   mkdir -p "${taken%/*}" 2>/dev/null
   printf '%s\n' "$take_rows" | awk -F '\t' -v e="$(date +%s)" -v d="$(date +%Y-%m-%d)" -v g="$gate" '{ printf "%s\t%s\t%s\t%s\t%s\n", e, d, g, $3, $6 }' >> "$taken"
   _names=$(printf '%s\n' "$take_rows" | awk -F '\t' '{ printf "%s%s", (n++ ? ", " : ""), $3 }')
-  printf 'advance: the plan for %s was approved under the standing order with %s recommendation(s) taken that the owner did not answer: %s. Each is a "Taken:" line at the top of %s and in advance.sh --taken; the owner overrules one through /serial-build:intake.\n' "$gate" "$(printf '%s\n' "$take_rows" | grep -c .)" "$_names" "$_pf"
-  notify "The plan for $gate was approved under your standing order, taking its recommendation on each question you did not answer: $_names. Each is a \"Taken:\" line at the top of $_pf; overrule one through /serial-build:intake."
+  printf 'advance: the plan for %s was approved under %s with %s recommendation(s) taken that the owner did not answer: %s. Each is a "Taken:" line at the top of %s and in advance.sh --taken; the owner overrules one through /serial-build:intake.\n' "$gate" "$_short" "$(printf '%s\n' "$take_rows" | grep -c .)" "$_names" "$_pf"
+  notify "The plan for $gate was approved under $_yours, taking its recommendation on each question you did not answer: $_names. Each is a \"Taken:\" line at the top of $_pf; overrule one through /serial-build:intake."
 }
 # The flags the driver adds to a step's session, after its prompt. Each gives way to the same flag
 # in SB_CLAUDE_ARGS, the owner's own arguments for this run, which then decide it.
@@ -837,6 +846,13 @@ $proofs_note}")
       notify "The $step session for $gate changed what only you decide: $(hold_line). Nothing ships until you have read it and started the driver with --reviewed; the red lane and the steps before acceptance go on meanwhile."
     fi
   fi
+  # A session that could not load the plugin did nothing, whatever its exit status: say that, not
+  # what the step it never ran left undone (a clone or a worktree is a folder Claude Code has no
+  # project-scope install for).
+  if grep -q 'plugin "serial-build" is enabled in project settings but isn'"'"'t installed' "$log" 2>/dev/null; then
+    printf 'advance: stopped: the %s session for %s could not load the serial-build plugin: Claude Code says it is enabled in the project'"'"'s settings but not installed for this folder (%s), so the session ran nothing. Give the sessions the plugin with SB_CLAUDE_ARGS="--plugin-dir %s" (lane.sh does), or install it for this folder. Its output is in %s\n' "$step" "$gate" "$dir" "$SB_PLUGIN" "$log"
+    notify "The $step session for $gate could not load the serial-build plugin in $dir, so nothing ran."; exit 1
+  fi
   if [ -n "$timed_out" ]; then
     printf 'advance: stopped: the %s session for %s ran past %s seconds (SB_STEP_TIMEOUT) and was stopped. Its output is in %s\n' "$step" "$gate" "${SB_STEP_TIMEOUT:-7200}" "$log"
     notify "The $step session for $gate ran past its time limit and was stopped."; exit 1
@@ -855,15 +871,16 @@ $proofs_note}")
       printf 'advance: left untracked by rule (the commit session did not take them as the gate'"'"'s work): %s\n' "$(printf '%s' "$_l" | tr '\n' ' ')"
     fi
   fi
-  if [ -n "$take_rows" ] && sb_order_live && [ "$(sb_active_gate)" = "$gate" ]; then
+  if [ -n "$take_rows" ] && { sb_order_live || sb_auto_plans; } && [ "$(sb_active_gate)" = "$gate" ]; then
     record_taken
   fi
   # The order accepted a held gate: ship-gate.sh wrote the held changes into its done entry and
   # lifted the hold, so the owner hears what to read now, after the ship.
   if [ -n "$held" ] && [ "$step" = accept ] && [ ! -f "$hold" ]; then
     held=
-    printf 'advance: %s shipped under the standing order with changes the owner has not read; its done entry lists them under "Unread when accepted".\n' "$gate"
-    notify "$gate shipped under your standing order with changes you have not read yet; its entry in $(sb_done_file "$gate") lists them under \"Unread when accepted\"."
+    _how="the standing order" _yours="your standing order"; [ -f "$order" ] || { _how="the project's setting autonomy.demos" _yours=$_how; }
+    printf 'advance: %s shipped under %s with changes the owner has not read; its done entry lists them under "Unread when accepted".\n' "$gate" "$_how"
+    notify "$gate shipped under $_yours with changes you have not read yet; its entry in $(sb_done_file "$gate") lists them under \"Unread when accepted\"."
   fi
   # A gate just shipped: everything accepted so far can be released. The owner decides releases,
   # so this is a proposal they hear about, never a stop and never a tag.

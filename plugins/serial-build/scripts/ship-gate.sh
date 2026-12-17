@@ -266,7 +266,7 @@ if [ "${1:-}" = --stage-demo ]; then
   stage=${2:-}
   [ -n "$stage" ] && [ "${3:-}" = --accepted ] && [ -n "${4:-}" ] || refuse 'usage: ship-gate.sh --stage-demo "<stage name>" --accepted "<the owner'"'"'s words, verbatim>"'
   accepted=$4
-  case "$accepted" in "Standing order of "*|"Demo by: agent"*|"Lane: short"*)
+  case "$accepted" in "Standing order of "*|"$SB_AUTO_ACCEPT"*|"Demo by: agent"*|"Lane: short"*)
     refuse "a stage's demo is the owner's own: it is recorded only on words they said after running it, never on a standing order or on proofs" ;;
   esac
   sb_stages_owed | grep -qxF -- "$stage" \
@@ -404,11 +404,12 @@ active=$(awk '/^# /{print substr($0, 3); exit}' "$plan")
 # lets the red lane and the demo go on meanwhile. Only the standing order, accepting a gate whose
 # plan says Demo by: agent on its proofs, ships with such changes, and only those that hold
 # acceptance alone: the done entry lists them for the owner to read after the ship (the owner's
-# choice of 2026-12-07). The order's words are checked against next-step.sh below, before
+# choice of 2026-12-07), and so does the project's setting "autonomy.demos": "agent", which is
+# that choice made for every gate (2026-12-17). The order's or the setting's words are checked against next-step.sh below, before
 # anything is written; a gate accepted on its proofs with no order waits for the owner to read.
 hold=$(sb_review_hold) unread=
 if [ -f "$hold" ]; then
-  case "$accepted" in "Standing order of "*)
+  case "$accepted" in "Standing order of "*|"$SB_AUTO_ACCEPT"*)
     sb_hold_hard "$hold" || unread=$(awk -F '\t' 'NF { printf "%s%s", (n++ ? "; " : ""), $NF }' "$hold") ;;
   esac
   [ -n "$unread" ] || refuse "$slug does not ship yet: a build session changed what only the owner decides, and nobody has said the owner read it:
@@ -476,6 +477,9 @@ case "$accepted" in
   "Standing order of "*)
     [ "$nstep" = accept ] && [ "$(printf '%s\n' "$ns" | sed -n 's/^accepted: //p')" = "$accepted" ] \
       || refuse "these words name a standing order, but next-step.sh does not say the order accepts $slug with them (its step: ${nstep:-none}, because $nwhy)" ;;
+  "$SB_AUTO_ACCEPT"*)
+    [ "$nstep" = accept ] && [ "$(printf '%s\n' "$ns" | sed -n 's/^accepted: //p')" = "$accepted" ] \
+      || refuse "these words name the project's setting \"autonomy\": {\"demos\": \"agent\"}, but next-step.sh does not say the setting accepts $slug with them (its step: ${nstep:-none}, because $nwhy)" ;;
   "Demo by: agent"*)
     [ "$nstep" = accept ] && [ "$(printf '%s\n' "$ns" | sed -n 's/^accepted: //p')" = "$accepted" ] \
       || refuse "these words say $slug is accepted on its proofs under Demo by: agent, but next-step.sh does not say so with them (its step: ${nstep:-none}, because $nwhy)" ;;
@@ -574,6 +578,7 @@ summary=$(awk -v h="### $slug" '
 owner=; sb_load_config && owner=$(sb_get "$SB_CFG" owner.name) || owner=
 case "$accepted" in
   "Standing order of "*) by="${owner:-the owner}, through a standing order" ;;
+  "$SB_AUTO_ACCEPT"*) by="${owner:-the owner}, through the project's setting that every gate is accepted on its proofs" ;;
   "Demo by: agent"*) by="${owner:-the owner}, through the approved plan's Demo by: agent" ;;
   "Lane: short"*) by="${owner:-the owner}, through the approved plan's Lane: short" ;;
   *) by=${owner:-the owner} ;;
@@ -606,7 +611,7 @@ esac
   printf '.\n\nPlan: the plan as shipped is filed as the decision source `%s`.\n' "$plansrc"
   printf '\nAccepted: "%s"\n' "$accepted"
   printf 'Accepted by: %s\n' "$by"
-  [ -z "$unread" ] || printf 'Unread when accepted: %s. A build changed these, which only the owner decides; the standing order accepted the gate on its proofs before the owner read them, so they are read now (git log on docs/).\n' "$unread"
+  [ -z "$unread" ] || printf 'Unread when accepted: %s. A build changed these, which only the owner decides; the gate was accepted on its proofs, under the owner'"'"'s standing order or the project'"'"'s setting, before the owner read them, so they are read now (git log on docs/).\n' "$unread"
   [ -z "$taken" ] || printf '\n%s\n' "$taken"
 } > "$entryf"
 sum=$(cksum < "$entryf" | awk '{print $1 "-" $2}')

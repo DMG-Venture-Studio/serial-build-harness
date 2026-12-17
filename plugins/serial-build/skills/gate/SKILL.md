@@ -6,6 +6,10 @@ argument-hint: Optional gate slug, default the first gate in docs/roadmap.md
 
 Gate asked for: "$ARGUMENTS" (empty means the first gate in docs/roadmap.md).
 
+A gate slug in the arguments, alone or after `--by-order` or `--draft`, is the gate to plan,
+wherever it stands in the roadmap: in a lane (a clone that works on one gate, `SB_GATE` in the
+environment) the driver names it, and "the first gate" below then reads "the gate named".
+
 Which project: the folder holding `.claude/serial-build.json` that the working folder is in. In
 a session started above it (a monorepo's root), `cd` into that folder first, because the plugin's
 scripts find the project from the working folder; the arguments may name it. When nothing says
@@ -71,6 +75,12 @@ told it to build until a later gate and `next-step.sh` shows the step `approve`:
 with no "Ask first" line whose blocking and new open questions are none, or each carry a
 recommendation and no `Owner only` marker (the step's `why:` line names those). Take the
 draft as above, including the one review pass on a delta.
+
+The driver runs it the same way, with no order, in a project whose config says
+`"autonomy": {"plans": "reviewed"}`: the owner settled there that a reviewed plan is approved
+without them. Everything below holds, reading "the standing order of <the order's date>" as
+"the project's setting autonomy.plans" and committing as "(approved under the project's setting
+autonomy.plans)".
 
 Each question the step names is taken on its recommendation: write the plan so it builds what
 the recommendation says (a task that waited on the question now says what to build), and still
@@ -157,6 +167,15 @@ Blocking open questions: <slugs, each with what it is> | none
 New open questions (written to docs/open.md on approval):
 - <slug>: <the question, why it matters>. Recommendation: <what to do, and why> | none
 ```
+
+In a project whose config says `"autonomy": {"demos": "agent"}`, the owner has settled that
+every gate is accepted on its proofs and that they demo a finished stage, not a gate. Write
+`Demo by: agent` in every draft there, and put into the Proof block the commands that show each
+clause of the acceptance sentence on the running product, the break step included as a command
+that passes only on a correct refusal. What only a person's eyes can judge (a screen, wording, a
+flow's feel) goes on a `Manual:` line under the Proof block as a step for the owner's demo of the
+stage, never as a reason for `Demo by: owner`. A step only a person can do before the gate can
+ship (a credential, a signature, a purchase) is still a task marked `(owner)`.
 
 A question's recommendation is written after the word `Recommendation:`, in its bullet here and
 in its `docs/open.md` section, because a script reads it: under the owner's standing order a

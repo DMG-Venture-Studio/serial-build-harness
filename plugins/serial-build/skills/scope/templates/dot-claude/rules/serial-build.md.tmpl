@@ -21,7 +21,11 @@ for working with {{owner_name}}; the project itself is described in CLAUDE.md.
   whose approved plan says `Demo by: agent` has no demo: it is done when the red lane's record is
   clear and every command in its plan's Proof block, which carries the live commands, passes;
   the ship-gate script decides that, and the done entry says the gate was accepted on its proofs
-  and that {{owner_name}} did not run it. When the last gate of a stage ships, {{owner_name}}
+  and that {{owner_name}} did not run it. Where `.claude/serial-build.json` says
+  `"autonomy": {"demos": "agent"}`, every gate is of that second kind and a reviewed plan says
+  so without {{owner_name}} being asked gate by gate; with `"plans": "reviewed"` beside it, a
+  plan is approved once its adversarial review is done and every question it raises is taken on
+  its recommendation and recorded as taken. When the last gate of a stage ships, {{owner_name}}
   runs one demo of the whole stage, which holds no later gate. A report, a test, or a green check
   never accepts a gate {{owner_name}} demos, or a stage; only {{owner_name}}'s sentence does.
 - Models propose; code decides. A gate reaches `docs/done.md` only through the plugin's ship-gate

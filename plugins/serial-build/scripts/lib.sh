@@ -656,6 +656,22 @@ sb_roadmap_gate() {
     END { exit !f }' "$_sb_rv"
 }
 
+# What the owner settled for every gate of the project, in its config ("autonomy"), so that no
+# driver stops for it gate by gate. Read from the file each time, like the layout, so a script
+# that has not loaded the config can ask.
+# sb_auto_plans: "autonomy": {"plans": "reviewed"}: a plan draft that is saved, so reviewed, is
+# approved without the owner and without a standing order, by the rule an order approves one by
+# (every question it raises carries a recommendation, none marked "Owner only", no "Ask first").
+# sb_auto_demos: "autonomy": {"demos": "agent"}: every gate is accepted on its proofs once its
+# red record is clear, with no demo of the owner's and no order brief listing it; the owner
+# demos a finished stage.
+sb_auto_plans() { [ "$(_sb_auto plans)" = reviewed ]; }
+sb_auto_demos() { [ "$(_sb_auto demos)" = agent ]; }
+_sb_auto() { _sb_au=$(sb_flatten < "${SB_ROOT:-.}/.claude/serial-build.json" 2>/dev/null) && sb_get "$_sb_au" "autonomy.$1" 2>/dev/null; }
+# The words that open an acceptance made by that setting (next-step.sh writes them, ship-gate.sh
+# knows them).
+SB_AUTO_ACCEPT='Project setting autonomy.demos = agent'
+
 # The proof marker's path, for SB_ROOT, beside the red lock for the same reason.
 # A script that re-runs proofs holds it, because a proof may change the tree on
 # purpose and undo the change at its end (a planted-violation check), and the

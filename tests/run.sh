@@ -2101,6 +2101,55 @@ check "its done entry lists the changes the owner had not read, and the driver s
 check "and the hold is lifted, so the next gate is not held for it" '! ls "$hq/.git/serial-build" 2>/dev/null | grep -q "^advance-unreviewed"'
 script "$hq" check-canon.sh
 check "(the done entry with that line passes the canon check's done-entry checks)" 'printf "%s" "$out" | grep -q "^PASS  every done entry has Date" && printf "%s" "$out" | grep -q "^PASS  every done entry is as ship-gate.sh wrote it"' "$out"
+
+echo "-- the project's setting autonomy: a reviewed plan approved and a gate shipped on its proofs, with no order (the owner's choice of 2026-12-17)"
+au_project() { ns_project "$1"; printf '{"version":1,"owner":{"name":"Ada"},"autonomy":{%s},"red":{"test_paths":["tests/**"]}}\n' "$2" > "$1/.claude/serial-build.json"; commit "$1" "the owner's setting"; : > "$FAKE_LOG"; }
+au="$WORK/au"; au_project "$au" '"plans":"reviewed","demos":"agent"'
+export FAKE_PLAN="$(printf '%s\n' "$order_plan" | sed 's/^- none$/- trim-name: trim spaces around a name? Recommendation: yes./')"
+drive "$au"
+expect "with both keys the driver goes from no plan to the ship with no order, and stops only for the stage's demo" 2 "stopped for the owner at stage-demo"
+check "it drafted, approved, built, attacked and handed off, in that order, and ran no demo brief" '[ "$(sed -n "s/^-p \([^ ]*\).*/\1/p" "$FAKE_LOG" | tr "\n" " ")" = "/serial-build:gate /serial-build:gate Continue /serial-build:red /serial-build:handoff " ] && grep -q -- "-p /serial-build:gate --by-order" "$FAKE_LOG"' "$(cut -c 1-70 "$FAKE_LOG")"
+check "the question was taken on its recommendation and recorded as taken under the setting, not as answered" 'grep -q "^Taken: trim-name: \"yes.\" Taken on its recommendation under the project.s setting autonomy.plans = reviewed, on $(date +%Y-%m-%d); not answered by the owner" "$au/docs/done.md" && printf "%s" "$out" | grep -q "approved under the project.s setting autonomy.plans with 1 recommendation(s) taken"' "$(grep Taken "$au/docs/done.md")$out"
+check "the done entry's accepting words name the setting, that no demo was run and that the owner did not run it" 'grep -q "^Accepted: \"Project setting autonomy.demos = agent: the owner settled in the project.s config that every gate is accepted on its proofs and that they demo a finished stage, and the plan says Demo by: agent, so the gate is accepted on its proofs: the red lane.s record is clear and every command in the plan.s Proof block passed at [0-9a-f]*\. No demo was run, and the owner did not run it\.\"$" "$au/docs/done.md" && grep -q "^Accepted by: Ada, through the project.s setting that every gate is accepted on its proofs$" "$au/docs/done.md"' "$(grep "^Accepted" "$au/docs/done.md")"
+script "$au" advance.sh --order
+expect "no standing order was made for it" 0 "there is no standing order"
+script "$au" advance.sh --taken
+expect "--taken lists what the setting took" 0 "first-gate, trim-name: yes."
+script "$au" check-config.sh
+check "the config check says what each key lets through, and what still stops" '[ "$code" = 0 ] && printf "%s" "$out" | grep -q "autonomy.plans: a plan draft that is saved" && printf "%s" "$out" | grep -q "autonomy.demos: every gate whose plan says Demo by: agent" && printf "%s" "$out" | grep -q "still stop the driver"' "$out"
+printf '{"version":1,"owner":{"name":"Ada"},"autonomy":{"plans":"all","demo":"agent"},"red":{"test_paths":["tests/**"]}}\n' > "$WORK/au-bad.json"
+script "$au" check-config.sh "$WORK/au-bad.json"
+check "a value or key it does not know is an error, so nothing is switched on by a misspelling" '[ "$code" = 1 ] && printf "%s" "$out" | grep -q "\"autonomy.plans\" is \"all\"" && printf "%s" "$out" | grep -q "unknown key \"demo\""' "$out"
+au2="$WORK/au2"; au_project "$au2" '"plans":"reviewed","demos":"agent"'
+export FAKE_PLAN="$(q_plan none "$(printf -- '- delete-old: delete the old greetings table? Owner only (destructive): it cannot be put back. Recommendation: delete it.')")"
+drive "$au2"
+expect "a question marked Owner only still stops the driver for the owner, whatever it recommends" 2 "stopped for the owner at gate"
+check "(only the draft session ran, and no plan was approved)" '[ "$(grep -c "^-p " "$FAKE_LOG")" -eq 1 ] && [ ! -f "$au2/docs/plan.md" ]' "$(cut -c 1-70 "$FAKE_LOG")"
+au3="$WORK/au3"; au_project "$au3" '"plans":"reviewed"'
+export FAKE_PLAN="$order_plan"
+drive "$au3"
+expect "with plans alone, a draft that says Demo by: agent is still the owner's to approve" 2 "neither an order brief the owner confirmed nor the project's setting"
+au4="$WORK/au4"; au_project "$au4" '"plans":"reviewed"'
+export FAKE_PLAN="$(q_plan none '- none')"
+drive "$au4"
+expect "with plans alone, a plan the owner demos is approved and built without them, and they are stopped for at its demo" 2 "stopped for the owner at demo"
+check "(approved under the setting: the approve session ran)" 'grep -q -- "-p /serial-build:gate --by-order" "$FAKE_LOG"' "$(cut -c 1-70 "$FAKE_LOG")"
+au5="$WORK/au5"; au_project "$au5" '"demos":"agent"'
+export FAKE_PLAN="$order_plan"
+drive "$au5"
+expect "with demos alone, the plan is still the owner's to approve" 2 "only the owner approves a plan"
+unset FAKE_PLAN
+au6="$WORK/au6"; au_project "$au6" '"plans":"reviewed","demos":"agent"'
+printf '%s\n' "$order_plan" | hp_plan > "$au6/docs/plan.md"
+printf '# Open questions\n\n## guest-greeting\n\nGreet an empty name as a guest?\n' > "$au6/docs/open.md"
+commit "$au6" "Plan: first-gate"; : > "$FAKE_LOG"
+export FAKE_MODE=planrecordonly; drive "$au6"; unset FAKE_MODE
+check "under the setting a gate ships past a build's change to the docs nobody has read, as under an order whose brief lists it, and says so" '[ "$code" = 2 ] && grep -q "^Unread when accepted: docs/decisions/2026-10-02-guest-greeting.md; docs/open.md\. " "$au6/docs/done.md" && printf "%s" "$out" | grep -q "shipped under the project.s setting autonomy.demos with changes the owner has not read"' "$(grep Unread "$au6/docs/done.md" 2>/dev/null)$out"
+au7="$WORK/au7"; ns_project "$au7"; agent_plan_=$(printf '%s\n' "$order_plan" | sed 's/^- \[ \] Refuse/- [x] Refuse/')
+{ printf '%s\n' "$agent_plan_"; printf '%s' "$ns_red"; } > "$au7/docs/plan.md"; commit "$au7" "a Demo by: agent gate, built and attacked, in a project without the setting"
+script "$au7" ship-gate.sh first-gate --accepted "Project setting autonomy.demos = agent: forged."
+expect "words that name the setting ship nothing where next-step.sh does not give them" 1 "next-step.sh does not say the setting accepts first-gate with them"
+
 hr="$WORK/hr"; hp_project "$hr"
 printf 'Date: 2026-10-01\n\n## Decided\n\n- Names are trimmed.\n' > "$hr/docs/decisions/2026-10-01-guest-greeting.md"; commit "$hr" "an older record"
 sed 's/2026-10-02-guest-greeting/2026-10-01-guest-greeting/' "$WORK/fakeclaude" > "$WORK/fakeclaude-edit"; chmod +x "$WORK/fakeclaude-edit"

@@ -299,6 +299,8 @@ folder inside the project. Run from above it, they act for the project `SB_PROJE
 | `red-pins.sh` | Which test files are pinned, answered by code: a red test is pinned from the moment its finding is filed until its gate ships. `list` names the pinned tests of the gate in flight; `check <path>...` exits 1 for one that is pinned and says whose test a released one was; `release <gate>` is what `ship-gate.sh` runs; `migrate` runs once per project (from session start and the red snapshot) to say that red tests of already-shipped gates are ordinary tests now and to name any line of the project's own instructions that still says otherwise. |
 | `red-guard.sh` | `snapshot` records the commit a red run is a verdict on (it refuses uncommitted work) and locks nothing. `clone [name]` cuts one agent's clone of the whole repository at that commit, outside the project, with no remote, copies the ignored files `.worktreeinclude` names and links the `worktree.symlinkDirectories` folders, and prints the project's folder inside it. `verify` lists the project's tracked files, outside `docs/` and the test paths, that differ from that commit; it voids nothing and never looks at an untracked or ignored file. `abort` drops a run and its clones. |
 | `red-import.sh` | Copies home only the test files the red-breaker agents created or changed in their clones (one per lane), then deletes the clones. A tracked file an agent changed outside the test paths, or a test it deleted, is left there and listed; caches and ignored files are never looked at. Two lanes writing the same test file void the run, and a test changed in the project since the cut is not overwritten. It runs the project's on-edit rules (a formatter) on each imported test before it is fingerprinted. `--quarantine DIR` instead salvages a voided run's tests into a folder outside the project, recording nothing. |
+| `lane.sh` | One gate in a clone of origin of its own, outside the repository, with the driver working on that gate alone (`SB_GATE`); see "Several gates in flight". |
+| `lanes.sh` | The scheduler over `lane.sh`: a lane for every written-out gate that is ready on origin, the next as each ships, for one project or (`--all`) every project of a repository. |
 | `plan-draft.sh` | The next gate's plan drafted ahead, on its own branch in a worktree outside the project: `start`, `save` (records the commit it was reviewed against), `status`, `delta` (what it depends on that changed since: its roadmap section, the files it names, the standing docs and decision records), `take`, and `drop`. |
 | `check-canon.sh` | The mechanical docs checks: every gate has every section, every reference resolves, no dates or file paths in the standing docs, decision records complete, every done entry as ship-gate wrote it, glossary additions named for approval; an active plan that says `Demo by: agent` with no command in its Proof block fails. |
 | `check-config.sh` | Validates a config and says in plain words what each hook will do with it. Run it when a guard seems not to fire. |
@@ -454,6 +456,28 @@ A gate moved to the full lane after it was built does not get the plan reviews b
 the full red lane (`red-status.sh` no longer accepts the short run) and the owner's demo. A
 short gate is still shown in its stage's one demo by the owner.
 
+## No stop at a plan, no demo per gate
+
+Two keys settle for every gate what a standing order and its brief settle gate by gate. They
+are the owner's to set, in the project's config:
+
+```json
+"autonomy": { "plans": "reviewed", "demos": "agent" }
+```
+
+`"plans": "reviewed"`: a plan is approved when its adversarial review is done (its draft is
+saved), it has no "Ask first" line, and every question it raises carries a recommendation, none
+marked `Owner only`. Each is taken on its recommendation and recorded as taken, a `Taken:` line
+in the plan and in `advance.sh --taken`, for the owner to overrule through intake. No order is
+needed. `"demos": "agent"`: every draft says `Demo by: agent`, the reviewer does not hand that
+back as the owner's choice, and the gate ships on a clear red record and a passing Proof block,
+its done entry naming the setting; the owner demos a finished stage. The red lane runs on every
+gate as before. What still stops a driver: a question with no recommendation or marked `Owner
+only` (spend beyond the budget, something destroyed that cannot be undone, a floor), a parked
+question, a task only a person can do (`(owner)`), the red lane's stop after two fix rounds, a
+plan with no proof command, a build's change to what its approved plan decides, and recorded
+spend at the budget.
+
 ## Several gates in flight
 
 By default one gate is in flight at a time, and the next is the roadmap's first. A project that
@@ -475,6 +499,45 @@ in flight does not count as shipped: its work is not accepted and may still chan
 red lane. Until its dependencies have shipped, `next-step.sh` gives the step `waits` (no owner,
 nothing to run) at the two points where a gate starts, approving its plan and building an
 approved one. Writing the gate out and drafting its plan ahead go on meanwhile.
+
+**Which gate a checkout works on.** `SB_GATE=<gate>` says it, to every script and to the
+driver: one of the gates in flight there, or a pending gate that has no plan there yet, wherever
+it stands in the roadmap. `next-step.sh` then names that gate's step and no other gate's (its
+write-out, its draft, its approval, its build, its red lane, its ship), and nothing to run once
+it has shipped.
+
+**A lane** is one gate in a clone of its own. `sh scripts/lane.sh <gate>`, from the project,
+clones the repository's origin into `<lanes>/<gate>` (the folder beside the repository named
+after it with `-lanes`, or `SB_LANES`, or `lanes.dir`; `<lanes>/<project folder>/<gate>` for a
+project in a subfolder), keeps macOS's Spotlight out of it (`.metadata_never_index`), sets the clone up once (`lanes.setup` when the config names it, else
+the files `.worktreeinclude` names and the folders `worktree.symlinkDirectories` names), and
+runs the driver there with `SB_GATE` set, passing on the arguments after `--`
+(`-- --until <gate> --said "<the owner's words>"` gives that lane their standing order). Its
+sessions are given the plugin with `--plugin-dir`, since Claude Code records a plugin enabled at
+project scope per folder and a new clone has none. It
+refuses a gate that has shipped, is no gate, or depends on a gate not shipped (`--plan` starts
+it anyway, to draft its plan ahead). Run again, it goes on in the same clone. Before each run
+the clone merges what origin gained since, never rebasing; a merge that conflicts is undone and
+stops the lane for someone to settle in the clone. What a merge changed outside `docs/` makes
+the demo marks and the recorded pass of the proofs stale by the rules that already hold, so a
+lane that lands second is checked again on what it lands on. It ends with 0 when the gate has
+shipped (saying whether origin has it yet), 2 when the driver stopped for the owner, 3 when
+nothing can run now, 1 otherwise. Nothing is written to the checkout it was started from.
+
+**The scheduler** is `sh scripts/lanes.sh`. It reads what origin holds (in a clone of its own,
+`<lanes>/.ledger`, refreshed every round), starts a lane for every written-out gate whose
+dependencies have a done entry on origin, in roadmap order and at most `--max` at once (else
+`lanes.max`, else 3), and starts the next as each ships, until no lane is running and none can
+start. A lane that stops for the owner or fails is not started again in that run and does not
+stop the others; one with nothing to run is started again once origin has moved. `--said
+"<words>"` gives every lane the owner's standing order for its own gate; `--dry-run` prints what
+the first round would start; `--status` prints the last run. `--all`, from anywhere in a
+repository, schedules every project in it that switches lanes on, as one run sharing the most
+lanes. A gate that is still one line of a Later list is not started: the summary names it, and
+it is written out through `/serial-build:intake` first, since writing gates out changes the
+roadmap's index, which every lane shares. A lane ships by pushing to origin, by the project's
+commit policy; a gate that shipped in its clone and is not on origin is named, and the gates
+that depend on it wait.
 
 ## What `/serial-build:scope` writes
 
