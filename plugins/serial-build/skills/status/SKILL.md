@@ -28,11 +28,21 @@ says exactly, and may take a few minutes when it re-checks the red lane's tests.
 where shipped gates are is unknown, say once how to fix it (`release.production` in
 `.claude/serial-build.json`).
 
+For a plain status, also run `sh "${CLAUDE_PLUGIN_ROOT}/scripts/time-report.sh"` (`--days N` for
+another period than the last 7 days, `--json` for the figures alone). It says where the drivers'
+time went: total driver time and tokens against the period before, time by kind of step, the
+gates that took longest, the stops for the owner and how long each sat, the red lane's runs and
+their recorded cost, and ends with the biggest cost and what would cut it most. Quote it as it
+is; add no figure it does not give. Where it says it found no driver step and the owner does run
+the driver, say once that the driver's logs are in the temp folder its shell had (`TMPDIR`),
+which a sandboxed shell does not see, so the owner can run the same command in a terminal.
+
 ## 2. Write what was asked
 
 - **Plain status (default):** the four sections in a few lines each, consequence first: what a
   user can do in production today, what is accepted and waiting on staging and why (no release
-  yet, or tagged and not promoted), what is being built and its step, what is next.
+  yet, or tagged and not promoted), what is being built and its step, what is next. Then
+  "Where the time went": the time report's lines as it printed them.
 - **Roadmap update:** backlog, in flight, staged (and why), in production, in that order, each
   gate in one line in plain words from its title, then the open questions that hold anything
   up. Written for someone who has not seen the ledger.
