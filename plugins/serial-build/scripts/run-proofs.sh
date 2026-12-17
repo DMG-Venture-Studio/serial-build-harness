@@ -35,6 +35,26 @@
 # already, and the left-the-tree-changed check below names the ones that change what the next
 # command sees.
 #
+# Several at once: "proofs": {"jobs": "auto" | N} in .claude/serial-build.json runs up to that
+# many distinct commands at the same time, for this run and for --plan alike. Absent, they run one
+# at a time, as they always have: proofs may share a database, a docker stack or the tree (a
+# planted-violation proof breaks every command that runs beside it), so a project opts in. Only
+# the scheduling changes: every command runs once, its result is kept, and the report is printed
+# when all have finished, line for line as the one-at-a-time run prints it, in the done entries'
+# order, with the same exit status. The proof marker is held from the first command to the last.
+# A command's "left the tree changed" warning names only the files it changed (between its start
+# and its end) that still differ when the whole run ends, so another command's planted and undone
+# change is not pinned on it; a command that ran beside a leaky one may be named with it.
+#   "auto" sizes N from this machine as the run starts:
+#     N = min(cores - ceil(1-minute load average), available memory in GiB), at least 1
+#   cores: sysctl -n hw.ncpu (macOS), else getconf _NPROCESSORS_ONLN, else nproc. Load: sysctl -n
+#   vm.loadavg, else /proc/loadavg; unreadable counts as 0. Memory, where readable: vm_stat's free,
+#   inactive and speculative pages (macOS) or MemAvailable (/proc/meminfo), at 1 GiB per command;
+#   unreadable leaves the core count alone. So the cores already busy are left to whatever keeps
+#   them busy. When `fleet status --json` (SB_FLEET names another command) answers within 10
+#   seconds and says "main": {"safe_to_start": false}, N is 1; a missing or failing fleet changes
+#   nothing.
+#
 # Run from the project root. Let it finish: run it in the background when it
 # may outlast the tool's timeout, rather than running proofs one by one.
 set -u
@@ -98,19 +118,114 @@ prows=$(printf '%s\n' "$pcmds" | G="plan $pgate" awk -v tab="$TAB" 'NF { print E
 rows=$(printf '%s\n%s\n' "$rows" "$prows" | sed '/^$/d')
 [ -n "$rows" ] || exit 0
 
+# How many commands run at once: proofs.jobs, read as the header says. jobs_said is the line that
+# says what was decided, printed only when the key is set.
+jobs=1 jobs_said=
+cores() {
+  _n=$(sysctl -n hw.ncpu 2>/dev/null) || _n=
+  case "$_n" in ''|*[!0-9]*) _n=$(getconf _NPROCESSORS_ONLN 2>/dev/null) || _n= ;; esac
+  case "$_n" in ''|*[!0-9]*) _n=$(nproc 2>/dev/null) || _n= ;; esac
+  case "$_n" in ''|*[!0-9]*|0) echo 1 ;; *) echo "$_n" ;; esac
+}
+load1() {
+  { sysctl -n vm.loadavg 2>/dev/null || cat /proc/loadavg 2>/dev/null; } | awk '{ gsub(/[{}]/, ""); if ($1 ~ /^[0-9.]+$/) { print $1; exit } }'
+}
+# mem_gib: whole GiB of memory available to new work; nothing when it cannot be read.
+mem_gib() {
+  if [ -r /proc/meminfo ]; then
+    awk '$1 == "MemAvailable:" { print int($2 / 1048576); exit }' /proc/meminfo
+  else
+    vm_stat 2>/dev/null | awk '/page size of/ { for (i = 1; i <= NF; i++) if ($i ~ /^[0-9]+$/) ps = $i }
+      /^Pages (free|inactive|speculative):/ { v = $NF; sub(/\.$/, "", v); p += v }
+      END { if (ps && p) print int(p * ps / 1073741824) }'
+  fi
+}
+# fleet_unsafe: status 0 when the fleet answers that new work should not start now.
+fleet_unsafe() {
+  _fc=${SB_FLEET:-fleet}
+  command -v "$_fc" >/dev/null 2>&1 || return 1
+  _ff=$(mktemp "${TMPDIR:-/tmp}/sb-fleet.XXXXXX") || return 1
+  "$_fc" status --json > "$_ff" 2>/dev/null < /dev/null &
+  _fp=$!
+  ( sleep 10; kill "$_fp" 2>/dev/null ) > /dev/null 2>&1 &
+  _fk=$!
+  wait "$_fp" 2>/dev/null
+  kill "$_fk" 2>/dev/null; wait "$_fk" 2>/dev/null
+  _fs=$(sb_flatten < "$_ff" 2>/dev/null) || _fs=
+  rm -f "$_ff"
+  [ "$(sb_get "$_fs" main.safe_to_start 2>/dev/null)" = false ]
+}
+pj=$(sb_flatten < "$SB_ROOT/.claude/serial-build.json" 2>/dev/null) && pj=$(sb_get "$pj" proofs.jobs 2>/dev/null) || pj=
+case "$pj" in
+  '') ;;
+  auto)
+    c=$(cores) l=$(load1) g=$(mem_gib)
+    busy=$(printf '%s\n' "${l:-0}" | awk '{ n = int($1); if (n < $1) n++; print n }')
+    jobs=$((c - busy)); why="$c cores, load ${l:-unread}"
+    if [ -n "$g" ]; then
+      why="$why, ${g} GiB free"; [ "$g" -lt "$jobs" ] && jobs=$g
+    fi
+    [ "$jobs" -ge 1 ] || jobs=1
+    if fleet_unsafe; then jobs=1; why="$why; the fleet says safe_to_start is false"; fi
+    jobs_said="proofs.jobs is auto ($why)" ;;
+  *[!0-9]*|0*) jobs_said="proofs.jobs is \"$pj\", not \"auto\" or a whole number of 1 or more (check-config.sh)" ;;
+  *) jobs=$pj; jobs_said="proofs.jobs is $pj" ;;
+esac
+
 if ! sb_proof_hold run-proofs.sh; then
   echo "run-proofs: another proof run (pid $(sb_proof_running)) is live; two at once would change the tree under each other" >&2
   exit 3
 fi
-out=$(mktemp "${TMPDIR:-/tmp}/sb-proofs.XXXXXX") || exit 1
-# Each command's result, kept for the rest of the run: <checksum of the command>.status (pass or
-# fail), .out (its output's tail) and .gate (the gate it first ran for).
+# Each command's result, kept for the rest of the run, under <checksum of the command>: .status
+# (pass or fail, once reported), .res (pass or fail, once run), .log (its output), .gate (the gate
+# it first ran for), and, from a run of several at once, .before and .after (the tree around it).
 memo=$(mktemp -d "${TMPDIR:-/tmp}/sb-proofs-memo.XXXXXX") || exit 1
-trap 'sb_proof_release; rm -rf "$out" "$memo"' EXIT
+wpids=
+# The workers of a run of several at once are stopped, and waited for, before the marker goes.
+trap '[ -z "$wpids" ] || { kill $wpids 2>/dev/null; wait $wpids 2>/dev/null; }; sb_proof_release; rm -rf "$memo"' EXIT
 trap 'exit 130' INT TERM HUP
 
 # tree: the uncommitted files and their checksums, to see what a proof left.
 tree() { sb_changed_files | while IFS= read -r f; do printf '%s %s\n' "$(sb_sum "$f")" "$f"; done; }
+# moved BEFORE AFTER: the files whose checksum differs between two trees, one per line.
+moved() { { printf '%s\n' "$1"; printf '%s\n' "$2"; } | sed '/^$/d' | sort | uniq -u | cut -d ' ' -f 2- | sort -u; }
+
+# Several at once: every distinct command runs first, each worker claiming the next unclaimed one
+# in the done entries' order (mkdir is atomic), and the report below reads their results.
+uniq_cmds=$(printf '%s\n' "$rows" | awk -F "$TAB" '$2 != "MANUAL" && $2 != "NONE" && !seen[$2]++' | wc -l | tr -d ' ')
+[ "$jobs" -le "$uniq_cmds" ] || jobs=$uniq_cmds
+[ -z "$jobs_said" ] || {
+  if [ "$jobs" -gt 1 ]; then echo "run-proofs: $jobs_said: up to $jobs proof commands at once; the results follow when all have run"
+  else echo "run-proofs: $jobs_said: one proof command at a time"; fi
+}
+ended=
+if [ "$jobs" -gt 1 ]; then
+  printf '%s\n' "$rows" | while IFS="$TAB" read -r gate cmd; do
+    case "$cmd" in MANUAL|NONE) continue ;; esac
+    printf '%s\t%s\n' "$(printf '%s' "$cmd" | sb_hash)" "$cmd"
+  done > "$memo/queue"
+  worker() {
+    _c=
+    trap '[ -z "$_c" ] || kill "$_c" 2>/dev/null; exit 143' TERM
+    while IFS="$TAB" read -r h cmd; do
+      mkdir "$memo/claim-$h" 2>/dev/null || continue
+      w="$memo/$h"
+      tree > "$w.before"
+      sh -c "$cmd" > "$w.log" 2>&1 < /dev/null &
+      _c=$!
+      if wait "$_c"; then r=pass; else r=fail; fi
+      _c=
+      tree > "$w.after"
+      echo "$r" > "$w.res"
+    done < "$memo/queue"
+  }
+  start=$(tree)
+  i=0
+  while [ "$i" -lt "$jobs" ]; do worker & wpids="$wpids $!"; i=$((i + 1)); done
+  wait $wpids
+  wpids=
+  ended=$(moved "$start" "$(tree)")
+fi
 
 failed= left= status=0 pfailed=
 # failed_for GATE: a failure counts against GATE (the gate in flight's own, or a shipped one's).
@@ -132,20 +247,29 @@ while IFS="$TAB" read -r gate cmd; do
     continue
   fi
   printf '%s' "$gate" > "$m.gate"
-  before=$(tree)
-  if (sh -c "$cmd") > "$out" 2>&1 < /dev/null; then
+  changed=
+  if [ -f "$m.res" ]; then
+    # Run already, beside the others: only what it changed that the run's end still shows.
+    changed=$(moved "$(cat "$m.before")" "$(cat "$m.after")" | while IFS= read -r f; do
+      printf '%s\n' "$ended" | grep -Fqx -- "$f" && printf '%s\n' "$f"; done)
+  else
+    before=$(tree)
+    if (sh -c "$cmd") > "$m.log" 2>&1 < /dev/null; then echo pass > "$m.res"; else echo fail > "$m.res"; fi
+    after=$(tree)
+    [ "$before" = "$after" ] || changed=$(moved "$before" "$after")
+  fi
+  if [ "$(cat "$m.res")" = pass ]; then
     echo pass > "$m.status"
     echo "pass: $gate: $cmd"
   else
     echo fail > "$m.status"
     echo "FAIL: $gate: $cmd"
-    tail -n 20 "$out" | sed 's/^/    /'
+    tail -n 20 "$m.log" | sed 's/^/    /'
     failed_for "$gate"
   fi
-  after=$(tree)
-  if [ "$before" != "$after" ]; then
-    changed=$( { printf '%s\n' "$before"; printf '%s\n' "$after"; } | sort | uniq -u | cut -d ' ' -f 2- | sort -u | tr '\n' ' ')
-    echo "    warning: it left the tree changed: $changed"
+  rm -f "$m.log"
+  if [ -n "$changed" ]; then
+    echo "    warning: it left the tree changed: $(printf '%s\n' "$changed" | tr '\n' ' ')"
     left="$left $gate"
   fi
 done <<EOF

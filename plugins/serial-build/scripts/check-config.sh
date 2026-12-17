@@ -19,7 +19,7 @@ if ! cfg=$(sb_flatten < "$file" 2>&1); then
   exit 1
 fi
 
-known="version enabled hooks driver owner inbox generated checks red threat_model standing release ledger short_lane score lanes autonomy review"
+known="version enabled hooks driver owner inbox generated checks red threat_model standing release ledger short_lane score lanes autonomy review proofs"
 for key in $(printf '%s\n' "$cfg" | cut -f 1 | cut -d . -f 1 | sort -u); do
   case " $known " in *" $key "*) ;; *) warn "unknown key \"$key\" is ignored" ;; esac
 done
@@ -311,6 +311,19 @@ if [ -n "$lanes_seen" ]; then
   fi
 fi
 
+# How many proof commands run-proofs.sh runs at once: "proofs.jobs", "auto" or a whole number.
+if printf '%s\n' "$cfg" | grep -q '^proofs'; then
+  for k in $(printf '%s\n' "$cfg" | sed -n 's/^proofs\.\([A-Za-z_]*\).*/\1/p' | sort -u); do
+    case "$k" in jobs) ;; *) err "\"proofs\" has an unknown key \"$k\" (jobs)" ;; esac
+  done
+  _pj=$(sb_get "$cfg" proofs.jobs 2>/dev/null) || _pj=
+  case "$_pj" in
+    auto) say "proofs.jobs: run-proofs.sh (and --plan) runs several distinct proof commands at once, as many as this machine's idle cores and free memory allow when it starts (one per idle core, one per free GiB, at least 1; one at a time when the fleet says safe_to_start is false), and reports them in the usual order. Only for proofs that share no database, stack or tree change" ;;
+    ''|*[!0-9]*|0*) err "\"proofs.jobs\" is \"$_pj\": \"auto\" (sized from this machine's idle cores and free memory) or a whole number of 1 or more; leave it out to run proofs one at a time" ;;
+    1) say "proofs.jobs: 1, so run-proofs.sh runs one proof command at a time, as without the key" ;;
+    *) say "proofs.jobs: run-proofs.sh (and --plan) runs up to $_pj distinct proof commands at once, and reports them in the usual order. Only for proofs that share no database, stack or tree change" ;;
+  esac
+fi
 # How many adversarial passes a plan draft gets at most: "review.passes" (2 when unset).
 _rp=$(sb_get "$cfg" review.passes 2>/dev/null) || _rp=
 case "$_rp" in
