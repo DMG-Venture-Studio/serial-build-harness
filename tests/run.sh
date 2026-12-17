@@ -2197,6 +2197,11 @@ ah4="$WORK/ah4"; ah_project "$ah4" ',"hold":["project-spec.toml",".claude/rules/
 export FAKE_MODE=spec; drive "$ah4" --max-steps 2; unset FAKE_MODE
 check "under hold_review a held change is put to the adversarial reviewer, which clears it, and the driver goes on" 'printf "%s" "$out" | grep -q "the hold is put to the adversarial reviewer" && printf "%s" "$out" | grep -q "the adversarial reviewer cleared the hold; the owner was not asked" && ! printf "%s" "$out" | grep -q "nothing more runs until they have read it" && grep -q "^-p Hold review for gate first-gate" "$FAKE_LOG" && [ "$(grep -c "^-p " "$FAKE_LOG")" -ge 3 ]' "$out"
 check "(the clearing is listed, with its log)" 'printf "%s" "$out" | grep -q "every clearing is listed in .*hold-reviews.tsv"' "$out"
+ah6="$WORK/ah6"; ah_project "$ah6" ',"hold":["project-spec.toml"],"hold_review":"agent","owner_reasons":["owner privacy","a source'"'"'s own terms"]'
+export FAKE_MODE=spec; drive "$ah6" --max-steps 2; unset FAKE_MODE
+check "the hold review is told to return a loosened rule serving one of the project's owner reasons, and any rule limiting what the product may say" 'grep -q "loosens a rule, check or list that limits what the product may do, say or collect" "$FAKE_LOG" && grep -q "(1) owner privacy; (2) a source.s own terms" "$FAKE_LOG"' "$(grep -i "loosen" "$FAKE_LOG")"
+script "$ah6" check-config.sh
+check "the config check reads autonomy.owner_reasons" 'printf "%s" "$out" | grep -q "autonomy.owner_reasons: a change that loosens a rule, check or list serving one of these 2 reason"' "$out"
 ah5="$WORK/ah5"; ah_project "$ah5" ',"hold":["project-spec.toml"],"hold_review":"agent"'
 export FAKE_MODE=spec FAKE_HOLD="Hold review: owner: it adds the noun guest, which the project does not have"; drive "$ah5" --max-steps 2; unset FAKE_MODE FAKE_HOLD
 expect "a review that names a new noun leaves the hold for the owner, and the driver stops" 2 "it adds the noun guest"
