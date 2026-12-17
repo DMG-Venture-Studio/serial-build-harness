@@ -65,6 +65,14 @@
 # marked "Owner only", a red-lane choice, a failed agent demo, a demo that needs
 # the owner's judgement.
 #
+# The project's setting "autonomy" (lib.sh sb_auto_plans, sb_auto_demos) is the owner's same
+# choice made once for every gate, with no order and no brief. "plans": "reviewed" approves a
+# reviewed draft by the rule above (step approve). "demos": "agent" lets a draft that says
+# "Demo by: agent" be approved for any gate, and accepts such a gate on its proofs with words
+# naming the setting, past a build's change to the docs the owner has not read (listed in the
+# done entry), as an order does for a gate its brief lists. Every other owner step still stops,
+# and a change that stops everything (a hard hold) still does.
+#
 # A new file that is not committed never needs the owner: it goes to the commit
 # step, whose session commits it when it is the gate's work, and the driver
 # leaves the rest untracked by rule (advance.sh), after which it no longer counts.
@@ -511,8 +519,12 @@ if [ -f "$plan" ]; then
     if sb_order_live && case " $SB_ORDER_AGENT_DEMOS " in *" $gate "*) true ;; *) [ "$lane" = short ] ;; esac; then by_order=1; fi
     nodemo="the plan says Demo by: agent"
     [ "$lane" != short ] || nodemo="the plan puts the gate in the short lane, which has no demo"
+    # The project's setting "autonomy.demos": "agent" covers every gate the same way, with no
+    # order: the owner settled once that gates ship on their proofs and that they demo a stage.
+    by_setting=
+    [ -n "$by_order" ] || ! sb_auto_demos || by_setting=1
     hold=$(sb_review_hold)
-    if [ -f "$hold" ] && { [ -z "$by_order" ] || sb_hold_hard "$hold"; }; then
+    if [ -f "$hold" ] && { [ -z "$by_order$by_setting" ] || sb_hold_hard "$hold"; }; then
       say unread yes "the red lane is clear and $nodemo, but a build changed what only the owner decides and nobody has said the owner read it" \
         "the owner reads the change (git diff and git log on docs/); on their word that they read it: sh \"$SB_PLUGIN/scripts/advance.sh\" --reviewed --max-steps 0" \
         "Before $gate ships on its proofs, read what a build changed of what only you decide: $(awk -F '\t' 'NF { printf "%s%s", (n++ ? "; " : ""), $NF }' "$hold")."
@@ -525,6 +537,11 @@ if [ -f "$plan" ]; then
       case " $SB_ORDER_AGENT_DEMOS " in *" $gate "*) ;; *) covered="the plan the owner's order approved puts the gate in the short lane, which the order covers without the brief listing the gate" ;; esac
       accepted="Standing order of $SB_ORDER_DATE ($(printf '%s' "$SB_ORDER_WORDS" | tr -d '"')): $covered, so the gate is $basis"
       say accept no "the red lane is clear and $nodemo, so the gate ships once every command in its Proof block passes; the owner's standing order to build until $SB_ORDER_GATE covers it" \
+        "/serial-build:handoff --by-proof"
+    fi
+    if [ -n "$by_setting" ]; then
+      accepted="$SB_AUTO_ACCEPT: the owner settled in the project's config that every gate is accepted on its proofs and that they demo a finished stage, and $nodemo, so the gate is $basis"
+      say accept no "the red lane is clear and $nodemo, so the gate ships once every command in its Proof block passes; the project's setting \"autonomy\": {\"demos\": \"agent\"} covers it" \
         "/serial-build:handoff --by-proof"
     fi
     accepted="Demo by: agent, in the plan the owner approved: the gate is $basis"
@@ -609,7 +626,12 @@ if [ -n "$first" ]; then
          # "Owner only": each is then taken, and the driver records it (advance.sh). Approved only
          # on positive proof: both question lists present, each saying none or questions that read
          # so, and no "Ask first" line.
-         questions=; sb_order_live && questions=$(sh "$SB_PLUGIN/scripts/plan-draft.sh" take "$first" 2>/dev/null | sb_plan_questions "$openv")
+         # The project's setting "autonomy.plans": "reviewed" approves by the same rule, with no order.
+         cover="the project's setting \"autonomy\": {\"plans\": \"reviewed\"} covers approving it, with no standing order"
+         SB_ORDER_AGENT_DEMOS=
+         sb_order_live || SB_ORDER_AGENT_DEMOS=
+         ! sb_order_live || cover="their standing order to build until $SB_ORDER_GATE covers approving it"
+         questions=; { sb_order_live || sb_auto_plans; } && questions=$(sh "$SB_PLUGIN/scripts/plan-draft.sh" take "$first" 2>/dev/null | sb_plan_questions "$openv")
          if [ -n "$questions" ] && printf '%s\n' "$questions" | awk -F '\t' '
               $1 == "LIST" { have[$2] = 1 } $1 == "ASK" || ($1 == "Q" && $4 != "take") { q = 1 }
               END { exit (q || !have["blocking"] || !have["new"]) }'; then
@@ -636,11 +658,15 @@ if [ -n "$first" ]; then
              say gate yes "the draft for $first says Demo by: agent, and its Proof block holds no command, so nothing could accept the gate" "/serial-build:gate$garg" \
                "The plan for $first proposes Demo by: agent with no command in its Proof block, so no script could accept it. Which commands show its acceptance sentence, or should the demo be yours?"
            fi
-           [ -z "$draft_short" ] || say approve no "a reviewed draft of the plan for $first $raises and puts the gate in the short lane, as short-lane.sh reads its files; their standing order to build until $SB_ORDER_GATE covers approving it" "/serial-build:gate --by-order$garg"
+           [ -z "$draft_short" ] || say approve no "a reviewed draft of the plan for $first $raises and puts the gate in the short lane, as short-lane.sh reads its files; $cover" "/serial-build:gate --by-order$garg"
+           # "autonomy.demos": "agent" is the owner's yes to that for every gate of the project.
+           if [ "$draft_demo" = agent ] && sb_auto_demos; then
+             say approve no "a reviewed draft of the plan for $first $raises and says Demo by: agent, which the project's setting \"autonomy\": {\"demos\": \"agent\"} says of every gate; $cover" "/serial-build:gate --by-order$garg"
+           fi
            case "$draft_demo: $SB_ORDER_AGENT_DEMOS " in
-             agent:*" $first "*|owner:*|:*) say approve no "a reviewed draft of the plan for $first $raises, and their standing order to build until $SB_ORDER_GATE covers approving it" "/serial-build:gate --by-order$garg" ;;
-             agent:*) say gate yes "the draft for $first says Demo by: agent, so it would be accepted on its proofs with no demo, which the order brief the owner confirmed did not say for this gate" "/serial-build:gate$garg" \
-                        "The plan for $first proposes Demo by: agent, so it would be accepted on its proofs, with no demo and without you; the brief you confirmed did not list it. Approve that, or should it be yours?" ;;
+             agent:*" $first "*|owner:*|:*) say approve no "a reviewed draft of the plan for $first $raises, and $cover" "/serial-build:gate --by-order$garg" ;;
+             agent:*) say gate yes "the draft for $first says Demo by: agent, so it would be accepted on its proofs with no demo, which neither an order brief the owner confirmed nor the project's setting (\"autonomy\": {\"demos\": \"agent\"}) says for this gate" "/serial-build:gate$garg" \
+                        "The plan for $first proposes Demo by: agent, so it would be accepted on its proofs, with no demo and without you; $(if sb_order_live; then echo "the brief you confirmed did not list it"; else echo "no brief you confirmed lists it, and the project's config does not say it of every gate"; fi). Approve that, or should it be yours?" ;;
            esac
          fi
          stage_demo "the reviewed draft of the plan for $first also waits for their approval (/serial-build:gate), which need not wait for the demo"

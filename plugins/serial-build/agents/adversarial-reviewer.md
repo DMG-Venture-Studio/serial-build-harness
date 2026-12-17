@@ -63,6 +63,12 @@ names one: it already holds what you would otherwise look for.
    passes only on a correct refusal? A clause no command shows, or an empty Proof block, is a
    major finding; an acceptance sentence that needs a person's judgement (a screen, wording, a
    flow's feel) means the plan should say `Demo by: owner`, marked "owner's choice".
+   Not so where the project's config (`.claude/serial-build.json`) says
+   `"autonomy": {"demos": "agent"}`: there the owner has decided that every gate is accepted on
+   its proofs and that they demo a finished stage, so `Demo by: agent` is never a finding and
+   never the owner's choice. Score what the Proof block fails to show as above, and name each
+   clause only a person's judgement can settle as one line for the stage's demo (a `Manual:`
+   line the plan should carry), unscored.
 
 ## Scoring
 

@@ -456,6 +456,28 @@ A gate moved to the full lane after it was built does not get the plan reviews b
 the full red lane (`red-status.sh` no longer accepts the short run) and the owner's demo. A
 short gate is still shown in its stage's one demo by the owner.
 
+## No stop at a plan, no demo per gate
+
+Two keys settle for every gate what a standing order and its brief settle gate by gate. They
+are the owner's to set, in the project's config:
+
+```json
+"autonomy": { "plans": "reviewed", "demos": "agent" }
+```
+
+`"plans": "reviewed"`: a plan is approved when its adversarial review is done (its draft is
+saved), it has no "Ask first" line, and every question it raises carries a recommendation, none
+marked `Owner only`. Each is taken on its recommendation and recorded as taken, a `Taken:` line
+in the plan and in `advance.sh --taken`, for the owner to overrule through intake. No order is
+needed. `"demos": "agent"`: every draft says `Demo by: agent`, the reviewer does not hand that
+back as the owner's choice, and the gate ships on a clear red record and a passing Proof block,
+its done entry naming the setting; the owner demos a finished stage. The red lane runs on every
+gate as before. What still stops a driver: a question with no recommendation or marked `Owner
+only` (spend beyond the budget, something destroyed that cannot be undone, a floor), a parked
+question, a task only a person can do (`(owner)`), the red lane's stop after two fix rounds, a
+plan with no proof command, a build's change to what its approved plan decides, and recorded
+spend at the budget.
+
 ## Several gates in flight
 
 By default one gate is in flight at a time, and the next is the roadmap's first. A project that

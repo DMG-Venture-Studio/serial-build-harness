@@ -19,7 +19,7 @@ if ! cfg=$(sb_flatten < "$file" 2>&1); then
   exit 1
 fi
 
-known="version enabled hooks driver owner inbox generated checks red threat_model standing release ledger short_lane score lanes"
+known="version enabled hooks driver owner inbox generated checks red threat_model standing release ledger short_lane score lanes autonomy"
 for key in $(printf '%s\n' "$cfg" | cut -f 1 | cut -d . -f 1 | sort -u); do
   case " $known " in *" $key "*) ;; *) warn "unknown key \"$key\" is ignored" ;; esac
 done
@@ -274,6 +274,25 @@ if [ -n "$lanes_seen" ]; then
     _ls=$(sb_get "$cfg" lanes.setup 2>/dev/null) || _ls=
     say "lanes.sh starts a lane (lane.sh: the gate in a clone of origin, the driver on that gate alone) for every written-out gate that is ready, at most ${_lm:-3} at once; clones go under $(sb_get "$cfg" lanes.dir 2>/dev/null || echo 'the folder beside the repository named after it with -lanes'); lanes.setup: $([ -n "$_ls" ] && printf 'a new clone is set up with: %s' "$_ls" || echo 'not set, so a new clone gets the files .worktreeinclude names and the folders worktree.symlinkDirectories names')"
   fi
+fi
+
+# What the owner settled for every gate: "autonomy".
+if printf '%s\n' "$cfg" | grep -q '^autonomy\.'; then
+  for k in $(printf '%s\n' "$cfg" | sed -n 's/^autonomy\.\([A-Za-z_]*\).*/\1/p' | sort -u); do
+    case "$k" in plans|demos) ;; *) err "\"autonomy\" has an unknown key \"$k\" (plans, demos)" ;; esac
+  done
+  _ap=$(sb_get "$cfg" autonomy.plans 2>/dev/null) || _ap=
+  _ad=$(sb_get "$cfg" autonomy.demos 2>/dev/null) || _ad=
+  case "$_ap" in
+    '') ;;
+    reviewed) say "autonomy.plans: a plan draft that is saved, so adversarially reviewed, is approved without the owner and without a standing order when every question it raises carries a recommendation and none is marked \"Owner only\"; each is taken and recorded as taken (advance.sh --taken), for the owner to overrule through intake" ;;
+    *) err "\"autonomy.plans\" is \"$_ap\": \"reviewed\", or leave it out (the owner approves each plan, or gives a standing order)" ;;
+  esac
+  case "$_ad" in
+    '') ;;
+    agent) say "autonomy.demos: every gate whose plan says Demo by: agent is approved and shipped on its proofs once its red record is clear, with no brief listing it and past a build's change to the docs the owner has not read (its done entry lists them); the owner demos a finished stage. A question marked \"Owner only\", a parked question, an (owner) task, the red lane's stop after two fix rounds, spend past the allowance and a change to what an approved plan decides still stop the driver" ;;
+    *) err "\"autonomy.demos\" is \"$_ad\": \"agent\", or leave it out (the owner demos each gate whose plan does not say Demo by: agent)" ;;
+  esac
 fi
 
 [ "$errors" -eq 0 ] && printf 'OK    %s\n' "$file"
