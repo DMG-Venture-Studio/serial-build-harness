@@ -1078,6 +1078,40 @@ sb_plan_questions() {
     }'
 }
 
+# sb_red_uncovered: reads red-record.awk's rows on stdin and prints, one "<n><TAB><text>" line
+# each, the attacks of the plan's "Tried to break" list that the red record has not covered, in
+# list order; nothing when every one is covered. Once any run names a listed attack ([T3]),
+# coverage is by attack: a run covers what its findings and attempts name, a partial run counts
+# with the run after it, and a top-up run ("Top-up run.") and a delta run add to the run before
+# them. A record in which no run names one is counted the old way, by its declared attempts:
+# every attack is covered when a run (or a partial run with the run after it) declares at least
+# as many attempts as the list has, and none is otherwise, since nothing says which were tried.
+sb_red_uncovered() {
+  awk -F '\t' '
+    $1 == "TRIED" { T = $2 + 0 } $1 == "TITEM" { item[$2] = $3 }
+    $1 == "RUN" { nr++; kind[nr] = ($9 ~ / Partial run\./ ? "p" : $9 ~ / Top-up run\./ ? "t" : $9 ~ / Delta run\./ ? "d" : "f"); decl[nr] = ($3 ~ /^[0-9]+$/ ? $3 + 0 : 0) }
+    $1 == "COVER" { tagged = 1; n = split($3, w, " "); for (i = 1; i <= n; i++) cov[$2, w[i]] = 1 }
+    END {
+      if (!tagged) {
+        most = 0; prev = 0
+        for (r = 1; r <= nr; r++) if (kind[r] == "p") prev = decl[r]; else { if (decl[r] > most) most = decl[r]; if (prev + decl[r] > most) most = prev + decl[r]; prev = 0 }
+        if (most < T) for (i = 1; i <= T; i++) printf "%d\t%s\n", i, item[i]
+        exit
+      }
+      done = 0; started = 0
+      for (r = 1; r <= nr; r++) {
+        if (kind[r] == "p") { for (i = 1; i <= T; i++) pend[i] = ((r, i) in cov); havepend = 1; continue }
+        if (kind[r] == "f" || (kind[r] == "d" && havepend) || !started) { for (i = 1; i <= T; i++) cur[i] = (havepend && pend[i]) || ((r, i) in cov) }
+        else for (i = 1; i <= T; i++) if ((r, i) in cov) cur[i] = 1
+        started = 1; havepend = 0
+        all = 1; for (i = 1; i <= T; i++) if (!cur[i]) all = 0
+        if (all) done = 1
+      }
+      if (done) exit
+      for (i = 1; i <= T; i++) if (!cur[i]) printf "%d\t%s\n", i, item[i]
+    }'
+}
+
 # sb_hash: a short checksum of stdin.
 sb_hash() {
   cksum | awk '{print $1 "-" $2}'

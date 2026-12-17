@@ -134,7 +134,7 @@ words for every case of one kind, so the builder fixes each kind once.
 
 ```
 ## Findings
-- red-<slug>: <what breaks and what it would mean for a user, one sentence>.
+- red-<slug>: [T<n>] <what breaks and what it would mean for a user, one sentence>.
   Kind: <the class of bug, a few words, the same for every case of one class>.
   Test: <test file path, relative to the project root>. Reproduce: `<command run from the project root that fails now and passes once fixed>`.
   Seen: <the failing output's key line>.
@@ -143,13 +143,15 @@ words for every case of one kind, so the builder fixes each kind once.
 - <how a failure is worded for the operator (a traceback where a refusal was meant, an unhelpful message), a failure that needs a setup outside the threat model (name the setup), or anything outside this gate>.
 
 ## Attempts that found nothing
-- <attack>: <what you ran>, <what happened>.
+- [T<n>] <attack>: <what you ran>, <what happened>.
 
 ## Files written
 - <each test file you created or changed>
 ```
 
 With no findings, write "Findings: none" and still list every attempt; "nothing found" without the
-attempts is not an output. Every finding is a bullet starting `- red-<slug>:` directly under
+attempts is not an output. `[T<n>]` is the number your brief gives the listed attack a line
+carries out (`[T4, T5]` only for one attempt that truly did each); leave it out of a line that goes
+past the list. Every listed attack your brief says you owe needs a line naming it. Every finding is a bullet starting `- red-<slug>:` directly under
 `## Findings`; no headings per finding, no numbered lists. Nothing under "For intake, not
 findings" is filed as a finding, whatever it is called; leave the section out when empty.

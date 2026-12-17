@@ -43,7 +43,7 @@ set -u
 SB_PLUGIN=$(cd "$(dirname "$0")/.." && pwd)
 . "$SB_PLUGIN/scripts/lib.sh"
 refuse() { printf 'red-brief: %s\n' "$1" >&2; exit 1; }
-usage='usage: red-brief.sh --out DIR [--lane NAME] [--delta | --partial TEXT | --short] [--quarantine DIR] [--no-clone]'
+usage='usage: red-brief.sh --out DIR [--lane NAME] [--delta | --partial TEXT | --short | --top-up] [--quarantine DIR] [--no-clone]'
 out= lane= mode=full partial= quarantine= noclone=
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -51,6 +51,7 @@ while [ $# -gt 0 ]; do
     --lane) lane=${2:-}; shift ;;
     --delta) mode=delta ;;
     --short) mode=short ;;
+    --top-up) mode=top-up ;;
     --partial) mode=partial; partial=${2:-}; [ -n "$partial" ] || refuse "--partial needs the finished slices, in words"; shift ;;
     --quarantine) quarantine=${2:-}; shift ;;
     --no-clone) noclone=1 ;;
@@ -115,7 +116,15 @@ fi
 top() { awk '/^## / { exit } { print }' "$plan"; }  # the plan's top block
 # A bullet that wraps keeps its indented lines, so neither it nor the bullets
 # after it are cut.
-tried=$(top | awk '/^Tried to break/ { on = 1; next } on && (/^- / || /^[ \t]+[^ \t]/) { print; next } on && NF { exit }')
+# Each attack is numbered, [T1] on, so the report names which listed attacks each attempt
+# carried out and red-file.sh can see that none was left out.
+tried=$(top | awk '/^Tried to break/ { on = 1; next } on && /^- / { n++; print "- [T" n "] " substr($0, 3); next } on && /^[ \t]+[^ \t]/ { print; next } on && NF { exit }')
+ntried=$(printf '%s\n' "$tried" | grep -c '^- \[T')
+# cover_rule: what the report must say of the listed attacks, said in every run that owes them.
+cover_rule() {
+  [ "$ntried" -gt 0 ] || return 0
+  printf 'The plan lists %s attacks, numbered T1 to T%s. Your report must name each one it carried out: start the text of every finding and every attempt with the numbers of the listed attacks it is, as `[T4]`, or `[T4, T5]` only when that one attempt truly carried out each of them. Every listed attack%s needs at least one line naming it; a line may name none when it goes past the list. red-file.sh counts them, and refuses a report that leaves one out, while you are still here to add it.\n\n' "$ntried" "$ntried" "$1"
+}
 # The acceptance sentence, joined onto one line when it wraps (up to its blank line).
 acceptance=$(top | awk '/^Acceptance: / { on = 1; s = substr($0, 13); next } on && (!NF || /^- / || /^Supporting/) { exit } on { sub(/^[ \t]+/, ""); s = s " " $0 } END { print s }')
 # The Supporting block: every line from its own up to the first blank line (the
@@ -176,7 +185,17 @@ form=$(awk '/^## Output/ { on = 1; next } on && /^```/ { fence = !fence } on && 
       echo
       echo "Attempt at least every attack on this list, then go past it: neighbours of each, boundaries, order and repetition, the environment."
       echo
-      printf '%s\n\n' "${tried:-- (the plan lists none)}" ;;
+      printf '%s\n\n' "${tried:-- (the plan lists none)}"
+      cover_rule "" ;;
+    top-up)
+      left=$(sh "$SB_SCRIPTS/red-status.sh" --uncovered "$SB_ROOT" 2>/dev/null)
+      [ -n "$left" ] || refuse "every attack on the plan's Tried to break list is covered by the record already: a top-up run has nothing to attempt"
+      echo "## A top-up run: the listed attacks no run has attempted"
+      echo
+      echo "An earlier run attacked this gate in full and found nothing more to file, but left these attacks of the plan's list without an attempt. Attempt each of them, and only them; follow a bug wherever one of them leads. Name each in your report by its number, as below: red-file.sh refuses a report that leaves one out."
+      echo
+      printf '%s\n' "$left" | awk -F '\t' '{ printf "- [T%s] %s\n", $1, $2 }'
+      echo ;;
     short)
       echo "## A short-lane run: what the gate added"
       echo
@@ -191,14 +210,16 @@ form=$(awk '/^## Output/ { on = 1; next } on && /^```/ { fence = !fence } on && 
       echo
       echo "Attempt at least every attack on this list:"
       echo
-      printf '%s\n\n' "${tried:-- (the plan lists none)}" ;;
+      printf '%s\n\n' "${tried:-- (the plan lists none)}"
+      cover_rule "" ;;
     partial)
       echo "## A partial run"
       echo
       printf 'The builder is waiting on something outside the repository, and these slices are finished: %s.\n\n' "$partial"
       echo "Attack only those slices. Of the list below, attempt every attack that falls in them, and list the ones that do not as \"not yet built\" under Attempts that found nothing. The run before handoff covers everything changed after this one."
       echo
-      printf '%s\n\n' "${tried:-- (the plan lists none)}" ;;
+      printf '%s\n\n' "${tried:-- (the plan lists none)}"
+      cover_rule ", the ones not yet built included (as \"[T6] not yet built\")," ;;
     delta)
       redc=$(git log -1 --format=%H --grep='^Red: ' -- $(sb_plan_paths) 2>/dev/null)
       lastrun=$(LC_ALL=C awk -f "$SB_SCRIPTS/red-record.awk" "$planv" | awk -F '\t' '$1 == "RUN" { n = $2 } END { print n + 0 }')
@@ -208,6 +229,7 @@ form=$(awk '/^## Output/ { on = 1; next } on && /^```/ { fence = !fence } on && 
         echo "The last run was a partial run, on the slices finished then. Everything built or changed since is yours to attack in full, as a first run would: neighbours, boundaries, order and repetition, the environment. Also attack what the fixes of the partial run's findings made newly possible. Attempt every attack on this list that the partial run marked not yet built, and go past it."
         echo
         printf '%s\n\n' "${tried:-- (the plan lists none)}"
+        cover_rule ""
       else
         echo "## A delta run: regressions only"
         echo
@@ -263,6 +285,8 @@ form=$(awk '/^## Output/ { on = 1; next } on && /^```/ { fence = !fence } on && 
   echo "Return exactly the form below; red-file.sh reads it mechanically, and refuses a report it cannot read."
   printf '%s\n' "$form"
 } > "$brief"
+# The run's brief numbered the listed attacks: red-file.sh then holds the report to them.
+[ "$ntried" -eq 0 ] || [ -n "$noclone" ] || : > "$(sb_state_dir)/red-numbered"
 printf 'red-brief: wrote %s and %s.\n' "$brief" "$pack"
 [ -z "$work" ] || printf 'red-brief: the agent works in %s, a clone cut at %s; launch it with no worktree isolation.\n' "$work" "$(git -C "$work" rev-parse --short HEAD 2>/dev/null)"
 printf 'Brief the agent with one line: Read %s and follow it.\n' "$brief"

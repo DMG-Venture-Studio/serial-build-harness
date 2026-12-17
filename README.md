@@ -644,6 +644,13 @@ whose goal was to make things fail, found sixteen problems.
   is read only since the current plan began, so a red slug reused by a later gate does not
   collide. A red record with no attempts, missing attempts, fewer attempts than the plan's list,
   or no raw output does not count.
+- **Counted by attack, not by total.** `red-brief.sh` numbers the plan's "Tried to break" list
+  `[T1]` to `[TN]`, and the breaker starts every finding and attempt with the numbers it carried
+  out. `red-file.sh` refuses a report that leaves an owed attack unnamed before anything is
+  recorded, and names the missing ones, so the same agent adds them instead of a new run
+  starting blind. A record where only some attacks are uncovered gets a top-up run
+  (`/serial-build:red --top-up`) of only those, which counts with the run before it.
+  Records with no numbers are still counted the old way, by declared attempts.
 - **Two ways out, both by script.** A finding the owner judges wrong is demoted with
   `ship-gate.sh --demote`, which commits their words; `/serial-build:red` asks the owner first
   and never demotes on its own judgement. A typed "Demoted" line does not count. The check
