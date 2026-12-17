@@ -444,7 +444,7 @@ is no longer short is moved to the full lane then: `next-step.sh` rewrites the l
 
 | | Full lane | Short lane |
 |---|---|---|
-| Plan review | up to three passes | one pass, folded once |
+| Plan review | up to two passes (`review.passes`) | one pass, folded once |
 | Builder's demo run and brief draft | a task of the plan | not in the plan |
 | Roadmap `Demo:` with `Break it:` | required | `Demo: none (short lane)` |
 | Red lane | every lane, then fix and re-attack | one breaker on what the gate added (`red-brief.sh --short`), then the fix; no re-attack |
@@ -479,12 +479,22 @@ plan with no proof command, a build's change to what its approved plan decides, 
 spend at the budget.
 
 `"autonomy": {"hold": ["project-spec.toml", "docs/glossary.md", ".claude/rules/**"]}` names the
-files only the owner changes, by the patterns `red.test_paths` uses. A build's or commit's
-change to one stops the driver at once, and nothing runs or ships until the owner has read it
+files only the owner changes, by the patterns `red.test_paths` uses. A change to one by any
+step the driver runs stops the driver at once, and nothing runs or ships until the owner has read it
 and started the driver with `--reviewed`, whatever a standing order or the two keys above let
 through. Without the list such a file is not watched, and under `autonomy.demos` a gate ships
 past a build's change to a decision record or the glossary, listing it under "Unread when
 accepted": name there what must never ship unread.
+
+`"autonomy": {"hold_review": "agent"}` lets an adversarial review stand in for the owner's read.
+When a step leaves a hold, the driver starts a session that runs the adversarial reviewer on the
+held change (from the commit before the step that made it). On "Approve as is", or "Fold and
+approve" with the fold committed, the hold is cleared and the driver goes on; each clearing is a
+line in the driver's `hold-reviews.tsv`, with its log. The hold stays for the owner when the
+verdict is "Fold and review again", or the review names spend beyond the standing approvals,
+something destroyed that cannot be put back, a floor or an `Owner only` question, or a new
+noun, adapter, surface or external. A change to the red lane's record or to a recorded answer
+is never cleared this way.
 
 ## Several gates in flight
 

@@ -19,7 +19,7 @@ if ! cfg=$(sb_flatten < "$file" 2>&1); then
   exit 1
 fi
 
-known="version enabled hooks driver owner inbox generated checks red threat_model standing release ledger short_lane score lanes autonomy"
+known="version enabled hooks driver owner inbox generated checks red threat_model standing release ledger short_lane score lanes autonomy review"
 for key in $(printf '%s\n' "$cfg" | cut -f 1 | cut -d . -f 1 | sort -u); do
   case " $known " in *" $key "*) ;; *) warn "unknown key \"$key\" is ignored" ;; esac
 done
@@ -284,16 +284,32 @@ if [ -n "$lanes_seen" ]; then
   fi
 fi
 
+# How many adversarial passes a plan draft gets at most: "review.passes" (2 when unset).
+_rp=$(sb_get "$cfg" review.passes 2>/dev/null) || _rp=
+case "$_rp" in
+  '') ;;
+  *[!0-9]*|0) err "\"review.passes\" is \"$_rp\": the most adversarial review passes a plan draft gets, a whole number of 1 or more" ;;
+  *) say "review.passes: a plan draft gets at most $_rp adversarial review pass(es) (2 when unset), and stops sooner on a pass with no major finding" ;;
+esac
+for k in $(printf '%s\n' "$cfg" | sed -n 's/^review\.\([A-Za-z_]*\).*/\1/p' | sort -u); do
+  case "$k" in passes) ;; *) err "\"review\" has an unknown key \"$k\" (passes)" ;; esac
+done
 # What the owner settled for every gate: "autonomy".
 if printf '%s\n' "$cfg" | grep -q '^autonomy\.'; then
   for k in $(printf '%s\n' "$cfg" | sed -n 's/^autonomy\.\([A-Za-z_]*\).*/\1/p' | sort -u); do
-    case "$k" in plans|demos|hold) ;; *) err "\"autonomy\" has an unknown key \"$k\" (plans, demos, hold)" ;; esac
+    case "$k" in plans|demos|hold|hold_review) ;; *) err "\"autonomy\" has an unknown key \"$k\" (plans, demos, hold, hold_review)" ;; esac
   done
   _ap=$(sb_get "$cfg" autonomy.plans 2>/dev/null) || _ap=
   _ah=$(_i=0 _n=$(sb_count "$cfg" autonomy.hold); while [ "$_i" -lt "$_n" ]; do sb_get "$cfg" "autonomy.hold.$_i"; _i=$((_i + 1)); done | tr '\n' ' ' | sed 's/ $//')
-  if [ -z "$_ah" ] && printf '%s\n' "$cfg" | grep -q '^autonomy\.hold'; then err "\"autonomy.hold\" is a list of path patterns, such as [\"project-spec.toml\", \".claude/rules/**\"]"; fi
+  if [ -z "$_ah" ] && printf '%s\n' "$cfg" | grep -q '^autonomy\.hold[^_]'; then err "\"autonomy.hold\" is a list of path patterns, such as [\"project-spec.toml\", \".claude/rules/**\"]"; fi
   [ -z "$_ah" ] || say "autonomy.hold: a build's or commit's change to a file matching one of these stops the driver until the owner has read it, whatever a standing order or the keys above let through: $_ah"
   _ad=$(sb_get "$cfg" autonomy.demos 2>/dev/null) || _ad=
+  _ar=$(sb_get "$cfg" autonomy.hold_review 2>/dev/null) || _ar=
+  case "$_ar" in
+    '') ;;
+    agent) say "autonomy.hold_review: a driver session's change to what only the owner decides is put to the adversarial reviewer, which clears the hold on Approve as is or a committed Fold and approve; it still stops for the owner on spend, an irreversible deletion, a floor or Owner only question, or a new noun, adapter, surface or external, and never clears a change to the red lane's record or a recorded answer. Every clearing is listed in the driver's hold-reviews.tsv" ;;
+    *) err "\"autonomy.hold_review\" is \"$_ar\": \"agent\", or leave it out (the owner reads a held change and clears it with --reviewed)" ;;
+  esac
   case "$_ap" in
     '') ;;
     reviewed) say "autonomy.plans: a plan draft that is saved, so adversarially reviewed, is approved without the owner and without a standing order when every question it raises carries a recommendation and none is marked \"Owner only\"; each is taken and recorded as taken (advance.sh --taken), for the owner to overrule through intake" ;;

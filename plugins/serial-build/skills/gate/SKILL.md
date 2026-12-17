@@ -330,8 +330,9 @@ project's threat model unscored, under "For intake", and those are never folded 
 `/serial-build:intake` after approval). Then write the pack again (the draft changed) and review
 again with the prior findings listed as already folded, so the second pass hunts for new ones. Stop after a pass with no major finding
 (+5), after a second or later pass whose verdict is "Approve as is" or "Fold and approve" (fold
-it; that fold needs no new review), or after three passes, and say which in one line at the end
-of the draft. A third pass's finding in the same area as an earlier pass's is not folded: it
+it; that fold needs no new review), or after the most passes the project allows (`review.passes`
+in `.claude/serial-build.json`, 2 when unset), and say which in one line at the end of the
+draft. A finding of the last pass allowed, past the first, in the same area as an earlier pass's is not folded: it
 reaches the owner in step 5 as one line, a structural change that removes the whole class or
 accepting the risk, the same stopping rule the project's process rules set for check code. A
 design choice the reviewer flags as the owner's to make becomes an open-question slug, not a

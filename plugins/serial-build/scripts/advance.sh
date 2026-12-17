@@ -653,12 +653,50 @@ with_standing() {
   fi
 }
 
+# agent_review: under "autonomy": {"hold_review": "agent"}, the hold is cleared without the owner
+# when a session that runs the adversarial-reviewer agent on the held change ends "Hold review:
+# clear" (its verdict Approve as is, or Fold and approve with the fold committed). It ends "Hold
+# review: owner: <why>" when the verdict is Fold and review again, or the change spends beyond the
+# standing approvals, destroys what cannot be put back, touches a floor or an Owner only
+# question, or adds a noun, adapter, surface or external the project does not have; the hold
+# then stands for the owner, as without the setting. A hold naming the red lane's record, a
+# recorded answer or a Taken line is never cleared this way. Status 0 when the hold is cleared.
+agent_review() {
+  [ -f "$hold" ] && [ -z "$dry" ] && [ -z "$SB_NEXT" ] || return 1
+  [ "$(_sb_auto hold_review)" = agent ] || return 1
+  if grep -q "red lane\|recorded answer\|Taken line" "$hold"; then
+    printf 'advance: the hold names the red lane'"'"'s record or a recorded answer, which only the owner clears, so autonomy.hold_review does not apply.\n'; return 1
+  fi
+  _base=$(cat "$hold.base" 2>/dev/null); git rev-parse -q --verify "${_base:-none}^{commit}" >/dev/null 2>&1 || _base=HEAD
+  _paths=$(awk -F '\t' '{ p = $NF; sub(/ \(.*$/, "", p); sub(/, .*$/, "", p); print p }' "$hold" | sort -u | tr '\n' ' ')
+  _step=$step _gate=${gate:-} _log=${log:-} _to=${timed_out:-}
+  step=hold-review gate=${gate:-$(sb_active_gate 2>/dev/null || echo -)}
+  printf 'advance: the hold is put to the adversarial reviewer (autonomy.hold_review = agent):\n%s\n' "$(hold_lists)"
+  run_step "$SB_ROOT" "Hold review for gate $gate. A driver session changed what only the owner decides, and this project lets an adversarial review clear it instead of the owner (\"autonomy\": {\"hold_review\": \"agent\"}). The changes held:
+$(hold_lists)
+See them with: git diff $_base -- $_paths (and git diff for what is uncommitted). Run the serial-build adversarial-reviewer agent on that change, as a plan reviewer would, against the approved plan and the project's CLAUDE.md and rules, asking it for its Verdict line. If the verdict is Fold and approve, make the fold and commit it. Then end your reply with exactly one line, the last: 'Hold review: clear' when the verdict is Approve as is, or Fold and approve with the fold committed; or 'Hold review: owner: <why>' when the verdict is Fold and review again, or when the change spends beyond the standing approvals, deletes or overwrites something that cannot be put back, touches a floor (a hard rule of the project) or a question marked Owner only, or adds a noun, adapter, surface or external the project does not have yet."; _rc=$?
+  _said=$(grep -o "Hold review: [a-z]*[^\"]*" "$log" 2>/dev/null | tail -n 1) _rlog=$log
+  [ -z "$timed_out" ] || _rc=1
+  step=$_step gate=$_gate log=$_log timed_out=$_to
+  case "$_rc:$_said" in
+    "0:Hold review: clear"*)
+      mkdir -p "$logs" && printf '%s\t%s\t%s\t%s\n' "$(date +%Y-%m-%d)" "${gate:--}" "$(hold_line)" "$_rlog" >> "$logs/hold-reviews.tsv"
+      rm -f "$hold" "$hold.base"
+      printf 'advance: the adversarial reviewer cleared the hold; the owner was not asked (its log: %s; every clearing is listed in %s).\n' "$_rlog" "$logs/hold-reviews.tsv"
+      notify "A change to what only you decide was cleared by the adversarial reviewer under autonomy.hold_review, not by you: see $logs/hold-reviews.tsv."
+      return 0 ;;
+  esac
+  printf 'advance: the adversarial reviewer did not clear the hold%s, so it stands for the owner.\n' "$( [ -z "$_said" ] || printf ' (%s)' "$_said")"
+  return 1
+}
 # held: a hold this run honours. A dry run with --reviewed shows what would run once it is
 # cleared, and clears nothing.
 held=
 if [ -f "$hold" ]; then
   if [ -n "$reviewed" ]; then
-    [ -n "$dry" ] || rm -f "$hold"
+    [ -n "$dry" ] || rm -f "$hold" "$hold.base"
+  elif agent_review; then
+    :
   elif hard_hold; then
     printf 'advance: nothing runs yet: a build session changed what only the owner decides, and nobody has said the owner read it:\n%s\nWhen they have, start the driver again with --reviewed.\n' "$(hold_lists)"
     notify "A build changed what only you decide, and the driver waits until you have read it: $(hold_line)"
@@ -804,6 +842,7 @@ $proofs_note}")
   [ -f "$order" ] && order_before=$(grep -v '^spent=' "$order" | sb_hash)
   spend_lines=$({ wc -l < "$(sb_spend_file)"; } 2>/dev/null || echo 0)
   progress_before=$(progress)
+  head_before=$(git rev-parse -q --verify HEAD 2>/dev/null || echo none)
   # The questions an approval under the order takes on their recommendations, read from the
   # draft before its session drops it.
   take_rows=
@@ -837,6 +876,9 @@ $proofs_note}")
       # by what it did: only what plan_hard names is hard. Added to any hold already standing,
       # where the stronger kind of a change wins.
       plan_after=$(plan_top)
+      # Where the held change starts, for a review of it: the commit before this step, unless a
+      # hold already stands.
+      [ -f "$hold" ] || printf '%s\n' "$head_before" > "$hold.base"
       { [ -f "$hold" ] && cat "$hold"
         printf '%s\n' "$decided" | while IFS= read -r _n; do
           if [ "$_n" = "$PLAN_TOP" ] && [ -n "$plan_before" ] && [ -z "$SB_NEXT" ]; then
@@ -851,7 +893,8 @@ $proofs_note}")
           !($NF in kind) { at[++c] = $NF; kind[$NF] = k } rank(k) > rank(kind[$NF]) { kind[$NF] = k }
           END { for (i = 1; i <= c; i++) printf "%s\t%s\n", kind[at[i]], at[i] }' > "$hold.sb-tmp" && mv "$hold.sb-tmp" "$hold"
       held=1
-      if hard_hold; then
+      if agent_review; then held=
+      elif hard_hold; then
         printf 'advance: stopped for the owner: the %s session changed what only the owner decides, so nothing more runs until they have read it:\n%s\n' "$step" "$(hold_lists)"
         [ "$rc" -eq 0 ] || printf 'advance: that session also exited with an error; its output is in %s\n' "$log"
         printf 'See the change with git diff and git status on docs/. When the owner has read it, start the driver again with --reviewed.\n'
