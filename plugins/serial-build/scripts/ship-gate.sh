@@ -548,6 +548,8 @@ named=$(rows FIND | awk -F '\t' '!seen[$3]++ { b = $6; sub(/^- red-[a-z0-9-]*: /
 guarded=$(printf '%s\n' "$named" | while IFS= read -r g; do in_suite "${g%% *}" || printf '%s\n' "$g"; done | join)
 by_suite=$(printf '%s\n' "$named" | while IFS= read -r g; do [ -n "$g" ] && in_suite "${g%% *}" && printf '%s\n' "$g"; done | join)
 demoted=$(rows DEMOTE | cut -f 3 | sed 's/^Demoted //' | join)
+# Runs a threshold spared (red-skip.sh), with their reasons, which red-status.sh has just re-checked.
+skipped=$(rows SKIP | awk -F '\t' -v r="$runs" '$2 == r { print $3 }' | sed 's/^Red skipped: //; s/\.$//' | join)
 
 # The plan outlives the ship as a decision source, named here so the entry can cite it.
 plansrc="plan-$slug-$today" k=1
@@ -608,6 +610,7 @@ esac
     printf 'findings guarded by their own tests, which the suite runs, so their reproduce commands are not listed: %s' "$by_suite"
   fi
   [ -n "$demoted" ] && printf '; demoted by the owner: %s' "$demoted"
+  [ -n "$skipped" ] && printf '; red run skipped by the project'"'"'s thresholds: %s' "$skipped"
   printf '.\n\nPlan: the plan as shipped is filed as the decision source `%s`.\n' "$plansrc"
   printf '\nAccepted: "%s"\n' "$accepted"
   printf 'Accepted by: %s\n' "$by"

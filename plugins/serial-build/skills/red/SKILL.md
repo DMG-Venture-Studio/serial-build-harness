@@ -174,6 +174,22 @@ runs still meets the whole "Tried to break" list. File the run with one
 `--skipped "<lane>: <why>"` per lane not briefed, naming the report, so the record says which
 lanes ran and why the others did not.
 
+**The project's thresholds.** A project may set `red.thresholds` and `red.delta_paths` in its
+config to spare runs that could find nothing (`red-skip.sh` applies them; each is off unless set):
+
+- `untouched_lanes`: before a full run, `sh "${CLAUDE_PLUGIN_ROOT}/scripts/red-skip.sh" lanes`
+  prints each lane after the first whose paths the gate does not touch, as `<lane>: <why>`. Brief
+  none of them, and pass each line to `red-file.sh --skipped` as it is.
+- `no_product_change` and `clean_run_ends`: `next-step.sh` applies these itself, writing a
+  `Red skipped:` line into the record and naming the step after the red lane, so this skill is
+  not invoked for them. After a run that found nothing, never start another full run on the same
+  code: when `next-step.sh` names `/serial-build:red --delta` after a clean run, product code
+  moved since it was cut, and the delta run attacks only what moved.
+- `red.delta_paths`: after the fixes (step 9), run
+  `sh "${CLAUDE_PLUGIN_ROOT}/scripts/red-skip.sh" delta` before a delta run. Exit 0: the fixes
+  touch none of the shared paths, so run `red-skip.sh delta --write` instead of the delta run; it
+  records and commits the skip, and the loop ends there (step 10). Exit 3: the delta run is due.
+
 A hook fences the breaker while it runs (writes outside its clone's test paths and git commands
 other than read-only ones are refused), but the fence is advisory. The guarantee is that only
 tests come home from the clone and each finding is run again in the project, where nothing else

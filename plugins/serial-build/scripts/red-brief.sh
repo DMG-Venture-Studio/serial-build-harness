@@ -223,7 +223,20 @@ form=$(awk '/^## Output/ { on = 1; next } on && /^```/ { fence = !fence } on && 
     delta)
       redc=$(git log -1 --format=%H --grep='^Red: ' -- $(sb_plan_paths) 2>/dev/null)
       lastrun=$(LC_ALL=C awk -f "$SB_SCRIPTS/red-record.awk" "$planv" | awk -F '\t' '$1 == "RUN" { n = $2 } END { print n + 0 }')
-      if awk '/^Red run:/ { last = $0 } END { exit !(last ~ / Partial run\./) }' "$planv"; then
+      # A clean run the project moved under (red.thresholds.clean_run_ends): only what moved is new.
+      cleanmoved=
+      if sb_red_threshold clean_run_ends && awk '/^Red run:/ { last = $0 } END { exit !(last ~ / 0 findings\./ && last ~ / Partial run\./ && last ~ / Code moved while it ran/) }' "$planv"; then cleanmoved=1; fi
+      if [ -n "$cleanmoved" ]; then
+        echo "## A delta run: what moved since a clean run"
+        echo
+        echo "The last run attacked this gate and found nothing, but the project moved while it ran, so it is a verdict on the commit it was cut from. Attack what changed since that commit, listed below, and what those changes reach: neighbours, boundaries, order and repetition. Do not hunt again in code that has not changed since; the last run covered it."
+        echo
+        if [ -n "$tried" ]; then
+          echo "Name in your report each attack of this list that the changes touch:"
+          echo
+          printf '%s\n\n' "$tried"
+        fi
+      elif awk '/^Red run:/ { last = $0 } END { exit !(last ~ / Partial run\./) }' "$planv"; then
         echo "## The run before handoff, after a partial run"
         echo
         echo "The last run was a partial run, on the slices finished then. Everything built or changed since is yours to attack in full, as a first run would: neighbours, boundaries, order and repetition, the environment. Also attack what the fixes of the partial run's findings made newly possible. Attempt every attack on this list that the partial run marked not yet built, and go past it."

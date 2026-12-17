@@ -1,0 +1,148 @@
+#!/bin/sh
+# The red lane's thresholds (0.27.0): red-skip.sh, and how red-status.sh, next-step.sh, red-file.sh,
+# red-brief.sh and ship-gate.sh read the "Red skipped:" lines it writes.
+# Usage: sh tests/red-thresholds.sh [shell to run the scripts with, default sh]
+. "$(dirname "$0")/helpers.sh"
+echo "== running with: $SHELL_UNDER_TEST"
+today=$(date +%Y-%m-%d)
+
+cfg_on='{"version":1,"owner":{"name":"Ada"},"generated":[{"path":"src/gen/**"}],"red":{"test_paths":["tests/**"],"lanes":[{"name":"core","focus":"the core","paths":["src/core/**"]},{"name":"web","focus":"the routes","paths":["src/web/**"]}],"thresholds":{"no_product_change":true,"clean_run_ends":true,"untouched_lanes":true},"delta_paths":["src/core/kernel/**"]}}'
+cfg_off='{"version":1,"owner":{"name":"Ada"},"red":{"test_paths":["tests/**"],"lanes":[{"name":"core","focus":"the core","paths":["src/core/**"]},{"name":"web","focus":"the routes","paths":["src/web/**"]}]}}'
+plan() {
+  cat <<'EOF'
+# thin-gate
+
+Acceptance: Ada runs it and can say it greets her.
+
+Demo by: agent (a command with exact output)
+
+- [x] Print the greeting.
+- [ ] Run /serial-build:red on this gate, from a fresh session and never the builder's.
+
+Proof (the commands done will re-run):
+
+    sh tests/check.sh
+
+Tried to break (the red lane attempts at least these):
+- an empty name
+
+Blocking open questions: none
+EOF
+}
+# project DIR CONFIG: a project with a gate in flight, its plan committed, and nothing built yet.
+project() {
+  rm -rf "$1"; mkdir -p "$1/.claude" "$1/docs/decisions/sources" "$1/src/core/kernel" "$1/src/web" "$1/src/gen" "$1/tests"
+  (cd "$1" && git init -q)
+  printf '%s\n' "$2" > "$1/.claude/serial-build.json"
+  printf '# Roadmap\n\n## Stage: one\n\nGoal: a first gate.\n\n### thin-gate\n\nBuilds: a greeting.\n' > "$1/docs/roadmap.md"
+  echo 'k = 1' > "$1/src/core/kernel/k.py"; echo 'c = 1' > "$1/src/core/c.py"; echo 'w = 1' > "$1/src/web/w.py"; echo 'g = 1' > "$1/src/gen/g.py"
+  printf 'exit 0\n' > "$1/tests/check.sh"
+  echo "# Source: red-breaker output, verbatim" > "$1/docs/decisions/sources/red-thin-gate-$today.md"
+  commit "$1" scope
+  plan > "$1/docs/plan.md"; commit "$1" "Plan: thin-gate"
+}
+skip() { script "$1" red-skip.sh "$2" ${3:-}; }
+
+echo "-- no product change, no red run"
+p="$WORK/nc"; project "$p" "$cfg_on"
+echo '# notes' > "$p/docs/notes.md"; echo 'exit 0' > "$p/tests/t_new.sh"; echo 'g = 2' > "$p/src/gen/g.py"; commit "$p" "docs, a test and a generated file"
+skip "$p" no-change; expect "a gate whose commits touch only docs, tests and generated files needs no red run" 0 "applies: Red skipped: no product change since"
+script "$p" red-status.sh --fresh; expect "and until the skip is recorded, red-status still asks for a run" 1 "no red run recorded"
+script "$p" next-step.sh
+check "next-step records the skip, commits it alone, and names the step after the red lane" 'printf "%s" "$out" | grep -q "^step: accept" && [ "$(git -C "$p" log -1 --format=%s)" = "serial-build: red skipped" ] && [ "$(git -C "$p" show --name-only --format= HEAD)" = docs/plan.md ] && grep -q "^Red skipped: no product change since \`" "$p/docs/plan.md"' "$out"
+script "$p" red-status.sh --fresh; expect "red-status reads the recorded skip as clear" 0 "no red run, and none is due: no product change since"
+script "$p" next-step.sh; acc=$(printf '%s\n' "$out" | sed -n 's/^accepted: //p')
+script "$p" ship-gate.sh thin-gate --accepted "$acc"
+expect "the gate ships on the skip" 0
+check "and its done entry says the red run was skipped, and why" 'grep -q "red run skipped by the project'"'"'s thresholds: no product change since" "$p/docs/done.md"' "$(cat "$p/docs/done.md" 2>/dev/null)"
+
+p="$WORK/nc2"; project "$p" "$cfg_on"
+echo '# notes' > "$p/docs/notes.md"; commit "$p" "docs only"
+skip "$p" no-change --write; expect "red-skip --write records and commits the skip" 0 "recorded and committed"
+echo 'w = 2' > "$p/src/web/w.py"; commit "$p" "product code after the skip"
+script "$p" red-status.sh --fresh; expect "a skip whose reason no longer holds stops counting" 1 "no longer holds: the gate changed product code since"
+script "$p" next-step.sh
+check "and next-step names a red run again" 'printf "%s" "$out" | grep -q "^step: red$" && printf "%s" "$out" | grep -qx "run: /serial-build:red"' "$out"
+git -C "$p" reset -q --hard HEAD~1
+echo 'w = 3' > "$p/src/web/w.py"
+script "$p" red-status.sh --fresh; expect "an uncommitted product change counts too" 1 "no longer holds"
+git -C "$p" checkout -q -- src/web/w.py
+
+p="$WORK/nc3"; project "$p" "$cfg_off"
+echo '# notes' > "$p/docs/notes.md"; commit "$p" "docs only"
+skip "$p" no-change; expect "with no threshold in the config, nothing is skipped" 3 "red.thresholds.no_product_change is not on"
+script "$p" next-step.sh
+check "and next-step names the red run as before" 'printf "%s" "$out" | grep -q "^step: red$" && [ "$(git -C "$p" log -1 --format=%s)" = "docs only" ]' "$out"
+printf 'Red skipped: no product change since `%s`. typed.\n' "$(git -C "$p" rev-parse --short HEAD)" | awk '{ print "\n## Red\n"; print }' >> "$p/docs/plan.md"; commit "$p" "a typed skip"
+script "$p" red-status.sh --fresh; expect "a skip line counts only while its threshold is on" 1 "is not on"
+
+p="$WORK/nc4"; project "$p" "$cfg_on"
+echo 'c = 2' > "$p/src/core/c.py"; commit "$p" "product code"
+skip "$p" no-change; expect "a gate that changed product code gets its red run" 3 "the gate changed product code since"
+
+echo "-- a clean run ends the loop"
+p="$WORK/cr"; project "$p" "$cfg_on"
+echo 'c = 2' > "$p/src/core/c.py"; commit "$p" "build"
+cut=$(git -C "$p" rev-parse --short HEAD)
+printf '\n## Red\n\nRed run: %s, 1 attempts, 0 findings. Source: `red-thin-gate-%s`. Partial run. Cut from `%s`. Code moved while it ran: 1 file(s) not attacked as they now are (docs/x.md). Cost: 30 min.\n\nAttempts that found nothing:\n- [T1] an empty name: refused\n' "$today" "$today" "$cut" >> "$p/docs/plan.md"
+commit "$p" "Red: thin-gate, 0 findings"
+script "$p" red-status.sh --fresh; expect "a clean run filed as partial, because the project moved, does not clear the record alone" 1 "not credible"
+skip "$p" clean-run; expect "but when no product code changed since it was cut, it ends the red lane" 0 "applies: Red skipped: the last run, cut from \`$cut\`, found nothing"
+script "$p" next-step.sh
+check "next-step records it and goes on to the step after the red lane" 'printf "%s" "$out" | grep -q "^step: accept" && grep -q "^Red skipped: the last run, cut from" "$p/docs/plan.md"' "$out"
+script "$p" red-status.sh --fresh; expect "the clean run counts as a whole run" 0 "1 credible red run(s), no findings"
+echo 'c = 3' > "$p/src/core/c.py"; commit "$p" "product code after the clean run"
+script "$p" red-status.sh --fresh; expect "product code changed after it: the skip stops counting" 1 "no longer holds"
+skip "$p" clean-run; expect "and only a delta run on what moved is due" 3 "a delta run on what moved is due"
+script "$p" next-step.sh
+check "next-step names a delta run, not a full one" 'printf "%s" "$out" | grep -qx "run: /serial-build:red --delta" && printf "%s" "$out" | grep -q "src/core/c.py"' "$out"
+script "$p" red-guard.sh snapshot
+script "$p" red-brief.sh --out "$WORK/crb" --delta
+check "the delta brief attacks what moved since the clean run, not the whole gate" 'grep -q "^## A delta run: what moved since a clean run" "$WORK/crb/brief.md" && ! grep -q "after a partial run" "$WORK/crb/brief.md"' "$(head -80 "$WORK/crb/brief.md")"
+printf '## Findings\nFindings: none\n\n## Attempts that found nothing\n- the moved file: nothing new.\n' > "$WORK/cr-delta.md"
+script "$p" red-file.sh --output "$WORK/cr-delta.md" --delta
+expect "and it owes none of the attacks the clean run already named" 0 "Red run: $today, 1 attempts, 0 findings"
+script "$p" red-guard.sh abort
+
+p="$WORK/cr2"; project "$p" "$cfg_on"
+echo 'c = 2' > "$p/src/core/c.py"; commit "$p" "build"
+printf '\n## Red\n\nRed run: %s, 1 attempts, 0 findings. Source: `red-thin-gate-%s`. Partial run. Cut from `%s`.\n\nAttempts that found nothing:\n- [T1] not yet built\n' "$today" "$today" "$(git -C "$p" rev-parse --short HEAD)" >> "$p/docs/plan.md"
+commit "$p" "Red: partial"
+skip "$p" clean-run; expect "a partial run by choice, on the slices finished then, does not end the loop" 3 "a partial run, on the slices finished then"
+
+echo "-- a delta run only when the fixes touch the shared paths"
+p="$WORK/dl"; project "$p" "$cfg_on"
+echo 'w = 2' > "$p/src/web/w.py"; printf 'grep -q fixed src/web/w.py\n' > "$p/tests/red_w.sh"; commit "$p" "build, and the red test"
+blob=$(git -C "$p" hash-object tests/red_w.sh)
+printf '\n## Red\n\nRed run: %s, 1 attempts, 1 findings. Source: `red-thin-gate-%s`. Cut from `%s`.\n\n- red-w: it is not fixed. Test: `tests/red_w.sh@%s`. Reproduce: `sh tests/red_w.sh`.\n\nAttempts that found nothing:\n- none\n' "$today" "$today" "$(git -C "$p" rev-parse --short HEAD)" "$blob" >> "$p/docs/plan.md"
+commit "$p" "Red: thin-gate, 1 findings"
+echo 'fixed = 1' >> "$p/src/web/w.py"; commit "$p" "the fix, outside the shared paths"
+skip "$p" delta; expect "fixes that touch none of red.delta_paths need no delta run" 0 "applies: Red skipped: no delta run"
+skip "$p" delta --write; expect "and the skip is recorded" 0 "recorded and committed"
+script "$p" red-status.sh --fresh; expect "the record is clear on the fixed finding" 0 "1 of 1 red findings resolved"
+echo 'k = 2' > "$p/src/core/kernel/k.py"; commit "$p" "a change to the shared kernel"
+script "$p" red-status.sh --fresh; expect "a change under red.delta_paths after the skip makes it stop counting" 1 "the delta run after the last run's fixes was skipped, and that no longer holds"
+skip "$p" delta; expect "and a delta run is due" 3 "a delta run is due (/serial-build:red --delta)"
+p2="$WORK/dl2"; project "$p2" "$cfg_off"
+skip "$p2" delta; expect "with no red.delta_paths, the delta rule is as before" 3 "no red.delta_paths"
+
+echo "-- a lane the gate does not touch is skipped"
+p="$WORK/ln"; project "$p" "$cfg_on"
+echo 'c = 2' > "$p/src/core/c.py"; commit "$p" "core only"
+skip "$p" lanes
+check "the untouched lane is named in the form red-file.sh --skipped takes, and the touched one is not" '[ "$code" = 0 ] && printf "%s" "$out" | grep -q "^web: the gate'"'"'s own commits since [0-9a-f]* touch none of its paths$" && ! printf "%s" "$out" | grep -q "^core:"' "$out"
+echo 'w = 2' > "$p/src/web/w.py"; commit "$p" "web too"
+skip "$p" lanes
+check "a lane the gate touches is not skipped" '[ "$code" = 0 ] && [ -z "$out" ]' "$out"
+p="$WORK/ln2"; project "$p" "$(printf '%s' "$cfg_on" | sed 's/"untouched_lanes":true/"untouched_lanes":false/')"
+echo 'c = 2' > "$p/src/core/c.py"; commit "$p" "core only"
+skip "$p" lanes; expect "with the threshold off, no lane is skipped" 3 "untouched_lanes is not on"
+
+echo "-- check-config"
+printf '%s' "$cfg_on" | sed 's/"clean_run_ends":true/"clean_run_ends":"yes","bogus":true/; s/"delta_paths":\["src\/core\/kernel\/\*\*"\]/"delta_paths":[]/' > "$WORK/bad.json"
+script "$WORK/nc" check-config.sh "$WORK/bad.json"
+check "check-config refuses a threshold that is not true or false, an unknown one, and an empty delta_paths" 'printf "%s" "$out" | grep -q "red.thresholds.clean_run_ends\\\" is \\\"yes\\\"" && printf "%s" "$out" | grep -q "unknown key \\\"bogus\\\"" && printf "%s" "$out" | grep -q "red.delta_paths\\\" is empty"' "$out"
+script "$WORK/nc" check-config.sh "$WORK/nc/.claude/serial-build.json"
+check "and describes the ones that are on" 'printf "%s" "$out" | grep -q "red threshold: a gate whose own commits touch no product code" && printf "%s" "$out" | grep -q "a delta run is due only when the fixes touch src/core/kernel/\*\*"' "$out"
+
+finish

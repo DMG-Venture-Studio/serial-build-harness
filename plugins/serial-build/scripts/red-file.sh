@@ -169,13 +169,28 @@ fi
 # Every attack of the plan's "Tried to break" list that this run owes must be named ([T3]) by one
 # of its findings or attempts, checked before anything is recorded, while the agent is still there
 # to add what it left out (when red-brief.sh numbered the list for this run). A top-up run owes the attacks no run has covered; a delta run owes
-# none, unless it follows a partial run, when it owes the list as a first run does.
+# none, unless it follows a partial run, when it owes the list as a first run does (only what that
+# run left unnamed, when it found nothing and the project's red.thresholds.clean_run_ends is on).
 owed=
 ntried=$(LC_ALL=C awk -f "$SB_SCRIPTS/red-record.awk" "$(sb_plan_view)" | awk -F '\t' '$1 == "TRIED" { print $2 + 0 }')
 if [ "${ntried:-0}" -gt 0 ] && [ -z "$leave" ] && [ -f "$(sb_state_dir)/red-numbered" ]; then
   case "$runkind" in
     " Top-up run.") owed=$(sh "$SB_SCRIPTS/red-status.sh" --uncovered "$SB_ROOT" 2>/dev/null | cut -f 1) ;;
-    " Delta run.") awk '/^Red run:/ { last = $0 } END { exit !(last ~ / Partial run\./) }' "$(sb_plan_view)" && owed=$(seq 1 "$ntried") ;;
+    " Delta run.")
+      if awk '/^Red run:/ { last = $0 } END { exit !(last ~ / Partial run\./) }' "$(sb_plan_view)"; then
+        owed=$(seq 1 "$ntried")
+        # After a clean run the project moved under (red.thresholds.clean_run_ends), the delta run
+        # attacks only what moved: it owes just the attacks that run did not name.
+        _rec=$(LC_ALL=C awk -f "$SB_SCRIPTS/red-record.awk" "$(sb_plan_view)")
+        _last=$(printf '%s\n' "$_rec" | awk -F '\t' '$1 == "RUN" { l = $0 } END { print l }')
+        if sb_red_threshold clean_run_ends && [ "$(printf '%s\n' "$_last" | cut -f 8)" = 0 ]; then
+          case "$(printf '%s\n' "$_last" | cut -f 9)" in
+            *" Code moved while it ran"*)
+              _cov=$(printf '%s\n' "$_rec" | awk -F '\t' -v r="$(printf '%s\n' "$_last" | cut -f 2)" '$1 == "COVER" && $2 == r { print $3 }' | tr ' ' '\n')
+              owed=$(seq 1 "$ntried" | while IFS= read -r t; do printf '%s\n' "$_cov" | grep -qx "$t" || printf '%s\n' "$t"; done) ;;
+          esac
+        fi
+      fi ;;
     *) owed=$(seq 1 "$ntried") ;;
   esac
 fi

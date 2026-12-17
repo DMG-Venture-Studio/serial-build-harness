@@ -1,0 +1,128 @@
+#!/bin/sh
+# red-skip.sh: the red lane's thresholds, which spare a red run that could find nothing. Each is
+# off unless the project's .claude/serial-build.json turns it on ("red.thresholds", and
+# "red.delta_paths"). "Product code" is every file the gate's diff holds outside docs/, the
+# generated files and red.test_paths, and, when every lane of red.lanes names its paths, under
+# one of them (lib.sh, sb_product_files).
+#
+#   red-skip.sh no-change [--write]   red.thresholds.no_product_change: no red run is recorded,
+#       and the gate's own commits since its plan was added (read the way short-lane.sh --diff
+#       reads them), with any uncommitted change, touch no product code. No red run is due.
+#   red-skip.sh clean-run [--write]   red.thresholds.clean_run_ends: the last run found nothing,
+#       and no product code differs now from the commit it was cut from. No further run is due,
+#       even when code moving while it ran filed it as a partial run. When product code did
+#       change, only a delta run on what moved is due, and it says so.
+#   red-skip.sh delta [--write]       red.delta_paths: the last run had findings, and nothing
+#       under red.delta_paths (the shared code other gates run through) differs from the commit
+#       it was cut from, so the fixes need no delta run.
+#   red-skip.sh auto                  for next-step.sh: writes the first of no-change and
+#       clean-run that applies.
+#   red-skip.sh lanes                 red.thresholds.untouched_lanes: each lane of red.lanes,
+#       after the first, whose paths the gate's own commits do not touch, as one
+#       "<lane>: <why>" line, the form red-file.sh --skipped takes. The first lane is never
+#       skipped: it holds every subprocess and timing attack.
+#
+# --write records the skip as a "Red skipped: ..." line at the end of the plan's Red section and
+# commits it, as "serial-build: red skipped". red-status.sh checks the reason of every such line
+# again each time it runs, so a skip stops counting once the code it rested on changes.
+#
+# Exit 0: it applies (and with --write, it is recorded). 3: it does not, with why. 1: an error.
+set -u
+SB_PLUGIN=$(cd "$(dirname "$0")/.." && pwd)
+. "$SB_PLUGIN/scripts/lib.sh"
+fail() { printf 'red-skip: %s\n' "$1" >&2; exit 1; }
+not() { printf 'red-skip: %s\n' "$1"; exit 3; }
+usage='usage: red-skip.sh no-change|clean-run|delta|auto [--write] | red-skip.sh lanes'
+kind=${1:-} write=
+case "${2:-}" in --write) write=1 ;; '') ;; *) fail "$usage" ;; esac
+[ "$kind" = auto ] && write=1
+case "$kind" in no-change|clean-run|delta|auto|lanes) ;; *) fail "$usage" ;; esac
+sb_load_config || fail "no usable .claude/serial-build.json here, so this is not a serial-build project"
+cd "$SB_ROOT" || exit 1
+git rev-parse -q --verify HEAD >/dev/null 2>&1 || fail "not a git repository with a commit"
+plan=$(sb_plan_file) plan_red=$(sb_red_file) planv=$(sb_plan_view)
+[ -f "$plan" ] || fail "no gate is in flight (no $plan)"
+records=$(LC_ALL=C awk -f "$SB_SCRIPTS/red-record.awk" "$planv")
+rows() { printf '%s\n' "$records" | awk -F '\t' -v k="$1" '$1 == k'; }
+runs=$(rows RUN | grep -c .)
+last=$(rows RUN | tail -n 1)
+lastline=$(printf '%s\n' "$last" | cut -f 9)
+short() { git rev-parse --short "$1" 2>/dev/null || printf '%s' "$1"; }
+list() { printf '%s\n' "$1" | awk 'NF && NR <= 5 { printf "%s%s", (NR > 1 ? ", " : ""), $0 } END { if (NR > 5) printf ", and %d more", NR - 5 }'; }
+# The commit the last run was cut from, when it names one git still has.
+cut=$(printf '%s\n' "$lastline" | sed -n 's/.* Cut from `\([0-9a-f]*\)`.*/\1/p')
+[ -n "$cut" ] && ! git cat-file -e "$cut^{commit}" 2>/dev/null && cut=
+
+no_change() {
+  sb_red_threshold no_product_change || { why="red.thresholds.no_product_change is not on"; return 1; }
+  [ "$runs" -eq 0 ] || { why="a red run is recorded already"; return 1; }
+  base=$(sb_plan_added)
+  [ -n "$base" ] || { why="the plan has never been committed, so there is no commit the gate started from"; return 1; }
+  moved=$(sb_red_gate_product "$base")
+  [ -z "$moved" ] || { why="the gate changed product code since $(short "$base"): $(list "$moved")"; return 1; }
+  line="Red skipped: no product change since \`$(short "$base")\`. The gate's own commits touch only docs, tests or generated files, so no red run is due."
+}
+clean_run() {
+  sb_red_threshold clean_run_ends || { why="red.thresholds.clean_run_ends is not on"; return 1; }
+  [ "$runs" -gt 0 ] || { why="no red run is recorded"; return 1; }
+  [ "$(printf '%s\n' "$last" | cut -f 8)" = 0 ] && [ "$(printf '%s\n' "$last" | cut -f 4)" = 0 ] || { why="the last red run had findings"; return 1; }
+  case "$lastline" in
+    *" Short run."*) why="the last red run was a short-lane run, on only what the gate added"; return 1 ;;
+    *" Partial run."*" Code moved while it ran"*) ;;
+    *" Partial run."*) why="the last red run was a partial run, on the slices finished then"; return 1 ;;
+  esac
+  [ -n "$cut" ] || { why="the last red run names no commit it was cut from"; return 1; }
+  moved=$(sb_red_moved "$cut")
+  [ -z "$moved" ] || { why="the last red run, cut from $(short "$cut"), found nothing, and product code changed since: $(list "$moved"); a delta run on what moved is due (/serial-build:red --delta)"; return 1; }
+  line="Red skipped: the last run, cut from \`$(short "$cut")\`, found nothing, and no product code has changed since, so no further run is due."
+}
+delta() {
+  sb_get "$SB_CFG" red.delta_paths.# >/dev/null 2>&1 || { why="the config has no red.delta_paths"; return 1; }
+  [ "$runs" -gt 0 ] || { why="no red run is recorded"; return 1; }
+  [ "$(printf '%s\n' "$last" | cut -f 8)" != 0 ] || { why="the last red run found nothing, so there are no fixes to run a delta on"; return 1; }
+  [ -n "$cut" ] || { why="the last red run names no commit it was cut from"; return 1; }
+  due=$(sb_red_delta_due "$cut")
+  [ -z "$due" ] || { why="the fixes since $(short "$cut") touch red.delta_paths: $(list "$due"); a delta run is due (/serial-build:red --delta)"; return 1; }
+  line="Red skipped: no delta run, since the fixes after the run cut from \`$(short "$cut")\` touch none of red.delta_paths."
+}
+
+if [ "$kind" = lanes ]; then
+  sb_red_threshold untouched_lanes || not "red.thresholds.untouched_lanes is not on"
+  base=$(sb_plan_added)
+  [ -n "$base" ] || not "the plan has never been committed, so there is no commit the gate started from"
+  touched=$(sb_red_gate_product "$base")
+  n=$(sb_count "$SB_CFG" red.lanes) i=1
+  while [ "$i" -lt "$n" ]; do
+    if sb_get "$SB_CFG" "red.lanes.$i.paths.#" >/dev/null 2>&1 && [ -z "$(printf '%s\n' "$touched" | sb_filter "$SB_CFG" "red.lanes.$i.paths")" ]; then
+      printf '%s: the gate'"'"'s own commits since %s touch none of its paths\n' "$(sb_get "$SB_CFG" "red.lanes.$i.name")" "$(short "$base")"
+    fi
+    i=$((i + 1))
+  done
+  exit 0
+fi
+
+why= line=
+case "$kind" in
+  no-change) no_change || not "$why" ;;
+  clean-run) clean_run || not "$why" ;;
+  delta) delta || not "$why" ;;
+  auto) no_change || { w1=$why; clean_run || not "$w1; $why"; } ;;
+esac
+if [ -z "$write" ]; then printf 'red-skip: applies: %s\n' "$line"; exit 0; fi
+
+# The record counts only as committed, so the line is committed alone, on a clean record.
+if [ -e "$plan_red" ] && { ! git diff --quiet HEAD -- "$plan_red" 2>/dev/null || [ -z "$(git ls-files -- "$plan_red")" ]; }; then
+  fail "$plan_red has uncommitted changes; commit or restore them first, so the skip is committed alone"
+fi
+if grep -q '^## Red[[:space:]]*$' "$plan_red" 2>/dev/null; then
+  awk -v add="$line" '
+    /^## Red[[:space:]]*$/ { inred = 1; print; next }
+    inred && /^## / { print add; print ""; inred = 0; done = 1 }
+    { print }
+    END { if (!done) { print ""; print add } }' "$plan_red" > "$plan_red.sb-tmp" && mv "$plan_red.sb-tmp" "$plan_red"
+else
+  { if [ -s "$plan_red" ]; then cat "$plan_red"; echo; fi; printf '## Red\n\n%s\n' "$line"; } > "$plan_red.sb-tmp" && mv "$plan_red.sb-tmp" "$plan_red"
+fi
+git add -- "$plan_red" && git commit -q -m "serial-build: red skipped" -- "$plan_red" || fail "could not commit the skip in $plan_red"
+printf 'red-skip: recorded and committed: %s\n' "$line"
+exit 0
