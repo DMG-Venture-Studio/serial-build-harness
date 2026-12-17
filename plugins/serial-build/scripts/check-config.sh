@@ -33,7 +33,7 @@ dn=$(sb_get "$cfg" driver.next) || dn=
 [ -n "$dn" ] && say "driver: asks \`$dn\` what is next, in place of next-step.sh, and gives each session only the run line it prints"
 # The driver's per-step model, its sessions' MCP servers, and the build's touched-tests command.
 for k in $(printf '%s\n' "$cfg" | sed -n 's/^driver\.\([A-Za-z_]*\).*/\1/p' | sort -u); do
-  case "$k" in next|models|mcp_config|touched_tests) ;; *) warn "\"driver\" has an unknown key \"$k\" (next, models, mcp_config, touched_tests), which is ignored" ;; esac
+  case "$k" in next|models|mcp_config|touched_tests|draft_ahead) ;; *) warn "\"driver\" has an unknown key \"$k\" (next, models, mcp_config, touched_tests, draft_ahead), which is ignored" ;; esac
 done
 if printf '%s\n' "$cfg" | grep -q '^driver\.models'; then
   if sb_get "$cfg" driver.models >/dev/null 2>&1 || printf '%s\n' "$cfg" | grep -q '^driver\.models\.[0-9#]'; then
@@ -63,6 +63,15 @@ if mc=$(sb_get "$cfg" driver.mcp_config); then
     else say "driver: its sessions load only the MCP servers in $mc: $(printf '%s\n' "$mflat" | sed -n 's/^mcpServers\.\([^.	]*\)[.	].*/\1/p' | sort -u | tr '\n' ' ' | sed 's/ $//'); not the project's .mcp.json, the plugins' or the claude.ai connectors"
     fi
   fi
+fi
+# How many plans the driver drafts ahead at once: measured, under a ceiling when one is set.
+if da=$(sb_get "$cfg" driver.draft_ahead); then
+  case "$da" in
+    0) say "driver: drafts no plan ahead (driver.draft_ahead is 0); a gate is drafted when it is next, or by the red lane's and the handoff's own draft of the next gate" ;;
+    auto) say "driver: drafts the plans of the next gates ahead in the background, as many at once as this machine's cores, its load and the fleet (main.safe_to_start) leave room for" ;;
+    *[!0-9]*|'') err "\"driver.draft_ahead\" is the most plans drafted ahead at once, a whole number (0 for none), or \"auto\"; it is \"$da\"" ;;
+    *) say "driver: drafts the plans of the next gates ahead in the background, at most $da at once, fewer when this machine's cores, its load or the fleet (main.safe_to_start) leave less room" ;;
+  esac
 fi
 if tt=$(sb_get "$cfg" driver.touched_tests); then
   case "$tt" in *[![:space:]]*) say "driver: a build session runs \`$tt\` after each task, and the full suite once when every task is ticked" ;;

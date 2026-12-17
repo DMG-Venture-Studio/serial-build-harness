@@ -27,6 +27,12 @@ report() (
     _g=$(git -C "$SB_ROOT" symbolic-ref -q --short HEAD); _g=${_g##*/draft-}
     printf 'serial-build: this is the worktree where the plan for %s is drafted ahead, outside the project. Its %s is the active gate'"'"'s; the work here is /serial-build:gate --draft %s, nothing else.\n' "$_g" "$(sb_plan_file "$_g")" "$_g"
     exit 0 ;;
+  # A worktree where the driver writes a one-line gate out ahead (draft-ahead.sh): its commit is
+  # brought into the project by the driver, so it is made here and pushed nowhere.
+  serial-build/intake-*|serial-build/*/intake-*)
+    _g=$(git -C "$SB_ROOT" symbolic-ref -q --short HEAD); _g=${_g##*/intake-}
+    printf 'serial-build: this is the worktree where the one-line gate %s is written out ahead, outside the project. The work here is /serial-build:intake writing out %s, committed on this branch and pushed nowhere; the driver brings the commit into the project.\n' "$_g" "$_g"
+    exit 0 ;;
   esac
   # Where the ledger is, when it is not where the skills' own words put it.
   if sb_files_layout; then

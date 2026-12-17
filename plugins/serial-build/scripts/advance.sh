@@ -93,6 +93,21 @@
 # standing order has no limit: the order runs until its gate ships or the owner is
 # needed, and the other stops above still bound it.
 #
+# Plans are pulled forward while the current gate builds (draft-ahead.sh). Before every step,
+# and before it stops, the driver starts the plans of the next gates drafting, each in its own
+# drafting worktree (plan-draft.sh start) and its own background headless session, as many at
+# once as this machine has room for: a core each, two kept for the driver's own step, no more than
+# its idle cores under the current load, no more than the fleet's main.safe_to_start when `fleet
+# status --json` gives one, and no more than "driver.draft_ahead" when the config sets it (0 is
+# off). The gates are the next ones in roadmap order with no plan and no draft (with "lanes" on,
+# those whose dependencies will be met soonest). When none is left, it writes the next one-line
+# Later gate out ahead the same way, one at a time, since writing a gate out changes the shared
+# roadmap; what that session commits is brought into the project between steps. These sessions
+# are never steps: they are not counted against --max-steps, and none of them approves anything.
+# A draft made ahead is approved as any other (the owner, a standing order, autonomy.plans), with
+# one review pass on what changed since it was cut. When the step is for a gate a session started
+# ahead is still drafting or writing out, the driver waits for it and asks again.
+#
 # A new file (untracked, not ignored) never stops the driver; it is handled by rule:
 #   - one in the project's inbox ("inbox" in the config) is left alone, and no
 #     session is asked about it;
@@ -163,6 +178,8 @@
 #                   owner's own values stand), and a build or commit session is told the limit.
 #   Every session it starts has SB_STEP (its step) and SB_GATE (its gate) in its environment,
 #   so a project's own write guard can tell the steps apart.
+#   SB_DRAFT_AHEAD  the most plans drafted ahead at once, in place of "driver.draft_ahead"; 0 for
+#                   none (see draft-ahead.sh, which also reads SB_FLEET).
 #   SB_NOTIFY       "github" to comment the question on the gate's open GitHub issue, or
 #                   a command run with sh when the driver stops for the owner,
 #                   with SB_GATE, SB_STEP, and SB_ASK in its environment (for
@@ -740,9 +757,25 @@ while :; do
     printf 'advance: stopped for the owner: %s left the roadmap without shipping, so the standing order to build until it is over. Third-party spend recorded under it: $%s. Give a new order naming a gate that is in the roadmap.\n' "$SB_ORDER_GATE" "$(total)"
     notify "$SB_ORDER_GATE left the roadmap without shipping, so the standing order is over; name the gate to build until now."; exit 2
   fi
+  # Plans pulled forward (draft-ahead.sh): what the sessions started ahead in the background have
+  # finished is taken in first (a saved draft reported, a gate written out brought into the
+  # project), so the ledger is asked about the project as it now stands.
+  [ -n "$SB_NEXT" ] || [ -n "$dry" ] || sh "$SB_PLUGIN/scripts/draft-ahead.sh" land
   if [ -n "$SB_NEXT" ]; then state=$(sh -c "$SB_NEXT" 2>&1); code=$?
   else state=$(sh "$SB_PLUGIN/scripts/next-step.sh" "$SB_ROOT" 2>&1); code=$?; fi
   gate=$(field gate) step=$(field step) why=$(field why) ask=$(field ask)
+  # Then the plans of the next gates are drafted ahead, as many at once as this machine has room
+  # for, whatever this step is and whether or not the driver stops at it: the gate this step is for
+  # is left to it, and no gate is written out ahead while this step writes one out.
+  if [ -z "$SB_NEXT" ] && [ "$code" -ne 1 ] && [ "${max:-1}" != 0 ]; then
+    sh "$SB_PLUGIN/scripts/draft-ahead.sh" launch --except "${gate:--}" $([ "$step" != intake ] || echo --no-intake) ${dry:+--dry-run}
+  fi
+  # A draft or a write-out this step would wait on, or do again, already runs ahead: wait for it,
+  # then ask again.
+  if [ -z "$SB_NEXT" ] && [ -z "$dry" ] && { [ "$step" = wait ] || [ "$step" = intake ] || [ "$step" = draft ]; } \
+      && sh "$SB_PLUGIN/scripts/draft-ahead.sh" wait "$gate"; then
+    continue
+  fi
   case $code in
     0) ;;
     2) printf 'advance: stopped for the owner at %s (%s): %s\n%s\nHow: %s\n%s' "$step" "$gate" "$why" "$ask" "$(field run)" "$(held_tail)"

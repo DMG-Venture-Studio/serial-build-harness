@@ -67,6 +67,12 @@ the active one:
    branch with the commit it was reviewed against. Never call ExitPlanMode or ask the owner; end
    with one line naming the gate and the review result.
 
+The driver drafts ahead on its own as well, and not only gate N+1: around every step it starts
+the next gates with no plan and no draft, several at once as this machine has room for
+(`draft-ahead.sh`, under `driver.draft_ahead`), each a session like the one above. A gate that
+is still one line of a Later list is written out ahead first, one at a time, through
+`/serial-build:intake` in a worktree of its own. None of these approves anything.
+
 The owner approves a draft only when this skill takes it, as above, in the same sitting as gate
 N's demo or right after, or through their standing order (below).
 
