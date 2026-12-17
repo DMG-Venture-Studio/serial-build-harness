@@ -106,6 +106,21 @@
 #     active plan's Proof block still runs a test file the command runs, which
 #     the plan must drop before that file is deleted.
 #
+#   ship-gate.sh --replace-proof <gate-slug> --old "<cmd>" [--old "<cmd>"]... --new "<cmd>" --decision <slug> --owner-said "<words>"
+#     Replaces one or more commands of a shipped gate's Proof block with one new
+#     command, where the first old one stood: several single-file test runs
+#     merged into one call, or a slow check swapped for a cheaper one that
+#     proves the same. Refuses unless: the entry is as ship-gate wrote it; every
+#     old command is in its Proof block; the new one is not there already; every
+#     old command passes now (a failing proof is a regression, never a
+#     replacement), and so does the new one; a committed decision record
+#     docs/decisions/*-<slug>.md says why, and names every test file under
+#     red.test_paths the old commands run that the new one does not name; and
+#     the owner's words are given. Files the old entry under the decision
+#     sources, adds a "Replaced:" line citing the record and the owner's words,
+#     writes the entry's new checksum, and commits as
+#     "serial-build: replace proof <gate-slug>".
+#
 # The owner's acceptance and demotions are their acts; this script only records
 # them. Pass words they actually said, never a paraphrase. Run from the project root.
 set -u
@@ -308,6 +323,98 @@ if [ "${1:-}" = --stage-demo ]; then
     printf '%s\n' "$canon"
     echo "ship-gate: warning: the stage's demo is recorded, but the canon check above fails; fix the docs it names (the record itself is done and must not be repeated)."
   fi
+  exit 0
+fi
+
+if [ "${1:-}" = --replace-proof ]; then
+  rp_usage='usage: ship-gate.sh --replace-proof <gate-slug> --old "<proof command>" [--old "<proof command>"]... --new "<command>" --decision <decision-slug> --owner-said "<the owner'"'"'s words, verbatim>"'
+  slug=${2:-}; [ -n "$slug" ] || refuse "$rp_usage"
+  shift 2
+  olds= new= dec= said=
+  while [ $# -gt 0 ]; do
+    [ -n "${2:-}" ] || refuse "$rp_usage"
+    case "$1" in
+      --old) olds="$olds$2
+" ;;
+      --new) [ -z "$new" ] || refuse "one --new command replaces the old ones; give it once"; new=$2 ;;
+      --decision) dec=$2 ;;
+      --owner-said) said=$2 ;;
+      *) refuse "$rp_usage" ;;
+    esac
+    shift 2
+  done
+  [ -n "$olds" ] && [ -n "$new" ] && [ -n "$dec" ] && [ -n "$said" ] || refuse "$rp_usage"
+  case "$olds$new" in *"$(printf '\r')"*) refuse "a command holds a carriage return" ;; esac
+  [ -f "$donev" ] && grep -qx "## $slug" "$donev" || refuse "$done has no entry \"## $slug\""
+  record=$(ls docs/decisions/[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]-"$dec".md 2>/dev/null | head -n 1)
+  [ -n "$record" ] || refuse "no decision record docs/decisions/<date>-$dec.md; a proof is replaced only for a reason the owner can read, so record the decision first (through /serial-build:intake)"
+  git ls-files --error-unmatch -- "$record" >/dev/null 2>&1 && git diff --quiet HEAD -- "$record" \
+    || refuse "$record is not committed as it stands; a replacement cites a record the history holds"
+  entry=$(awk -v h="## $slug" '
+    $0 == h { on = 1; print; next }
+    on && /^<!-- ship-gate [0-9-]+ -->$/ { exit }
+    on && !NF { held = held "\n"; next }
+    on { printf "%s%s\n", held, $0; held = "" }' "$donev")
+  sum=$(awk -v h="## $slug" '$0 == h { on = 1; next } on && /^<!-- ship-gate [0-9-]+ -->$/ { print $3; exit } on && /^## / { exit }' "$donev")
+  [ -n "$sum" ] && [ "$(printf '%s\n' "$entry" | cksum | awk '{print $1 "-" $2}')" = "$sum" ] \
+    || refuse "the done entry $slug is not as ship-gate.sh wrote it, so no proof of it is replaced; that is the owner's call"
+  proof=$(printf '%s\n' "$entry" | awk '/^Proof:/ { on = 1; next } on && /^    / { print substr($0, 5); next } on && NF { exit }')
+  olds=$(printf '%s' "$olds" | awk 'NF && !seen[$0]++')
+  printf '%s\n' "$olds" | while IFS= read -r c; do
+    printf '%s\n' "$proof" | grep -qxF -- "$c" || { printf 'ship-gate: the Proof block of %s has no command "%s"; give each exactly as listed\n' "$slug" "$c" >&2; exit 1; }
+  done || exit 1
+  if printf '%s\n' "$proof" | grep -qxF -- "$new" && ! printf '%s\n' "$olds" | grep -qxF -- "$new"; then
+    refuse "\"$new\" is in the Proof block of $slug already; retire the old commands instead (--retire-proof)"
+  fi
+  # A red test the old commands run and the new one does not name is named in the record.
+  if sb_load_config && [ "$(sb_count "$SB_CFG" red.test_paths)" -gt 0 ]; then
+    set -f
+    for w in $olds; do
+      w=${w%%::*}
+      [ -f "$w" ] || continue
+      printf '%s\n' "$w" | sb_filter "$SB_CFG" red.test_paths | grep -q . || continue
+      named=
+      for nw in $new; do [ "${nw%%::*}" = "$w" ] && named=1; done
+      [ -n "$named" ] || grep -qF -- "$w" "$record" \
+        || refuse "the old commands run the test $w, which \"$new\" does not name, and $record does not name it either; say in the record what runs it now"
+    done
+    set +f
+  fi
+  hold_proofs
+  failed=$(printf '%s\n' "$olds" | while IFS= read -r c; do (sh -c "$c") > /dev/null 2>&1 < /dev/null || printf '%s\n' "$c"; done)
+  if [ -n "$failed" ]; then
+    sb_proof_release
+    refuse "\"$(printf '%s\n' "$failed" | head -n 1)\" fails now, so $slug has regressed; a failing proof is never replaced. Move the gate back with: ship-gate.sh --regress $slug --failed \"<the failing output>\""
+  fi
+  rout=$(mktemp "${TMPDIR:-/tmp}/sb-replace-out.XXXXXX") || exit 1
+  if ! (sh -c "$new") > "$rout" 2>&1 < /dev/null; then
+    sb_proof_release
+    why=$(tail -n 3 "$rout" | tr '\n' ' '); rm -f "$rout"
+    refuse "the new command \"$new\" fails now, so it replaces nothing: $why"
+  fi
+  rm -f "$rout"
+  sb_proof_release
+  newf=$(mktemp "${TMPDIR:-/tmp}/sb-replace.XXXXXX") || exit 1
+  home=$(sb_done_file "$slug")
+  trap 'rm -f "$newf" "$home.sb-tmp"' EXIT
+  oldlist=$(printf '%s\n' "$olds" | awk '{ printf "%s`%s`", (NR > 1 ? ", " : ""), $0 }')
+  printf '%s\n' "$entry" | OLDS=$olds NEW=$new SAID=$said awk -v add="Replaced: $oldlist in the proof with \`$new\`. See \`$dec\`. The owner said: " '
+    BEGIN { add = add "\"" ENVIRON["SAID"] "\""; n = split(ENVIRON["OLDS"], o, "\n"); for (i = 1; i <= n; i++) if (o[i] != "") old["    " o[i]] = 1 }
+    /^Proof:/ { on = 1 } on && ($0 in old) { if (!put_new) { print "    " ENVIRON["NEW"]; put_new = 1 }; next } on && NF && !/^    / && !/^Proof:/ { on = 0 }
+    /^Accepted: / && !put { print add; print ""; put = 1 }
+    { print }' > "$newf"
+  newsum=$(cksum < "$newf" | awk '{print $1 "-" $2}')
+  src="replaced-$slug-$today" k=1
+  while [ -e "docs/decisions/sources/$src.md" ]; do k=$((k + 1)); src="replaced-$slug-$today-$k"; done
+  mkdir -p docs/decisions/sources
+  printf '# Source: proofs of %s replaced\n\nRecorded %s by ship-gate.sh --replace-proof. Replaced: %s with `%s`. Why: See `%s`. The done entry as it stood, verbatim.\n\n---\n\n%s\n' "$slug" "$today" "$oldlist" "$new" "$dec" "$entry" > "docs/decisions/sources/$src.md"
+  awk -v h="## $slug" -v f="$newf" -v mark="<!-- ship-gate $newsum -->" '
+    $0 == h { while ((getline l < f) > 0) print l; print ""; print mark; skip = 1; next }
+    skip && /^<!-- ship-gate [0-9-]+ -->$/ { skip = 0; next }
+    !skip' "$home" > "$home.sb-tmp" && mv "$home.sb-tmp" "$home"
+  git add -- "$home" "docs/decisions/sources/$src.md" && git commit -q -m "serial-build: replace proof $slug" -- "$home" "docs/decisions/sources/$src.md" \
+    || refuse "the entry is rewritten but could not be committed; commit $home and the source yourself"
+  echo "ship-gate: in $slug's proof, $oldlist replaced with \`$new\` (See \`$dec\`); the old entry is filed as the decision source $src."
   exit 0
 fi
 

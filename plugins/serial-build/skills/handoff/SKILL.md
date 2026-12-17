@@ -60,6 +60,13 @@ red finding's test is retired only where the record says what still runs it. It 
 last proof and a proof that fails now: a failing proof is a regression, never a retirement. It
 commits the change itself.
 
+Proofs that can run cheaper as one (several single-file test runs merged into one call, or a slow
+check swapped for a cheaper one that proves the same) are replaced the same way, on the owner's
+call and a committed record:
+`sh "${CLAUDE_PLUGIN_ROOT}/scripts/ship-gate.sh" --replace-proof <gate-slug> --old "<command>" [--old "<command>"]... --new "<command>" --decision <slug> --owner-said "<their words, verbatim>"`.
+Every old command and the new one must pass now, and the record must name each red test the old
+commands run that the new one does not. It commits the change itself.
+
 ## 2. The red lane's verdict
 
 If `docs/plan.md` exists, run `sh "${CLAUDE_PLUGIN_ROOT}/scripts/red-status.sh"` and quote its
