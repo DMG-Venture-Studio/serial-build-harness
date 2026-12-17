@@ -1720,6 +1720,21 @@ expect "an order names a gate in the roadmap" 1 "not a gate in docs/roadmap.md"
 drive "$do_" --until first-gate --max-steps 0
 expect "an order with no budget is given: it pre-approves no third-party spend, and never limits Claude sessions" 1 "no third-party spend pre-approved"
 script "$do_" advance.sh --stop-order
+# A budget of 0 pre-approves nothing, like no budget; it is not a budget already reached. A
+# standing order under "spend_usd": 0 stopped before its first step ("stopped at the budget:
+# $0 ... of $0"), because 0 >= 0 read as exhausted.
+dz="$WORK/dz"; fresh "$dz"
+printf '{"version":1,"owner":{"name":"Ada"},"red":{"test_paths":["tests/**"]},"standing":{"spend_usd":0}}\n' > "$dz/.claude/serial-build.json"
+commit "$dz" "standing spend 0"; : > "$FAKE_LOG"
+drive "$dz" --until first-gate --max-steps 1
+check "an order under standing.spend_usd 0 runs its first step: \$0 pre-approves no spend, it is not a budget already reached" '! printf "%s" "$out" | grep -q "stopped at the budget" && [ "$(grep -c "^-p " "$FAKE_LOG")" -eq 1 ] && printf "%s" "$out" | grep -q "no third-party spend pre-approved"' "$out$(cat "$FAKE_LOG")"
+script "$dz" advance.sh --stop-order; : > "$FAKE_LOG"
+drive "$dz" --budget 0.00 --max-steps 1
+check "a plain run with --budget 0.00 runs its step too" '! printf "%s" "$out" | grep -q "stopped at the budget" && [ "$(grep -c "^-p " "$FAKE_LOG")" -eq 1 ]' "$out"
+script "$dz" check-config.sh
+check "check-config reads spend_usd 0 as no pre-approved spend, not as a budget" 'printf "%s" "$out" | grep -q "pre-approves no third-party spend, the same as leaving the key out"' "$out"
+hook "$dz" session-start.sh '{"session_id":"z1","source":"startup"}'
+check "session start offers no \"spend up to \$0\"" '! printf "%s" "$out" | grep -q "spend up to"' "$out"
 adv --dry-run advise
 expect "advise reaching the driver says it is the skill's mode and runs nothing, not a usage error" 1 "it writes advice and runs nothing"
 git -C "$do_" checkout -q -- .claude/serial-build.json
