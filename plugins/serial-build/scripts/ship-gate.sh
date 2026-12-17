@@ -629,7 +629,7 @@ fi
 # A red test is pinned only until its gate ships: from here on each is an ordinary test.
 sh "$SB_SCRIPTS/red-pins.sh" release "$slug"
 # The held changes are in the done entry now, where the owner reads them.
-[ -z "$unread" ] || rm -f "$hold"
+[ -z "$unread" ] || rm -f "$hold" "$hold.base"
 # The recorded pass was this plan's; the next gate's proofs are its own.
 rm -f "$(sb_proofs_record)"
 # The red task is the red lane's, and its record is what just let the gate ship.

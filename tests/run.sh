@@ -1562,6 +1562,7 @@ if [ -n "${FAKE_COST:-}" ]; then exec 3>&1 >> "$FAKE_LOG.out" 2>&1; trap 'printf
 elif [ -n "${FAKE_JSON:-}" ]; then trap 'printf "%s\n" "$FAKE_JSON"' EXIT
 else trap 'printf "{\"type\":\"result\",\"total_cost_usd\":0}\n"' EXIT; fi
 [ -z "${FAKE_ENVLOG:-}" ] || echo "step=${SB_STEP:-} gate=${SB_GATE:-}" >> "$FAKE_ENVLOG"
+case "$prompt" in "Hold review for gate"*) echo "${FAKE_HOLD:-Hold review: clear}"; exit 0 ;; esac
 case "${FAKE_MODE:-}" in idle) exit 0 ;; fail) echo "the model was unreachable"; exit 1 ;; esac
 case "${FAKE_MODE:-}:$prompt" in
   nodraft:*) exit 0 ;;
@@ -2191,6 +2192,20 @@ expect "and nothing more runs until the owner has read it" 2 "nothing runs yet: 
 check "(no session was started)" '[ "$(grep -c "^-p " "$FAKE_LOG")" -eq 1 ]' "$(cat "$FAKE_LOG")"
 script "$ah" check-config.sh
 check "the config check says what the list holds" '[ "$code" = 0 ] && printf "%s" "$out" | grep -q "autonomy.hold: a build.s or commit.s change to a file matching one of these stops the driver.*project-spec.toml .claude/rules/\*\*"' "$out"
+# "autonomy.hold_review": "agent": the adversarial reviewer clears a hold, or leaves it for the owner.
+ah4="$WORK/ah4"; ah_project "$ah4" ',"hold":["project-spec.toml",".claude/rules/**"],"hold_review":"agent"'
+export FAKE_MODE=spec; drive "$ah4" --max-steps 2; unset FAKE_MODE
+check "under hold_review a held change is put to the adversarial reviewer, which clears it, and the driver goes on" 'printf "%s" "$out" | grep -q "the hold is put to the adversarial reviewer" && printf "%s" "$out" | grep -q "the adversarial reviewer cleared the hold; the owner was not asked" && ! printf "%s" "$out" | grep -q "nothing more runs until they have read it" && grep -q "^-p Hold review for gate first-gate" "$FAKE_LOG" && [ "$(grep -c "^-p " "$FAKE_LOG")" -ge 3 ]' "$out"
+check "(the clearing is listed, with its log)" 'printf "%s" "$out" | grep -q "every clearing is listed in .*hold-reviews.tsv"' "$out"
+ah5="$WORK/ah5"; ah_project "$ah5" ',"hold":["project-spec.toml"],"hold_review":"agent"'
+export FAKE_MODE=spec FAKE_HOLD="Hold review: owner: it adds the noun guest, which the project does not have"; drive "$ah5" --max-steps 2; unset FAKE_MODE FAKE_HOLD
+expect "a review that names a new noun leaves the hold for the owner, and the driver stops" 2 "it adds the noun guest"
+check "(it says the hold stands, and runs nothing after the review)" 'printf "%s" "$out" | grep -q "did not clear the hold" && [ "$(grep -c "^-p " "$FAKE_LOG")" -eq 2 ]' "$(cat "$FAKE_LOG")"
+script "$ah4" check-config.sh
+check "the config check says what hold_review clears and what it does not" 'printf "%s" "$out" | grep -q "autonomy.hold_review: a driver session.s change to what only the owner decides is put to the adversarial reviewer"' "$out"
+printf '{"version":1,"owner":{"name":"Ada"},"review":{"passes":0},"red":{"test_paths":["tests/**"]}}\n' > "$WORK/rp-bad.json"
+script "$ah4" check-config.sh "$WORK/rp-bad.json"
+check "review.passes must be 1 or more" '[ "$code" = 1 ] && printf "%s" "$out" | grep -q "\"review.passes\" is \"0\""' "$out"
 ah3="$WORK/ah3"; ah_project "$ah3" ',"hold":["project-spec.toml"]'
 sed 's/^- \[ \] Refuse an empty name\./- [x] Refuse an empty name./' "$ah3/docs/plan.md" > "$WORK/ah3p" && cp "$WORK/ah3p" "$ah3/docs/plan.md"; commit "$ah3" "built"; : > "$FAKE_LOG"
 export FAKE_MODE=redspec FAKE_ENVLOG="$WORK/envlog"; : > "$FAKE_ENVLOG"; drive "$ah3" --max-steps 1; unset FAKE_MODE
