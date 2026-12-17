@@ -80,6 +80,13 @@ p="$WORK/nc4"; project "$p" "$cfg_on"
 echo 'c = 2' > "$p/src/core/c.py"; commit "$p" "product code"
 skip "$p" no-change; expect "a gate that changed product code gets its red run" 3 "the gate changed product code since"
 
+p="$WORK/nc5"; project "$p" "$(printf '%s' "$cfg_on" | sed 's|"generated":\[{"path":"src/gen/\*\*"}\]|"generated":[{"path":"src/gen/**"},{"path":"uv.lock"}]|')"
+echo 'pinned = 2' > "$p/uv.lock"; commit "$p" "a dependency bump"
+skip "$p" no-change; expect "a lock file is product code though the project lists it as generated: a dependency bump gets its red run" 3 "the gate changed product code since"
+p="$WORK/nc6"; project "$p" "$(printf '%s' "$cfg_on" | sed 's|"thresholds"|"product_generated":["src/gen/schema.py"],"thresholds"|')"
+echo 's = 1' > "$p/src/gen/schema.py"; commit "$p" "a generated schema"
+skip "$p" no-change; expect "and so is a generated file red.product_generated names" 3 "src/gen/schema.py"
+
 echo "-- a clean run ends the loop"
 p="$WORK/cr"; project "$p" "$cfg_on"
 echo 'c = 2' > "$p/src/core/c.py"; commit "$p" "build"
@@ -134,6 +141,10 @@ check "the untouched lane is named in the form red-file.sh --skipped takes, and 
 echo 'w = 2' > "$p/src/web/w.py"; commit "$p" "web too"
 skip "$p" lanes
 check "a lane the gate touches is not skipped" '[ "$code" = 0 ] && [ -z "$out" ]' "$out"
+p="$WORK/ln3"; project "$p" "$cfg_on"
+echo 'c = 2' > "$p/src/core/c.py"; echo 'pinned = 2' > "$p/package-lock.json"; commit "$p" "core and a dependency bump"
+skip "$p" lanes
+check "a lock file no lane's paths hold reaches every lane, so none is skipped" '[ "$code" = 0 ] && [ -z "$out" ]' "$out"
 p="$WORK/ln2"; project "$p" "$(printf '%s' "$cfg_on" | sed 's/"untouched_lanes":true/"untouched_lanes":false/')"
 echo 'c = 2' > "$p/src/core/c.py"; commit "$p" "core only"
 skip "$p" lanes; expect "with the threshold off, no lane is skipped" 3 "untouched_lanes is not on"

@@ -6,7 +6,8 @@
 # one of them (lib.sh, sb_product_files).
 #
 #   red-skip.sh no-change [--write]   red.thresholds.no_product_change: no red run is recorded,
-#       and the gate's own commits since its plan was added (read the way short-lane.sh --diff
+#       and the gate's own commits (a lock file, or what red.product_generated names, counting
+#       as product code though generated) since its plan was added (read the way short-lane.sh --diff
 #       reads them), with any uncommitted change, touch no product code. No red run is due.
 #   red-skip.sh clean-run [--write]   red.thresholds.clean_run_ends: the last run found nothing,
 #       and no product code differs now from the commit it was cut from. No further run is due,
@@ -20,7 +21,8 @@
 #   red-skip.sh lanes                 red.thresholds.untouched_lanes: each lane of red.lanes,
 #       after the first, whose paths the gate's own commits do not touch, as one
 #       "<lane>: <why>" line, the form red-file.sh --skipped takes. The first lane is never
-#       skipped: it holds every subprocess and timing attack.
+#       skipped: it holds every subprocess and timing attack. None is skipped when the gate
+#       touches product code no lane's paths hold (a lock file: lib.sh sb_product_generated).
 #
 # --write records the skip as a "Red skipped: ..." line at the end of the plan's Red section and
 # commits it, as "serial-build: red skipped". red-status.sh checks the reason of every such line
@@ -91,7 +93,18 @@ if [ "$kind" = lanes ]; then
   base=$(sb_plan_added)
   [ -n "$base" ] || not "the plan has never been committed, so there is no commit the gate started from"
   touched=$(sb_red_gate_product "$base")
-  n=$(sb_count "$SB_CFG" red.lanes) i=1
+  n=$(sb_count "$SB_CFG" red.lanes) i=0 inlanes=
+  # A product file no lane's paths hold (a lock file, say) reaches every lane: none is skipped.
+  while [ "$i" -lt "$n" ]; do
+    if sb_get "$SB_CFG" "red.lanes.$i.paths.#" >/dev/null 2>&1; then
+      inlanes="$inlanes$(printf '%s\n' "$touched" | sb_filter "$SB_CFG" "red.lanes.$i.paths")
+"
+    else inlanes="$inlanes$touched
+"; fi
+    i=$((i + 1))
+  done
+  printf '%s\n' "$touched" | while IFS= read -r f; do [ -z "$f" ] || printf '%s\n' "$inlanes" | grep -qxF -- "$f" || exit 1; done || exit 0
+  i=1
   while [ "$i" -lt "$n" ]; do
     if sb_get "$SB_CFG" "red.lanes.$i.paths.#" >/dev/null 2>&1 && [ -z "$(printf '%s\n' "$touched" | sb_filter "$SB_CFG" "red.lanes.$i.paths")" ]; then
       printf '%s: the gate'"'"'s own commits since %s touch none of its paths\n' "$(sb_get "$SB_CFG" "red.lanes.$i.name")" "$(short "$base")"
