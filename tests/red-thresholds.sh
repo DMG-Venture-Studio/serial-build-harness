@@ -149,6 +149,30 @@ p="$WORK/ln2"; project "$p" "$(printf '%s' "$cfg_on" | sed 's/"untouched_lanes":
 echo 'c = 2' > "$p/src/core/c.py"; commit "$p" "core only"
 skip "$p" lanes; expect "with the threshold off, no lane is skipped" 3 "untouched_lanes is not on"
 
+echo "-- files outside the project folder (red.outside_paths)"
+r="$WORK/os"; rm -rf "$r"; project "$r/pipeline" "$(printf '%s' "$cfg_on" | sed 's|"thresholds"|"outside_paths":["../.railway/**"],"thresholds"|')"
+rm -rf "$r/pipeline/.git"; (cd "$r" && git init -q && mkdir .railway && echo 'svc = 1' > .railway/railway.ts && git add -A && git -c user.name=t -c user.email=t@t commit -qm scope)
+echo 'svc = 2' > "$r/.railway/railway.ts"; (cd "$r" && git -c user.name=t -c user.email=t@t commit -qam "a deploy definition")
+skip "$r/pipeline" no-change; expect "a deploy definition outside the project that red.outside_paths names is product code: no skip" 3 "../.railway/railway.ts"
+echo 'n = 1' > "$r/NOTES.md"; (cd "$r" && git checkout -q HEAD~1 -- .railway/railway.ts && git add -A && git -c user.name=t -c user.email=t@t commit -qm "notes only, and the definition put back")
+skip "$r/pipeline" no-change; expect "a file outside the project that it does not name changes nothing" 0 "no product change since"
+r2="$WORK/os2"; rm -rf "$r2"; project "$r2/pipeline" "$cfg_on"
+rm -rf "$r2/pipeline/.git"; (cd "$r2" && git init -q && mkdir .railway && echo 'svc = 1' > .railway/railway.ts && git add -A && git -c user.name=t -c user.email=t@t commit -qm scope)
+echo 'svc = 2' > "$r2/.railway/railway.ts"; (cd "$r2" && git -c user.name=t -c user.email=t@t commit -qam "a deploy definition")
+skip "$r2/pipeline" no-change; expect "without red.outside_paths, files outside the project are not looked at, as before" 0 "no product change since"
+
+script "$r/pipeline" check-config.sh
+check "the config check names the outside paths" 'printf "%s" "$out" | grep -q "files outside the project folder that count as its product code: ../.railway/\*\*"' "$out"
+printf '{"version":1,"owner":{"name":"Ada"},"red":{"test_paths":["tests/**"],"outside_paths":[".railway/**"]}}\n' > "$WORK/op-bad.json"
+script "$r/pipeline" check-config.sh "$WORK/op-bad.json"
+check "an outside path must start with ../" '[ "$code" = 1 ] && printf "%s" "$out" | grep -q "starting with ../"' "$out"
+
+echo "-- a shipped gate's stale plan"
+p="$WORK/st"; project "$p" "$(printf '%s' "$cfg_on" | sed 's|"version":1,|"version":1,"ledger":{"layout":"files"},|')"
+mkdir -p "$p/docs/plan" "$p/docs/done"; git -C "$p" mv docs/plan.md docs/plan/thin-gate.md; echo "## thin-gate" > "$p/docs/done/thin-gate.md"; commit "$p" "shipped, and a stale plan merged back"
+skip "$p" auto; expect "a plan beside its gate's done entry is a stale copy: nothing is skipped or written for it" 1 "thin-gate has shipped (docs/done/thin-gate.md)"
+check "and no red record is written" '[ ! -e "$p/docs/plan/thin-gate.red.md" ]' "$(ls "$p/docs/plan")"
+
 echo "-- check-config"
 printf '%s' "$cfg_on" | sed 's/"clean_run_ends":true/"clean_run_ends":"yes","bogus":true/; s/"delta_paths":\["src\/core\/kernel\/\*\*"\]/"delta_paths":[]/' > "$WORK/bad.json"
 script "$WORK/nc" check-config.sh "$WORK/bad.json"

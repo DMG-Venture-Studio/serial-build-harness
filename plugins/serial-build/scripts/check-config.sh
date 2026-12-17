@@ -232,6 +232,17 @@ for k in $(printf '%s\n' "$cfg" | sed -n 's/^red\.thresholds\.\([A-Za-z_]*\).*/\
     *) err "\"red.thresholds\" has an unknown key \"$k\" (no_product_change, clean_run_ends, untouched_lanes)" ;;
   esac
 done
+if sb_get "$cfg" red.outside_paths >/dev/null 2>&1 && ! sb_get "$cfg" red.outside_paths.# >/dev/null 2>&1; then
+  err "\"red.outside_paths\" must be a list of path patterns"
+elif [ "$(sb_count "$cfg" red.outside_paths)" -gt 0 ]; then
+  _oi=0 _on=$(sb_count "$cfg" red.outside_paths)
+  while [ "$_oi" -lt "$_on" ]; do
+    _ov=$(sb_get "$cfg" "red.outside_paths.$_oi" 2>/dev/null) || _ov=
+    case "$_ov" in ../*) ;; *) err "\"red.outside_paths\" names \"$_ov\": each is a pattern outside the project folder, relative to it, starting with ../ (such as \"../.railway/**\")" ;; esac
+    _oi=$((_oi + 1))
+  done
+  say "red threshold: files outside the project folder that count as its product code: $(k=0; while [ "$k" -lt "$_on" ]; do printf '%s ' "$(sb_get "$cfg" "red.outside_paths.$k")"; k=$((k + 1)); done)"
+fi
 if sb_get "$cfg" red.product_generated >/dev/null 2>&1 && ! sb_get "$cfg" red.product_generated.# >/dev/null 2>&1; then
   err "\"red.product_generated\" must be a list of path patterns"
 elif [ "$(sb_count "$cfg" red.product_generated)" -gt 0 ]; then
