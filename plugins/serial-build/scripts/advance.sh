@@ -161,6 +161,8 @@
 #                   tool may run a command in the foreground up to an hour, and up to this less
 #                   ten minutes when it asks (BASH_DEFAULT_TIMEOUT_MS, BASH_MAX_TIMEOUT_MS; the
 #                   owner's own values stand), and a build or commit session is told the limit.
+#   Every session it starts has SB_STEP (its step) and SB_GATE (its gate) in its environment,
+#   so a project's own write guard can tell the steps apart.
 #   SB_NOTIFY       "github" to comment the question on the gate's open GitHub issue, or
 #                   a command run with sh when the driver stops for the owner,
 #                   with SB_GATE, SB_STEP, and SB_ASK in its environment (for
@@ -361,6 +363,8 @@ owner_state() {
   # plugin cannot read, say); a command that does not answer adds nothing.
   [ -z "$SB_NEXT" ] || sh -c "$SB_NEXT"' "$@"' sb owner-state 2>/dev/null | grep "$TAB"
 }
+# held_state: one "name<TAB>checksum" line per file "autonomy.hold" names, as it stands now.
+held_state() { sb_auto_hold | while IFS= read -r _f; do printf '%s\t%s\n' "$_f" "$(sb_sum "$_f")"; done; }
 # The plan's top block as owner_state names it, and the two names a build's change to it is
 # held under: what a build may adjust in its own approved plan (held for acceptance), and what it
 # may not (stops everything).
@@ -576,7 +580,10 @@ run_step() {
   log="$logs/$stamp-$n-$step.log"
   _model=$(step_model) _mcp=$(step_mcp)
   # shellcheck disable=SC2086
+  # The session knows its step and gate (SB_STEP, SB_GATE), so a project's own write guard can
+  # tell a build from an acceptance.
   (cd "$1" && set -f \
+    && SB_STEP=$step SB_GATE=$gate && export SB_STEP SB_GATE \
     && export BASH_DEFAULT_TIMEOUT_MS="${BASH_DEFAULT_TIMEOUT_MS:-$((bash_default * 1000))}" BASH_MAX_TIMEOUT_MS="${BASH_MAX_TIMEOUT_MS:-$((bash_max * 1000))}" \
     && set -- ${SB_CLAUDE_ARGS:-} -p "$2" \
     && { has_arg --output-format || set -- "$@" --output-format json; } \
@@ -781,8 +788,11 @@ $proofs_note}")
     exit 0
   fi
   printf 'advance: step %s: %s for %s (%s)\n' "$n" "$step" "$gate" "$why"
-  before= top_before= order_before= open_before= plan_before=
+  before= top_before= order_before= open_before= plan_before= held_before= held_only=
   plan_names
+  # What "autonomy.hold" names is checked around every step, not only builds and commits: an
+  # acceptance, a red fix round or an intake that changes one is held as a build would be.
+  held_before=$(held_state)
   case "${SB_NEXT:+own}$step" in
     # Under the project's own command the step names are its own: every session is checked.
     own*|build|commit) before=$(owner_state); open_before=$(cat "$(sb_open_view)" 2>/dev/null); plan_before=$(plan_top) ;;
@@ -815,8 +825,11 @@ $proofs_note}")
     top_after=$(owner_state | grep -F "$PLAN_TOP")
     [ "$top_after" = "$top_before" ] || before=$top_before
   fi
+  if [ -z "$before" ] && [ -n "$held_before$(held_state)" ] && [ "$held_before" != "$(held_state)" ]; then
+    held_only=1 before=$held_before
+  fi
   if [ -n "$before" ]; then
-    decided=$(owner_changes "$before" "$(owner_state)")
+    if [ -n "$held_only" ]; then decided=$(owner_changes "$before" "$(held_state)"); else decided=$(owner_changes "$before" "$(owner_state)"); fi
     if [ -n "$decided" ]; then
       mkdir -p "${hold%/*}" 2>/dev/null
       # Each change is held as one of three kinds: hard (stops everything), unplanned, or planned

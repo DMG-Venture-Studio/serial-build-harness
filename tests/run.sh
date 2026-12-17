@@ -750,6 +750,49 @@ expect "asking again on the same tree answers from memory" 1 "not re-run"
 script "$rf" red-status.sh --fresh
 case "$out" in *"not re-run"*) no "--fresh re-runs" "$out" ;; *) ok "--fresh re-runs" ;; esac
 
+echo "-- the listed attacks are numbered, and a run is held to the ones it owes (0.25.0)"
+rt="$WORK/rt"; cp -R "$rf" "$rt"; git -C "$rt" reset -q --hard
+printf '# rt-gate\n\nAcceptance: Ada can say it refuses an empty statement.\n\nProof:\n\n    sh tests/check.sh\n\nTried to break (the red lane attempts at least these):\n- an empty statement\n- a broken neighbour\n- a huge file\n' > "$rt/docs/plan.md"
+commit "$rt" "Plan: rt-gate"
+script "$rt" red-guard.sh snapshot
+script "$rt" red-brief.sh --out "$WORK/rtb"
+check "the brief numbers each listed attack and says the report must name each" 'grep -q "^- \[T1\] an empty statement$" "$WORK/rtb/brief.md" && grep -q "^- \[T3\] a huge file$" "$WORK/rtb/brief.md" && grep -q "The plan lists 3 attacks, numbered T1 to T3" "$WORK/rtb/brief.md"' "$(sed -n "/Your minimum/,/## /p" "$WORK/rtb/brief.md")"
+check "and the report form shows where the number goes" 'grep -q "^- \[T<n>\] <attack>: <what you ran>" "$WORK/rtb/brief.md"'
+printf '## Findings\nFindings: none\n\n## Attempts that found nothing\n- [T1] an empty statement: ran it, refused.\n- [T2, T3] a broken neighbour and a huge file: both refused.\n- an extra: past the list, nothing.\n' > "$WORK/rt-ok.md"
+printf '## Findings\nFindings: none\n\n## Attempts that found nothing\n- [T1] an empty statement: ran it, refused.\n- an empty file, a header only, a BOM: all refused.\n- a fourth thing: nothing.\n- a fifth thing: nothing.\n' > "$WORK/rt-short.md"
+script "$rt" red-file.sh --output "$WORK/rt-short.md"
+expect "a report that names no attempt for an owed listed attack is refused, however many lines it has" 1 "names no finding or attempt for 2 of the 3 attacks"
+check "it names each missing attack with its text, says to ask the same agent, and recorded nothing" 'printf "%s" "$out" | grep -q "\[T2\] a broken neighbour" && printf "%s" "$out" | grep -q "\[T3\] a huge file" && printf "%s" "$out" | grep -q "which is still there" && ! grep -q "^## Red" "$rt/docs/plan.md"' "$out"
+script "$rt" red-file.sh --output "$WORK/rt-ok.md"
+expect "a report that names every one, one line for two included, is filed" 0 "Red run: $today, 3 attempts, 0 findings"
+script "$rt" red-status.sh --record
+check "the record is counted by attack" '[ "$code" = 0 ]' "$out"
+git -C "$rt" add -A >/dev/null; commit "$rt" "Red: rt-gate"
+# A second plan state: the attack list grows, so the record leaves one uncovered.
+sed 's/^- a huge file$/- a huge file\n- a locked file/' "$rt/docs/plan.md" | awk '{ gsub(/\\n/, "\n"); print }' > "$WORK/rtp" && cp "$WORK/rtp" "$rt/docs/plan.md"; commit "$rt" "Plan: one more attack"
+script "$rt" red-status.sh --fresh
+expect "a record that names no attempt for a listed attack is not credible, and says which and what to run" 1 "1 of the 4 attacks on the plan's Tried to break list are named by no finding or attempt ([T<n>]) of the last run, with a partial run before it and top-up runs after: T4; a top-up run"
+script "$rt" red-status.sh --uncovered
+check "--uncovered prints the attacks left, for the brief" '[ "$out" = "$(printf "4\ta locked file")" ]' "$out"
+script "$rt" next-step.sh
+check "the driver's step says which attacks are left and runs a top-up" 'printf "%s" "$out" | grep -q "^why: the gate is built, and the red record leaves listed attacks unattempted: 1 of the 4 attacks" && printf "%s" "$out" | grep -qx "run: /serial-build:red --top-up"' "$out"
+script "$rt" red-guard.sh snapshot
+script "$rt" red-brief.sh --out "$WORK/rtt" --top-up
+check "a top-up brief lists only the attacks left" 'grep -q "^- \[T4\] a locked file$" "$WORK/rtt/brief.md" && ! grep -q "^- \[T1\]" "$WORK/rtt/brief.md" && grep -q "A top-up run" "$WORK/rtt/brief.md"' "$(cat "$WORK/rtt/brief.md" | head -60)"
+printf '## Findings\nFindings: none\n\n## Attempts that found nothing\n- [T1] again: nothing.\n' > "$WORK/rt-t1.md"
+script "$rt" red-file.sh --output "$WORK/rt-t1.md" --top-up
+expect "a top-up report is held to the attacks left, not the ones done" 1 "for 1 of the 1 attacks this run owes"
+printf '## Findings\nFindings: none\n\n## Attempts that found nothing\n- [T4] a locked file: refused.\n' > "$WORK/rt-t4.md"
+script "$rt" red-file.sh --output "$WORK/rt-t4.md" --top-up
+expect "and filed once it names them, marked as a top-up" 0 "Top-up run."
+git -C "$rt" add -A >/dev/null; commit "$rt" "Red: rt-gate, top-up"
+script "$rt" red-status.sh --fresh
+expect "the top-up counts with the run before it, and the record is clear" 0 "credible red run(s), no findings"
+script "$rt" red-guard.sh snapshot
+script "$rt" red-brief.sh --out "$WORK/rtt2" --top-up
+expect "with nothing left, a top-up brief is refused" 1 "a top-up run has nothing to attempt"
+script "$rt" red-guard.sh abort
+
 echo "-- red-pack: a generated context pack per lane (issue 3)"
 mkdir -p "$rf/tests" && printf 'import pytest\n\n@pytest.fixture\ndef statement():\n    return []\n\ndef helper_x():\n    pass\n' > "$rf/tests/conftest.py"
 mkdir -p "$rf/src/web" && echo 'route = 1' > "$rf/src/web/routes.py" && echo 'parse = 1' >> "$rf/src/tally/core.py"
@@ -865,7 +908,7 @@ check "Supporting: none adds no second attack step (review)" '! grep -q "^2. The
 awk '/^Acceptance: / { print "Acceptance: Ada can say it refuses"; print "an empty statement."; next } /^- an empty statement$/ { print "- an empty statement,"; print "  wrapped onto a second line"; next } /^- the consistency check/ { print "- the consistency check: the next gate"; print "  deploys with it"; next } { print }' "$WORK/p1" > "$rf/docs/plan.md"
 script "$rf" red-brief.sh --out "$WORK/rbw" --no-clone
 check "a wrapped acceptance sentence reaches the brief whole, on one line (issue 24)" 'grep -q "^Acceptance: Ada can say it refuses an empty statement.$" "$WORK/rbw/brief.md"'
-check "a wrapped bullet reaches the brief whole, and so do the bullets after it" 'grep -q "^  wrapped onto a second line" "$WORK/rbw/brief.md" && grep -q "^- a broken neighbour" "$WORK/rbw/brief.md" && grep -q "^  deploys with it" "$WORK/rbw/brief.md"' "$(cat "$WORK/rbw/brief.md")"
+check "a wrapped bullet reaches the brief whole, and so do the bullets after it" 'grep -q "^  wrapped onto a second line" "$WORK/rbw/brief.md" && grep -q "^- \[T2\] a broken neighbour" "$WORK/rbw/brief.md" && grep -q "^  deploys with it" "$WORK/rbw/brief.md"' "$(cat "$WORK/rbw/brief.md")"
 check "a wrapped bullet does not end the count of the Tried to break list" '[ "$(LC_ALL=C awk -f "$S/red-record.awk" "$rf/docs/plan.md" | awk -F "\t" "\$1 == \"TRIED\" { print \$2 }")" = 2 ]'
 cp "$WORK/p1" "$rf/docs/plan.md"
 script "$rf" red-brief.sh --out "$WORK/rb" --no-clone --delta
@@ -983,7 +1026,7 @@ cp "$WORK/plan.keep" "$rf/docs/plan.md"
 { awk '/^## Red$/ { exit } { print }' "$WORK/plan.keep"
   printf '## Red\n\nRed run: 2026-10-25, 1 attempts, 0 findings. Source: `red-rf-gate-%s`. Partial run.\n\nAttempts that found nothing:\n- an empty statement: refused.\n' "$today"; } > "$rf/docs/plan.md"
 script "$rf" red-brief.sh --out "$WORK/rb" --no-clone --delta
-check "after a partial run the delta brief attacks everything built since, with the list (review)" 'grep -q "The run before handoff, after a partial run" "$WORK/rb/brief.md" && ! grep -q "regressions only" "$WORK/rb/brief.md" && grep -q "^- a broken neighbour" "$WORK/rb/brief.md"'
+check "after a partial run the delta brief attacks everything built since, with the list (review)" 'grep -q "The run before handoff, after a partial run" "$WORK/rb/brief.md" && ! grep -q "regressions only" "$WORK/rb/brief.md" && grep -q "^- \[T2\] a broken neighbour" "$WORK/rb/brief.md"'
 cp "$WORK/plan.keep" "$rf/docs/plan.md"
 
 echo "-- nothing in the project voids a run: it is filed, and what moved is named (item 10)"
@@ -1518,6 +1561,7 @@ if [ -n "${FAKE_COST:-}" ]; then exec 3>&1 >> "$FAKE_LOG.out" 2>&1; trap 'printf
 # Otherwise it reports nothing spent, as a real session reports its cost, after its own output.
 elif [ -n "${FAKE_JSON:-}" ]; then trap 'printf "%s\n" "$FAKE_JSON"' EXIT
 else trap 'printf "{\"type\":\"result\",\"total_cost_usd\":0}\n"' EXIT; fi
+[ -z "${FAKE_ENVLOG:-}" ] || echo "step=${SB_STEP:-} gate=${SB_GATE:-}" >> "$FAKE_ENVLOG"
 case "${FAKE_MODE:-}" in idle) exit 0 ;; fail) echo "the model was unreachable"; exit 1 ;; esac
 case "${FAKE_MODE:-}:$prompt" in
   nodraft:*) exit 0 ;;
@@ -1527,6 +1571,8 @@ case "${FAKE_MODE:-}:$prompt" in
   ownstage:/own-red*) sed 's/^Acceptance: .*/Acceptance: Ada reads it./' docs/roadmap/one.md > r.tmp && mv r.tmp docs/roadmap/one.md && echo demo > tools/state && git add -A && git commit -qm "own red, moving the bar"; exit 0 ;;
   own:/own-red*) echo demo > tools/state && git add -A && git commit -qm "own red"; exit 0 ;;
   hang:*) sleep 30; exit 0 ;;
+  redspec:/serial-build:red*)
+    echo 'nouns = ["greeting", "guest"]' > project-spec.toml; git add -A && git commit -qm "red, and a new noun"; exit 0 ;;
   spec:*"unticked tasks"*)
     awk '!d && /^- \[ \]/ && !/serial-build:red/ { sub(/\[ \]/, "[x]"); d = 1 } { print }' docs/plan.md > p.tmp && mv p.tmp docs/plan.md
     echo 'nouns = ["greeting", "guest"]' > project-spec.toml; echo "A guest may be greeted." >> .claude/rules/words.md
@@ -2145,6 +2191,13 @@ expect "and nothing more runs until the owner has read it" 2 "nothing runs yet: 
 check "(no session was started)" '[ "$(grep -c "^-p " "$FAKE_LOG")" -eq 1 ]' "$(cat "$FAKE_LOG")"
 script "$ah" check-config.sh
 check "the config check says what the list holds" '[ "$code" = 0 ] && printf "%s" "$out" | grep -q "autonomy.hold: a build.s or commit.s change to a file matching one of these stops the driver.*project-spec.toml .claude/rules/\*\*"' "$out"
+ah3="$WORK/ah3"; ah_project "$ah3" ',"hold":["project-spec.toml"]'
+sed 's/^- \[ \] Refuse an empty name\./- [x] Refuse an empty name./' "$ah3/docs/plan.md" > "$WORK/ah3p" && cp "$WORK/ah3p" "$ah3/docs/plan.md"; commit "$ah3" "built"; : > "$FAKE_LOG"
+export FAKE_MODE=redspec FAKE_ENVLOG="$WORK/envlog"; : > "$FAKE_ENVLOG"; drive "$ah3" --max-steps 1; unset FAKE_MODE
+check "every session is told its step and gate (SB_STEP, SB_GATE)" 'grep -qx "step=red gate=first-gate" "$FAKE_ENVLOG"' "$(cat "$FAKE_ENVLOG")"
+unset FAKE_ENVLOG
+expect "a held file changed by a step other than a build (here the red lane) stops the driver too" 2 "changed what only the owner decides"
+check "(it names only that file)" 'printf "%s" "$out" | grep -q "^project-spec.toml (the project" && ! printf "%s" "$out" | grep -q "^docs/roadmap.md"' "$out"
 ah2="$WORK/ah2"; ah_project "$ah2" ''
 export FAKE_MODE=spec; drive "$ah2" --max-steps 1; unset FAKE_MODE
 check "with no such list the same build is not held, as before" '! printf "%s" "$out" | grep -q "changed what only the owner decides"' "$out"

@@ -350,7 +350,7 @@ plan "short (5 files, every one allowed)" "agent (short lane)" "new sources/b.ya
 script "$rf" red-guard.sh snapshot
 script "$rf" red-brief.sh --short --out "$WORK/rb4"
 expect "(the short brief cuts the breaker's clone as any brief does)" 0 "the agent works in"
-printf '## Findings\n- none\n\n## Attempts that found nothing\n- a source with no rows: refused, naming the source.\n\n## Files written\n- none\n' > "$WORK/agent.md"
+printf '## Findings\n- none\n\n## Attempts that found nothing\n- [T1] a source with no rows: refused, naming the source.\n\n## Files written\n- none\n' > "$WORK/agent.md"
 script "$rf" red-file.sh --output "$WORK/agent.md" --short
 expect "the run is filed as a short run" 0 "0 findings. Source: \`red-add-source-$(date +%Y-%m-%d)\`. Short run. Cut from"
 script "$rf" red-status.sh --record

@@ -141,7 +141,7 @@ case "$mode" in
     ;;
   abort)
     drop_clones
-    rm -f "$snap"
+    rm -f "$snap" "$state/red-numbered"
     echo "red-guard: the red run is dropped, and its clones with it; take a new snapshot before the next run."
     ;;
   verify)

@@ -55,13 +55,15 @@ set -u
 SB_PLUGIN=$(cd "$(dirname "$0")/.." && pwd)
 . "$SB_PLUGIN/scripts/lib.sh"
 refuse() { printf 'red-file: %s\n' "$1" >&2; exit 1; }
-outputs= cost= runkind= skipped=
-usage='usage: red-file.sh --output FILE [--output FILE]... [--skipped "<lane>: <why>"]... [--cost "<text>"] [--delta | --partial | --short]'
+outputs= cost= runkind= skipped= leave=
+usage='usage: red-file.sh --output FILE [--output FILE]... [--skipped "<lane>: <why>"]... [--cost "<text>"] [--delta | --partial | --short | --top-up] [--leave-uncovered]'
 while [ $# -gt 0 ]; do
   case "$1" in
     --delta) runkind=" Delta run." ;;
     --partial) runkind=" Partial run." ;;
     --short) runkind=" Short run." ;;
+    --top-up) runkind=" Top-up run." ;;
+    --leave-uncovered) leave=1 ;;
     --output) [ -f "${2:-}" ] || refuse "--output needs a file holding the agent's response"; outputs="$outputs$2
 "; shift ;;
     --worktree) refuse "--worktree is gone: the agents work in clones red-guard.sh cut, and every clone of this run is imported without being named. $usage" ;;
@@ -162,6 +164,32 @@ unread=$(printf '%s\n' "$rows" | awk -F '\t' '$1 == "U" { print "  " $2 }')
 if [ -n "$unread" ]; then
   printf 'red-file: these lines look like findings (a heading or line naming red-<slug>, or a Reproduce: command) but are not in the form "- red-<slug>: <what>. Kind: <class>. Test: <path>. Reproduce: `<command>`." directly under "## Findings", so nothing was done (the run is still out, its clones kept):\n%s\nAsk the agent to restate its findings in the form agents/red-breaker.md gives, save that response, and run red-file.sh again with it.\n' "$unread" >&2
   exit 1
+fi
+
+# Every attack of the plan's "Tried to break" list that this run owes must be named ([T3]) by one
+# of its findings or attempts, checked before anything is recorded, while the agent is still there
+# to add what it left out (when red-brief.sh numbered the list for this run). A top-up run owes the attacks no run has covered; a delta run owes
+# none, unless it follows a partial run, when it owes the list as a first run does.
+owed=
+ntried=$(LC_ALL=C awk -f "$SB_SCRIPTS/red-record.awk" "$(sb_plan_view)" | awk -F '\t' '$1 == "TRIED" { print $2 + 0 }')
+if [ "${ntried:-0}" -gt 0 ] && [ -z "$leave" ] && [ -f "$(sb_state_dir)/red-numbered" ]; then
+  case "$runkind" in
+    " Top-up run.") owed=$(sh "$SB_SCRIPTS/red-status.sh" --uncovered "$SB_ROOT" 2>/dev/null | cut -f 1) ;;
+    " Delta run.") awk '/^Red run:/ { last = $0 } END { exit !(last ~ / Partial run\./) }' "$(sb_plan_view)" && owed=$(seq 1 "$ntried") ;;
+    *) owed=$(seq 1 "$ntried") ;;
+  esac
+fi
+if [ -n "$owed" ]; then
+  named=$(printf '%s\n' "$rows" | awk -F '\t' '$1 == "F" || $1 == "A"' | LC_ALL=C awk '
+    { s = $0; while (match(s, /\[ *T[0-9]+( *[,;&] *(and +)?T?[0-9]+)* *\]/)) { t = substr(s, RSTART + 1, RLENGTH - 2); s = substr(s, RSTART + RLENGTH); gsub(/[^0-9]+/, " ", t); n = split(t, w, " "); for (i = 1; i <= n; i++) if (w[i] != "") print w[i] + 0 } }' | sort -un)
+  missing=$(printf '%s\n' "$owed" | while IFS= read -r t; do [ -n "$t" ] || continue; printf '%s\n' "$named" | grep -qx "$t" || printf 'T%s\n' "$t"; done)
+  if [ -n "$missing" ]; then
+    _items=$(LC_ALL=C awk -f "$SB_SCRIPTS/red-record.awk" "$(sb_plan_view)" | awk -F '\t' '$1 == "TITEM"')
+    printf 'red-file: the report names no finding or attempt for %s of the %s attacks this run owes on the plan'"'"'s Tried to break list; nothing was recorded:\n%s\nAsk the agent, which is still there, to attempt each and add one line per attack under "## Attempts that found nothing" (or a finding), starting with its number, as "- [T4] <what you ran>, <what happened>". Then run red-file.sh again. Only if the agent cannot be reached, file it as it is with --leave-uncovered; the next run is then a top-up of what is left.\n' \
+      "$(printf '%s\n' "$missing" | grep -c .)" "$(printf '%s\n' "$owed" | grep -c .)" \
+      "$(printf '%s\n' "$missing" | while IFS= read -r t; do printf '%s\n' "$_items" | awk -F '\t' -v n="${t#T}" '$2 == n { printf "  [T%s] %s\n", $2, $3 }'; done)" >&2
+    exit 1
+  fi
 fi
 
 # 2: where the project stands against the commit the run attacked. Never a void.
@@ -306,7 +334,7 @@ else
   { if [ -s "$plan_red" ]; then cat "$plan_red"; echo; fi; printf '## Red\n\n'; cat "$plan_red.sb-add"; } > "$plan_red.sb-tmp" && mv "$plan_red.sb-tmp" "$plan_red"
 fi
 planv=$(sb_plan_view)
-rm -f "$voids" "$state/red-snapshot"
+rm -f "$voids" "$state/red-snapshot" "$state/red-numbered"
 printf 'red-file: filed the raw output as `%s` and recorded this run in %s (not committed):\n\n' "$src" "$plan_red"
 cat "$plan_red.sb-add"
 tried=$(LC_ALL=C awk -f "$SB_SCRIPTS/red-record.awk" "$planv" | awk -F '\t' '$1 == "TRIED" { print $2 }')

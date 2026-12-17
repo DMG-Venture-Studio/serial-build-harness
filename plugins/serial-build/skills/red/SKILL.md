@@ -118,7 +118,7 @@ committed. A finding whose test fails only because of what moved is not a findin
 Generate the brief; never type it. From the project root:
 
 ```
-sh "${CLAUDE_PLUGIN_ROOT}/scripts/red-brief.sh" --out "<a folder outside the project>" [--lane <name>] [--delta | --partial "<finished slices>" | --short] [--quarantine <folder>]
+sh "${CLAUDE_PLUGIN_ROOT}/scripts/red-brief.sh" --out "<a folder outside the project>" [--lane <name>] [--delta | --partial "<finished slices>" | --short | --top-up] [--quarantine <folder>]
 ```
 
 Use the session's scratch or temp folder for `--out`, so nothing of the run is written into the
@@ -201,7 +201,16 @@ sh "${CLAUDE_PLUGIN_ROOT}/scripts/red-file.sh" --output <response file> --cost "
 - `--cost` is the duration and token count the harness reported for the agent, so the done entry
   states what the red lane really cost.
 - `--delta` for a delta run, `--partial` for a partial run, `--short` for a short-lane gate's one
-  run, so the run line says which.
+  run, `--top-up` for a top-up run, so the run line says which.
+- When it refuses a report that names no attempt for some of the plan's listed attacks (`[T4]`),
+  do not start a new run: send the same agent the list red-file.sh printed, have it attempt each
+  and add one line per attack, and file again. Pass `--leave-uncovered` only when the agent
+  cannot be reached; the next run is then a top-up.
+
+**A top-up run.** When `next-step.sh` names `/serial-build:red --top-up` (or `$ARGUMENTS` holds
+`--top-up`), the record covers every listed attack but a few, which it names. Brief one breaker
+with `red-brief.sh --top-up` (its minimum is only those attacks) and file it with
+`red-file.sh --top-up`. It counts with the run before it; it is not a fix round.
 - `--skipped "<lane>: <why>"` for each lane of `red.lanes` this run did not brief (step 3); the
   run line names it and the filed source says why. Fewer outputs than lanes is otherwise fine.
 

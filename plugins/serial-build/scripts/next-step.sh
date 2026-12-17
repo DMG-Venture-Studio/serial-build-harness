@@ -460,6 +460,7 @@ if [ -f "$plan" ]; then
     # The red lane's own stopping rule: two fix rounds that still found failures
     # are the owner's choice, never a third round (the count red-file.sh makes).
     deltas=$(awk '/^Red run:/ {
+        if ($0 ~ / Top-up run\./) next
         if ($0 ~ / Partial run\./) { n = 0; afterpartial = 1; next }
         if ($0 !~ / Delta run\./) { n = 0; afterpartial = 0; next }
         if ($0 !~ / 0 findings\./ && !afterpartial) n++
@@ -472,6 +473,14 @@ if [ -f "$plan" ]; then
     if [ "$lane" = short ]; then
       say red no "the gate is built and the red lane's record is not clear; its plan puts it in the short lane, and its diff is still short, so the red lane is one run on what the gate added" "/serial-build:red --short"
     fi
+    # A record short only of listed attacks gets a run of only those, and the step says which.
+    _rs=$(sh "$SB_PLUGIN/scripts/red-status.sh" "$SB_ROOT" 2>/dev/null | sed -n 's/^  //p')
+    _cov=$(printf '%s\n' "$_rs" | grep 'a top-up run (/serial-build:red --top-up) attempts only those' | sed 's/; a top-up run .*//')
+    if [ -n "$_cov" ] && [ "$(printf '%s\n' "$_rs" | grep -c .)" -eq 1 ]; then
+      say red no "the gate is built, and the red record leaves listed attacks unattempted: $_cov; a top-up run attempts only those, and counts with the run before it" "/serial-build:red --top-up"
+    fi
+    _cnt=$(printf '%s\n' "$_rs" | grep "attempts on the plan's Tried to break list (the most is" | head -n 1)
+    [ -z "$_cnt" ] || say red no "the gate is built and the red lane's record is not clear: $_cnt$promoted" "/serial-build:red"
     say red no "the gate is built and the red lane's record is not clear$promoted" "/serial-build:red"
   fi
   # "Demo by: agent", read loosely ("**Demo by:** agent"): the gate has no demo and is accepted

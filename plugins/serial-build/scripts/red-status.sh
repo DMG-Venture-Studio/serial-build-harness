@@ -27,7 +27,12 @@
 # findings add up to at least N; it has exactly F findings; and its raw output is
 # filed under docs/decisions/sources/<slug>.md. At least one run must declare at
 # least as many attempts as the plan's "Tried to break" list has bullets; a run
-# marked "Partial run." counts together with the run after it.
+# marked "Partial run." counts together with the run after it. Once a run names
+# the listed attacks it carried out ([T3], as red-brief.sh numbers them), the
+# record counts by attack instead: every one must be named by a finding or an
+# attempt of the last run, with a partial run before it and the top-up runs
+# ("Top-up run.", only the attacks left) after (lib.sh sb_red_uncovered).
+# --uncovered prints the attacks not covered yet, for red-brief.sh --top-up.
 #
 # A finding is resolved only when all hold: its test file exists with the content
 # recorded (the latest re-pin's blob, else the finding's: the pin, which holds
@@ -48,12 +53,12 @@
 # --record checks only that the record is well formed, on the uncommitted plan,
 # so a drafted Red run can be fixed before its first commit; after that, any
 # change to a run reopens its findings.
-# Usage: red-status.sh [--fresh | --record] [project root, default: the working directory]
+# Usage: red-status.sh [--fresh | --record | --uncovered] [project root, default: the working directory]
 set -u
 SB_PLUGIN=$(cd "$(dirname "$0")/.." && pwd)
 . "$SB_PLUGIN/scripts/lib.sh"
-fresh= record=
-case "${1:-}" in --fresh) fresh=1; shift ;; --record) record=1; fresh=1; shift ;; esac
+fresh= record= uncov=
+case "${1:-}" in --fresh) fresh=1; shift ;; --record) record=1; fresh=1; shift ;; --uncovered) uncov=1; fresh=1; shift ;; esac
 root=${1:-$(sb_project_root)}
 cd "$root" || exit 1
 SB_ROOT=$(pwd)
@@ -82,6 +87,8 @@ fi
 gate=$(sb_active_gate)
 records=$(LC_ALL=C awk -f "$SB_SCRIPTS/red-record.awk" "$planv")
 rows() { printf '%s\n' "$records" | awk -F '\t' -v k="$1" '$1 == k'; }
+# --uncovered: the listed attacks no run has covered yet, "<n><TAB><text>" each, for a top-up run.
+if [ -n "$uncov" ]; then printf '%s\n' "$records" | sb_red_uncovered; exit 0; fi
 
 problems=
 tried=$(rows TRIED | cut -f 2)
@@ -129,8 +136,14 @@ if [ "$(sb_lane < "$plan")" != short ] && rows RUN | tail -n 1 | grep -q ' Short
   problems="${problems}the last red run was a short-lane run, on only the files the gate added, and the gate is no longer in the short lane ($(sb_lane_words < "$plan")); the full red lane has not run on it
 "
 fi
-[ "$most" -ge "${tried:-0}" ] || problems="${problems}no run (or partial run with the run after it) declares at least the $tried attempts on the plan's Tried to break list (the most is $most)
+uncovered=$(printf '%s\n' "$records" | sb_red_uncovered)
+if [ -z "$(rows COVER)" ]; then
+  [ "$most" -ge "${tried:-0}" ] || problems="${problems}no run (or partial run with the run after it) declares at least the $tried attempts on the plan's Tried to break list (the most is $most)
 "
+elif [ -n "$uncovered" ]; then
+  problems="${problems}$(printf '%s\n' "$uncovered" | grep -c .) of the $tried attacks on the plan's Tried to break list are named by no finding or attempt ([T<n>]) of the last run, with a partial run before it and top-up runs after: $(printf '%s\n' "$uncovered" | awk -F '\t' '{ printf "%sT%s", (NR > 1 ? ", " : ""), $1 }'); a top-up run (/serial-build:red --top-up) attempts only those
+"
+fi
 [ -n "$(rows ORPHAN)" ] && problems="${problems}a red finding sits above the first \"Red run:\" line
 "
 if [ -n "$problems" ]; then
