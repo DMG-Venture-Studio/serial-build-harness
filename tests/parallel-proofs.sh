@@ -246,6 +246,21 @@ check "auto runs as many at once as the fleet has lanes free, not this Mac's idl
 script "$p" check-config.sh
 check "check-config names the runner" 'printf "%s" "$out" | grep -q "proofs.runner: each proof command runs as: sh $WORK/runner.sh -- sh -c"' "$out"
 
+echo "-- proofs.runner: fleet giving up waiting for room is retried, not a failed proof"
+p="$WORK/retry"; project "$p"
+printf '{"version":1,"owner":{"name":"Ada"},"red":{"test_paths":["tests/**"]},"proofs":{"jobs":"auto","runner":"sh %s/busy.sh --"}}\n' "$WORK" > "$p/.claude/serial-build.json"
+# The runner gives up once (exit 120, fleet's error line), then runs the proof.
+printf 'shift; if [ ! -f "%s/gave-up" ]; then : > "%s/gave-up"; echo "fleet: FLEET-ERROR 120 no-room: gave up waiting" >&2; exit 120; fi; exec "$@"\n' "$WORK" "$WORK" > "$WORK/busy.sh"
+printf '#!/bin/sh\necho "{\\"lanes_for_new_caller\\": {\\"share\\": 2}, \\"totals\\": {\\"lanes_free\\": 9}}"\n' > "$WORK/bin/share2"; chmod +x "$WORK/bin/share2"
+done_slots "$p" 2; reset_slots; PEERS=1; rm -f "$WORK/gave-up"
+SB_PROOF_FLEET_BACKOFF=0 SB_FLEET="$WORK/bin/share2" script "$p" run-proofs.sh
+expect "the run passes after the retry" 0 "pass: two-gate: sh tests/slot.sh s2"
+check "the runner gave up first, and the proof passed all the same: it was handed over again" '[ -f "$WORK/gave-up" ] && [ "$code" = 0 ]' "$out"
+check "auto takes the fleet's share for a new caller over its free lanes" 'printf "%s" "$out" | grep -q "through proofs.runner (2: the fleet.s free lanes)"' "$out"
+printf 'shift; echo "fleet: FLEET-ERROR 120 no-room: gave up waiting" >&2; exit 120\n' > "$WORK/busy.sh"
+SB_PROOF_FLEET_TRIES=1 SB_PROOF_FLEET_BACKOFF=0 SB_FLEET="$WORK/bin/share2" script "$p" run-proofs.sh
+check "a fleet that keeps giving up fails the proof once the retries are spent" '[ "$code" = 1 ] && printf "%s" "$out" | grep -q "FAIL: one-gate: sh tests/slot.sh s1"' "$out"
+
 echo "-- check-config"
 p="$WORK/auto"
 cfg "$p" '"auto"'; script "$p" check-config.sh

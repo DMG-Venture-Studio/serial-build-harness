@@ -163,16 +163,33 @@ fleet_unsafe() {
   kill "$_fk" 2>/dev/null; wait "$_fk" 2>/dev/null
   _fs=$(sb_flatten < "$_ff" 2>/dev/null) || _fs=
   rm -f "$_ff"
-  fleet_free=$(sb_get "$_fs" totals.lanes_free 2>/dev/null) || fleet_free=
-  [ "$(sb_get "$_fs" main.safe_to_start 2>/dev/null)" = false ]
+  # lanes_for_new_caller.share and main_mac.safe (mac-fleet's load guard), else the older
+  # totals.lanes_free and main.safe_to_start.
+  fleet_free=$(sb_get "$_fs" lanes_for_new_caller.share 2>/dev/null) || fleet_free=$(sb_get "$_fs" totals.lanes_free 2>/dev/null) || fleet_free=
+  _fsafe=$(sb_get "$_fs" main_mac.safe 2>/dev/null) || _fsafe=$(sb_get "$_fs" main.safe_to_start 2>/dev/null) || _fsafe=
+  [ "$_fsafe" = false ]
 }
 pj=$(sb_flatten < "$SB_ROOT/.claude/serial-build.json" 2>/dev/null) && pj=$(sb_get "$pj" proofs.jobs 2>/dev/null) || pj=
 # proofs.runner: a command each proof is handed to, the proof's own command after it as one
 # argument to sh -c (fleet exec -q -- runs it on a mac-fleet worker, against this tree as it is).
 runner=$(sb_flatten < "$SB_ROOT/.claude/serial-build.json" 2>/dev/null) && runner=$(sb_get "$runner" proofs.runner 2>/dev/null) || runner=
 # run_cmd CMD: the proof, here or through the runner.
+# A runner's exit 120 with a line starting "fleet: FLEET-ERROR" is fleet giving up waiting for
+# room, not the proof failing: the proof is handed over again after SB_PROOF_FLEET_BACKOFF seconds
+# (60), at most SB_PROOF_FLEET_TRIES more times (3), and only then counts as failed.
 run_cmd() {
-  if [ -n "$runner" ]; then sh -c "$runner"' sh -c "$1"' proof "$1"; else TMPDIR=$proof_tmp sh -c "$1"; fi
+  [ -n "$runner" ] || { TMPDIR=$proof_tmp sh -c "$1"; return; }
+  _rt=0
+  while :; do
+    _ro=$(TMPDIR=$proof_tmp mktemp 2>/dev/null) && [ -n "$_ro" ] || { sh -c "$runner"' sh -c "$1"' proof "$1"; return; }
+    sh -c "$runner"' sh -c "$1"' proof "$1" > "$_ro" 2>&1; _rr=$?
+    if [ "$_rr" = 120 ] && grep -q '^fleet: FLEET-ERROR' "$_ro" && [ "$_rt" -lt "${SB_PROOF_FLEET_TRIES:-3}" ]; then
+      _rt=$((_rt + 1)); rm -f "$_ro"
+      echo "run-proofs: the fleet gave up waiting for room (exit 120); handing the proof over again in ${SB_PROOF_FLEET_BACKOFF:-60} s (retry $_rt)"
+      sleep "${SB_PROOF_FLEET_BACKOFF:-60}"; continue
+    fi
+    cat "$_ro"; rm -f "$_ro"; return "$_rr"
+  done
 }
 fleet_free=
 case "$pj" in

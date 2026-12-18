@@ -242,8 +242,9 @@ room() {
   _fc=${SB_FLEET:-fleet}
   if command -v "$_fc" >/dev/null 2>&1 && _fj=$("$_fc" status --json 2>/dev/null) && [ -n "$_fj" ]; then
     _ff=$(printf '%s\n' "$_fj" | sb_flatten 2>/dev/null)
-    _fs=$(sb_get "$_ff" main.safe_to_start 2>/dev/null) || _fs=
-    _fr=$(sb_get "$_ff" main.reason 2>/dev/null) || _fr=
+    # main_mac.safe/why (mac-fleet's load guard), else the older main.safe_to_start/reason.
+    _fs=$(sb_get "$_ff" main_mac.safe 2>/dev/null) || _fs=$(sb_get "$_ff" main.safe_to_start 2>/dev/null) || _fs=
+    _fr=$(sb_get "$_ff" main_mac.why 2>/dev/null) || _fr=$(sb_get "$_ff" main.reason 2>/dev/null) || _fr=
     case "$_fs" in
       true) printf 'the fleet says this Mac can take another%s\n' "${_fr:+ ($_fr)}"; return 0 ;;
       false) printf 'the fleet says this Mac is full%s\n' "${_fr:+ ($_fr)}"; return 1 ;;
