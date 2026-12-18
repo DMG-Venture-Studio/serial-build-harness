@@ -434,7 +434,8 @@ if printf '%s\n' "$cfg" | grep -q '^autonomy\.'; then
   esac
   # Under floor_changes agent a (floor) mark is taken: say where one stands, to be marked by kind.
   if [ "$_af" = agent ]; then
-    _fl=$(cd "${SB_ROOT:-.}" 2>/dev/null && grep -ril 'owner only[[:space:]]*([[:space:]]*floor[[:space:]]*)' docs/open.md docs/open docs/plan.md docs/plan 2>/dev/null | sort -u | tr '\n' ' ')
+    _fp=$(sb_plan_file x); if sb_files_layout; then _fp=${_fp%/*}; fi
+    _fl=$(cd "${SB_ROOT:-.}" 2>/dev/null && grep -ril 'owner only[[:space:]]*([[:space:]]*floor[[:space:]]*)' "$(sb_open_file)" "$_fp" 2>/dev/null | sort -u | tr '\n' ' ')
     [ -z "$_fl" ] || say "warning: autonomy.floor_changes is agent, and \"Owner only (floor)\" marks stand in: ${_fl% }. Such a question is taken without the owner unless it names an owner reason or a new noun; mark it by kind instead (owner reason, spend, destructive, new noun, person), and keep floor only for a hard rule none of those covers"
   fi
   _on=$(sb_count "$cfg" autonomy.owner_reasons)
