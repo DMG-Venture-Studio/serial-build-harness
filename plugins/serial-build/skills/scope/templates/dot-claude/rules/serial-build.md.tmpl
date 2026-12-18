@@ -58,7 +58,9 @@ whenever something new turns up.
 - At most two adversarial rounds on the same check code per gate (the project's own checks,
   hooks, and CI), because each fold of a check opens the next edge for the round after it. A
   finding in the same area in a third round goes to {{owner_name}} as a one-line choice between
-  a structural change that refuses the whole class and accepting the risk, never a third fold.
+  a structural change that refuses the whole class and accepting the risk, never a third fold
+  (under `"autonomy": {"floor_changes": "agent"}` the agent makes that choice: it takes the
+  structural change, or records the risk as accepted and files it through intake).
   A "Fold and approve" verdict ends a round: the fold needs no new review.
 - `/serial-build:demo-brief` writes {{owner_name}}'s instructions for a gate's demo, including the
   step where {{owner_name}} tries to break it, from the project's data rather than memory; a

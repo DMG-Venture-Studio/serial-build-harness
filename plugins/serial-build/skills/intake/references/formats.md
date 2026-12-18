@@ -54,7 +54,9 @@ standing order, a plan blocked only on questions that each carry one is approved
 each taken as recommended and recorded as taken. A question no recommendation may settle says
 `Owner only (<spend | destructive | floor>): <why>` in its section (it spends beyond the standing
 allowance, destroys something or cannot be undone, or touches a floor), and always waits for the
-owner. `Owner only (spend), gate <slug>: <why>` holds only the plan of the gate it names, when
+owner; under `"autonomy": {"floor_changes": "agent"}` a `floor` marker no longer waits, and the
+question is taken on its recommendation as any other (the four `autonomy.owner_reasons`, spend
+and destruction still wait). `Owner only (spend), gate <slug>: <why>` holds only the plan of the gate it names, when
 that gate is a gate of the roadmap that has yet to ship.
 
 ## A decision record

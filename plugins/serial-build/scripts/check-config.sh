@@ -412,7 +412,7 @@ done
 # What the owner settled for every gate: "autonomy".
 if printf '%s\n' "$cfg" | grep -q '^autonomy\.'; then
   for k in $(printf '%s\n' "$cfg" | sed -n 's/^autonomy\.\([A-Za-z_]*\).*/\1/p' | sort -u); do
-    case "$k" in plans|demos|hold|hold_review|owner_reasons) ;; *) err "\"autonomy\" has an unknown key \"$k\" (plans, demos, hold, hold_review, owner_reasons)" ;; esac
+    case "$k" in plans|demos|hold|hold_review|owner_reasons|floor_changes) ;; *) err "\"autonomy\" has an unknown key \"$k\" (plans, demos, hold, hold_review, owner_reasons, floor_changes)" ;; esac
   done
   _ap=$(sb_get "$cfg" autonomy.plans 2>/dev/null) || _ap=
   _ah=$(_i=0 _n=$(sb_count "$cfg" autonomy.hold); while [ "$_i" -lt "$_n" ]; do sb_get "$cfg" "autonomy.hold.$_i"; _i=$((_i + 1)); done | tr '\n' ' ' | sed 's/ $//')
@@ -424,6 +424,13 @@ if printf '%s\n' "$cfg" | grep -q '^autonomy\.'; then
     '') ;;
     agent) say "autonomy.hold_review: a driver session's change to what only the owner decides is put to the adversarial reviewer, which clears the hold on Approve as is or a committed Fold and approve; it still stops for the owner on spend, an irreversible deletion, a floor or Owner only question, a new noun, adapter, surface or external, or a loosened rule, check or list that limits what the product may do, say or collect (and any that serves autonomy.owner_reasons), and never clears a change to the red lane's record or a recorded answer. Every clearing is listed in the driver's hold-reviews.tsv" ;;
     *) err "\"autonomy.hold_review\" is \"$_ar\": \"agent\", or leave it out (the owner reads a held change and clears it with --reviewed)" ;;
+  esac
+  _af=$(sb_get "$cfg" autonomy.floor_changes 2>/dev/null) || _af=
+  case "$_af" in
+    '') ;;
+    agent) say "autonomy.floor_changes: a change that touches a floor is settled by the agent: an Owner only (floor) question is taken on its recommendation, the hold reviewer clears a scoped exception or a test update that weakens nothing, and the adversarial reviewer's third-round finding on one check code is the agent's choice; the owner still decides a loosened autonomy.owner_reasons rule, spend beyond the approvals, what cannot be undone, and steps only a person can take" ;;
+    owner) say "autonomy.floor_changes: owner, as without the key: a change that touches a floor waits for the owner" ;;
+    *) err "\"autonomy.floor_changes\" is \"$_af\": \"agent\" (the agent settles floor changes) or \"owner\"; leave it out for owner" ;;
   esac
   _on=$(sb_count "$cfg" autonomy.owner_reasons)
   if printf '%s\n' "$cfg" | grep -q '^autonomy\.owner_reasons'; then

@@ -103,7 +103,10 @@ advice is the sign that folding has stopped converging; say so in the verdict's 
 **The third round on the same check code.** When you are told this is at least the third
 adversarial round on the same check code in this gate, a finding in the same area as an earlier
 round's is not a fold: title it "owner's choice", and put it as one line, a structural change
-that refuses the whole class, or accepting the risk.
+that refuses the whole class, or accepting the risk. When you are told the project sets
+"autonomy": {"floor_changes": "agent"}, title it "agent's choice" instead and choose: the
+structural change when one refuses the class within the gate, else the risk accepted, said in one
+line to be filed through intake; the owner is not asked.
 
 ## Output
 

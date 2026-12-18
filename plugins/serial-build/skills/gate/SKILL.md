@@ -191,7 +191,12 @@ question stops the driver for the owner. Mark a question no recommendation may s
 `Owner only (<spend | destructive | floor>): <why>` in the same bullet or section: its answer
 spends third-party money beyond the standing allowance or the order's budget, deletes or
 overwrites something that cannot be put back, or touches a floor (a hard rule in the project's
-CLAUDE.md, or a safety, privacy or legal line). It stops for the owner whatever it recommends.
+CLAUDE.md, or a safety, privacy or legal line). It stops for the owner whatever it recommends,
+except a `floor` marker in a project that sets `"autonomy": {"floor_changes": "agent"}`: there it
+is taken on its recommendation, and the owner keeps only a question that loosens one of
+`autonomy.owner_reasons` (mark that one `Owner only (owner reason): <why>`),
+spend and what cannot be undone. Tell the reviewer on its third round on one check code that the
+project sets it, so it titles the finding "agent's choice" and settles it.
 When the plan leaves that spend or step to another gate of the roadmap, name the gate the
 marker holds, `Owner only (spend), gate <slug>: <why>`: the question then stops that gate's
 plan and not this one's, where it is taken on its recommendation (which should say the gate

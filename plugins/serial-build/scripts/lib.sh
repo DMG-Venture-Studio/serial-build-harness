@@ -1000,7 +1000,8 @@ sb_abs_path() {
 sb_plan_questions() {
   _sb_pq_others=
   [ -z "${2:-}" ] || _sb_pq_others=$(_sb_pending_gates | grep -vxF -- "$2")
-  SB_PQ_OTHERS=$_sb_pq_others awk -v openf="${1:-}" -v oname="$(sb_open_file)" '
+  _sb_pq_floor=; [ "$(_sb_auto floor_changes)" = agent ] && _sb_pq_floor=1
+  SB_PQ_OTHERS=$_sb_pq_others awk -v openf="${1:-}" -v oname="$(sb_open_file)" -v flooragent="$_sb_pq_floor" '
     function asked(s) { s = tolower(s); gsub(/^[ \t*]+/, "", s); return s ~ /^ask first([:*]|$)/ }
     function clean(s) { gsub(/[*`]/, "", s); gsub(/\t/, " ", s); sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
     function isnone(v) { return tolower(v) ~ /^none([^a-z0-9-]|$)/ }
@@ -1011,11 +1012,13 @@ sb_plan_questions() {
       gsub(/\n/, " ", r); sub(/^[ \t]+/, "", r); sub(/[ \t]+$/, "", r); return r
     }
     # held TEXT: TEXT carries an "Owner only" marker that holds this plan: any marker but one
-    # that names another gate of the roadmap, still to ship, as the gate it holds.
+    # that names another gate of the roadmap, still to ship, as the gate it holds, and, under
+    # "autonomy": {"floor_changes": "agent"}, one whose reason is "floor" (read as any question).
     function held(s,   t, g) {
       t = tolower(s)
       while (match(t, /owner only[ \t]*[(:]/)) {
         t = substr(t, RSTART)
+        if (flooragent && match(t, /^owner only[ \t]*\([ \t]*floor[ \t]*\)/)) { t = substr(t, RLENGTH + 1); continue }
         if (!match(t, /^owner only[ \t]*\([^)]*\)[ \t]*,?[ \t]*gate[ \t]+[a-z0-9][a-z0-9-]*/)) return 1
         g = substr(t, 1, RLENGTH); sub(/.*[ \t]/, "", g)
         if (!(g in other)) return 1
