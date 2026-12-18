@@ -9,6 +9,8 @@ echo "== running with: $SHELL_UNDER_TEST"
 mkdir -p "$WORK/bin"
 printf '#!/bin/sh\nexit 1\n' > "$WORK/bin/no-fleet"; chmod +x "$WORK/bin/no-fleet"
 export SB_FLEET="$WORK/bin/no-fleet"
+# A loaded test machine can be slow to start even a fake fleet: give it longer than a real run does.
+export SB_FLEET_WAIT=60
 
 # Each slot.sh NAME marks itself running in $SLOTS (outside the project, so the tree is not
 # changed), logs how many were running when it started and at its peak, waits until $PEERS are
@@ -81,6 +83,12 @@ script "$p" run-proofs.sh
 check "a command holding \"plant\" that proofs.alone does not cover is warned about" 'printf "%s" "$out" | grep -q "looks like a proof that plants violations, and runs beside others; name it in proofs.alone"' "$out"
 script "$p" check-config.sh
 check "and so does the config check" 'printf "%s" "$out" | grep -q "looks like one that plants violations into the tree"' "$out"
+q="$WORK/quoted"; project "$q" 2
+printf '# Done\n\n## read-ci\n\nDate: 2026-12-01\n\nProof:\n\n    echo "CI plants run: 4" | grep -E '"'"'CI plants run: [0-9]+'"'"'\n    sh tests/slot.sh s1\n\nAccepted: "ok"\n' > "$q/docs/done.md"; commit "$q" done; reset_slots
+script "$q" run-proofs.sh
+check "\"plant\" inside quotes (a grep for a CI line) plants nothing, and is not warned about" '[ "$code" = 0 ] && ! printf "%s" "$out" | grep -q "plants violations"' "$out"
+script "$q" check-config.sh
+check "nor by the config check" '! printf "%s" "$out" | grep -q "plants violations into the tree"' "$out"
 printf '{"version":1,"owner":{"name":"Ada"},"red":{"test_paths":["tests/**"]},"proofs":{"jobs":2,"alone":["plants"]}}\n' > "$p/.claude/serial-build.json"; commit "$p" alone
 script "$p" check-config.sh
 check "once a pattern covers it, no warning, and the check names the patterns" '! printf "%s" "$out" | grep -q "plants violations into the tree" && printf "%s" "$out" | grep -q "proofs.alone: a proof command holding or matching one of these runs by itself after the others: \"plants\""' "$out"
@@ -181,7 +189,7 @@ SB_FLEET="$WORK/bin/ok-fleet" script "$p" run-proofs.sh
 check "a fleet that says it is safe, or a fleet with no such field, changes nothing" '[ "$code" = 0 ] && ! printf "%s" "$out" | grep -q "safe_to_start"' "$out"
 printf '#!/bin/sh\nsleep 30\n' > "$WORK/bin/stuck-fleet"; chmod +x "$WORK/bin/stuck-fleet"
 t0=$(date +%s)
-SB_FLEET="$WORK/bin/stuck-fleet" script "$p" run-proofs.sh
+SB_FLEET="$WORK/bin/stuck-fleet" SB_FLEET_WAIT=10 script "$p" run-proofs.sh
 t1=$(date +%s)
 check "a fleet that does not answer is given up after 10 seconds, and the proofs run" '[ "$code" = 0 ] && [ $((t1 - t0)) -lt 25 ] && [ "$(grep -c "^pass: " "$WORK/out")" = 3 ]' "$((t1 - t0))s: $out"
 SB_FLEET="$WORK/nowhere/fleet" script "$p" run-proofs.sh

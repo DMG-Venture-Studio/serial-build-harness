@@ -151,7 +151,7 @@ fleet_unsafe() {
   _ff=$(mktemp "${TMPDIR:-/tmp}/sb-fleet.XXXXXX") || return 1
   "$_fc" status --json > "$_ff" 2>/dev/null < /dev/null &
   _fp=$!
-  ( sleep 10; kill "$_fp" 2>/dev/null ) > /dev/null 2>&1 &
+  ( sleep "${SB_FLEET_WAIT:-10}"; kill "$_fp" 2>/dev/null ) > /dev/null 2>&1 &
   _fk=$!
   wait "$_fp" 2>/dev/null
   kill "$_fk" 2>/dev/null; wait "$_fk" 2>/dev/null
@@ -216,7 +216,7 @@ if [ "$jobs" -gt 1 ]; then
   }
   : > "$memo/queue-alone"
   # A planted-violation proof beside others fails them: say so where proofs.alone does not cover it.
-  printf '%s\n' "$rows" | awk -F "$TAB" '$2 != "MANUAL" && $2 != "NONE" && tolower($2) ~ /plant/ && !seen[$2]++ { print $2 }' |
+  printf '%s\n' "$rows" | awk -F "$TAB" '$2 != "MANUAL" && $2 != "NONE" { c = $2; gsub(/\047[^\047]*\047/, "", c); gsub(/"[^"]*"/, "", c); if (tolower(c) ~ /plant/ && !seen[$2]++) print $2 }' |
     while IFS= read -r _pc; do
       { [ -n "$alone" ] && alone_cmd "$_pc"; } || echo "run-proofs: warning: \`$_pc\` looks like a proof that plants violations, and runs beside others; name it in proofs.alone so it runs by itself"
     done
