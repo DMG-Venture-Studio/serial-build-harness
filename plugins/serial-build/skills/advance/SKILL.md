@@ -146,15 +146,16 @@ It stops when:
   the change looks fine;
 - **nothing is left to run** (exit 0), or a plan draft that another session started (the handoff
   and the red lane start one in the background) is still being written: its line says so, and
-  names the command that drops a draft whose session died;
+  names the command that drops a draft whose session died. A draft the driver itself started
+  ahead (its `draft-ahead:` lines) is waited for instead, and is not a stop;
 - **the ledger calls for a step this run already ran, a session failed, a draft session ended
   without saving its plan, or the step limit was reached** (exit 1). It names the log folder.
   Read the end of the last log and tell the owner what happened in two or three lines; never
   restart the driver to retry a step that just failed. The limit is `--max-steps` when given;
   without it a plain run stops after 12 steps, and a run under a standing order has none.
 
-Two things it settles by rule instead of stopping, and says so in its output; relay both to the
-owner with whatever it stopped for:
+Three things it settles by rule instead of stopping, and says so in its output; relay each to
+the owner with whatever it stopped for:
 
 - **A new file nobody committed.** It goes to the commit step, whose session commits it when it
   is the gate's work. What that session leaves (a tool's or a demo's own output, a scratch file),
@@ -168,6 +169,11 @@ owner with whatever it stopped for:
   commits it, and lists it under `advance.sh --taken`, which keeps the list after the order
   ends. Name each one to the owner; they overrule one through `/serial-build:intake`. Never write
   or edit a `Taken:` line yourself.
+- **Plans pulled forward.** Its `draft-ahead:` lines name the plans it started drafting in the
+  background (several at once, as many as the Mac's cores, its load and the fleet leave room for,
+  under `driver.draft_ahead`), the one-line gates it wrote out ahead, one at a time, and what
+  came of each. Tell the owner which drafts are saved: each still waits for their approval (or
+  their order's) when its gate is next, with one review pass on what changed since.
 
 ## 3. When the owner answers
 

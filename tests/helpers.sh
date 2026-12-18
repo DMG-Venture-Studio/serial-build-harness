@@ -19,7 +19,11 @@ export TMPDIR="$WORK/tmp"
 mkdir -p "$TMPDIR"
 # Nothing from the caller's shell reaches the scripts: SB_CLAUDE_ARGS would change every
 # headless run the driver logs, and SB_PROJECT would name the project for every script.
-unset CLAUDE_PROJECT_DIR CLAUDE_PLUGIN_ROOT SB_CLAUDE_ARGS SB_PROJECT
+unset CLAUDE_PROJECT_DIR CLAUDE_PLUGIN_ROOT SB_CLAUDE_ARGS SB_PROJECT SB_FLEET SB_AHEAD_CORES SB_AHEAD_LOAD
+# The driver drafts plans ahead in background sessions (draft-ahead.sh). Every test file but
+# tests/draft-ahead.sh, which sets it itself, runs with that off, so no background session races
+# what a test checks.
+export SB_DRAFT_AHEAD=0
 export GIT_AUTHOR_NAME=Ada GIT_AUTHOR_EMAIL=ada@example.com GIT_COMMITTER_NAME=Ada GIT_COMMITTER_EMAIL=ada@example.com
 pass=0 fail=0
 
