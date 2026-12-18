@@ -261,6 +261,14 @@ printf 'shift; echo "fleet: FLEET-ERROR 120 no-room: gave up waiting" >&2; exit 
 SB_PROOF_FLEET_TRIES=1 SB_PROOF_FLEET_BACKOFF=0 SB_FLEET="$WORK/bin/share2" script "$p" run-proofs.sh
 check "a fleet that keeps giving up fails the proof once the retries are spent" '[ "$code" = 1 ] && printf "%s" "$out" | grep -q "FAIL: one-gate: sh tests/slot.sh s1"' "$out"
 
+echo "-- proofs.local: a proof that needs this Mac's own logins runs here, runner or not"
+p="$WORK/local"; project "$p"
+printf '{"version":1,"owner":{"name":"Ada"},"red":{"test_paths":["tests/**"]},"proofs":{"runner":"sh %s/runner.sh --","local":["slot.sh s2"]}}\n' "$WORK" > "$p/.claude/serial-build.json"
+done_slots "$p" 2; reset_slots; PEERS=1; : > "$WORK/runner.log"
+script "$p" run-proofs.sh
+expect "the run passes" 0 "pass: two-gate: sh tests/slot.sh s2"
+check "the proof proofs.local names ran here, the other through the runner" 'grep -q "slot.sh s1" "$WORK/runner.log" && ! grep -q "slot.sh s2" "$WORK/runner.log"' "$(cat "$WORK/runner.log")"
+
 echo "-- check-config"
 p="$WORK/auto"
 cfg "$p" '"auto"'; script "$p" check-config.sh
@@ -272,6 +280,6 @@ for bad in 0 '"fast"' -2 1.5 '"03"'; do
   expect "proofs.jobs $bad is refused" 1 "\"proofs.jobs\" is "
 done
 printf '{"version":1,"owner":{"name":"Ada"},"proofs":{"jobs":2,"speed":"max"}}\n' > "$p/.claude/serial-build.json"; script "$p" check-config.sh
-expect "an unknown key under proofs is refused" 1 "\"proofs\" has an unknown key \"speed\" (jobs, alone, runner)"
+expect "an unknown key under proofs is refused" 1 "\"proofs\" has an unknown key \"speed\" (jobs, alone, runner, local)"
 
 finish

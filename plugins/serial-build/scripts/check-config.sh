@@ -358,10 +358,12 @@ fi
 # How many proof commands run-proofs.sh runs at once: "proofs.jobs", "auto" or a whole number.
 if printf '%s\n' "$cfg" | grep -q '^proofs'; then
   for k in $(printf '%s\n' "$cfg" | sed -n 's/^proofs\.\([A-Za-z_]*\).*/\1/p' | sort -u); do
-    case "$k" in jobs|alone|runner) ;; *) err "\"proofs\" has an unknown key \"$k\" (jobs, alone, runner)" ;; esac
+    case "$k" in jobs|alone|runner|local) ;; *) err "\"proofs\" has an unknown key \"$k\" (jobs, alone, runner, local)" ;; esac
   done
   _prn=$(sb_get "$cfg" proofs.runner 2>/dev/null) || _prn=
   if printf '%s\n' "$cfg" | grep -q '^proofs\.runner' && [ -z "$_prn" ]; then err "\"proofs.runner\" is empty: a command each proof is handed to, such as \"fleet exec -q --\""; fi
+  _plo=$(_k=0; _n=$(sb_count "$cfg" proofs.local); while [ "$_k" -lt "$_n" ]; do sb_get "$cfg" "proofs.local.$_k"; _k=$((_k + 1)); done)
+  [ -z "$_plo" ] || say "proofs.local: a proof command holding or matching one of these runs on this machine$([ -n "$_prn" ] || echo ', as every proof does without proofs.runner'): $(printf '%s\n' "$_plo" | sed 's/.*/"&"/' | tr '\n' ' ' | sed 's/ $//')"
   [ -z "$_prn" ] || say "proofs.runner: each proof command runs as: $_prn sh -c '<the proof>'$(case "$_prn" in *fleet*) echo ", on a mac-fleet worker, against this tree as it is" ;; esac)"
   _pj=$(sb_get "$cfg" proofs.jobs 2>/dev/null) || _pj=
   _pal=$(_k=0; _n=$(sb_count "$cfg" proofs.alone); while [ "$_k" -lt "$_n" ]; do sb_get "$cfg" "proofs.alone.$_k"; _k=$((_k + 1)); done)

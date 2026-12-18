@@ -51,6 +51,8 @@
 # from the fleet's free lanes (totals.lanes_free), else 4. A proof run elsewhere changes no file
 # here, so the left-the-tree-changed check cannot see what it does there. "--remote-only" makes a
 # fleet with no worker free fail the proof; without it fleet runs the proof here instead.
+# "proofs": {"local": ["<pattern>", ...]} names proofs that run here all the same (as proofs.alone
+# matches), for those that need this Mac's own logins or links.
 # "proofs": {"alone": ["<pattern>", ...]} names commands that run by themselves: one that holds a
 # pattern as a substring, or matches it as a shell glob, runs after the parallel batch, one at a
 # time with nothing beside it, in the done entries' order (a proof that plants violations into the
@@ -173,12 +175,23 @@ pj=$(sb_flatten < "$SB_ROOT/.claude/serial-build.json" 2>/dev/null) && pj=$(sb_g
 # proofs.runner: a command each proof is handed to, the proof's own command after it as one
 # argument to sh -c (fleet exec -q -- runs it on a mac-fleet worker, against this tree as it is).
 runner=$(sb_flatten < "$SB_ROOT/.claude/serial-build.json" 2>/dev/null) && runner=$(sb_get "$runner" proofs.runner 2>/dev/null) || runner=
+# proofs.local: patterns (a substring or a shell glob, as proofs.alone) of proofs that run here
+# even with a runner: those that need this Mac's own logins or links (railway, a local stack).
+here_pats=$(_pl=$(sb_flatten < "$SB_ROOT/.claude/serial-build.json" 2>/dev/null) && _k=0 && _n=$(sb_count "$_pl" proofs.local) && while [ "$_k" -lt "$_n" ]; do sb_get "$_pl" "proofs.local.$_k"; _k=$((_k + 1)); done)
+here_cmd() {
+  printf '%s\n' "$here_pats" | { while IFS= read -r _hp; do
+    [ -n "$_hp" ] || continue
+    case "$1" in *"$_hp"*) exit 0 ;; esac
+    # shellcheck disable=SC2254
+    case "$1" in $_hp) exit 0 ;; esac
+  done; exit 1; }
+}
 # run_cmd CMD: the proof, here or through the runner.
 # A runner's exit 120 with a line starting "fleet: FLEET-ERROR" is fleet giving up waiting for
 # room, not the proof failing: the proof is handed over again after SB_PROOF_FLEET_BACKOFF seconds
 # (60), at most SB_PROOF_FLEET_TRIES more times (3), and only then counts as failed.
 run_cmd() {
-  [ -n "$runner" ] || { TMPDIR=$proof_tmp sh -c "$1"; return; }
+  if [ -z "$runner" ] || { [ -n "$here_pats" ] && here_cmd "$1"; }; then TMPDIR=$proof_tmp sh -c "$1"; return; fi
   _rt=0
   while :; do
     _ro=$(TMPDIR=$proof_tmp mktemp 2>/dev/null) && [ -n "$_ro" ] || { sh -c "$runner"' sh -c "$1"' proof "$1"; return; }
