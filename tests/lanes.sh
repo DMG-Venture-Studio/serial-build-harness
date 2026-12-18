@@ -328,6 +328,17 @@ printf '{"version":1,"owner":{"name":"Ada"},"ledger":{"layout":"files"},"lanes":
 script "$r2" lanes.sh --dry-run
 check "lanes.max is a ceiling on the measure, said in the dry run" '[ "$(printf "%s\n" "$out" | grep -c "would start")" = 1 ] && printf "%s" "$out" | grep -q "waits for a free lane (at most 1 at once)"' "$out"
 
+echo "-- lanes.sh: the measure reads memory pressure, not only free pages"
+r3="$WORK/r3"; project "$r3"; export SB_LANES="$WORK/r3lanes"
+mkdir -p "$WORK/bin"; printf '#!/bin/sh\nexit 1\n' > "$WORK/bin/no-fleet"; chmod +x "$WORK/bin/no-fleet"
+(unset SB_LANES_ROOM; cd "$r3" && SB_FLEET="$WORK/bin/no-fleet" SB_LANES_CORES=8 SB_LANES_LOAD=1 SB_LANES_FREE=20 SB_LANES_PRESSURE=2 SB_LANES_SWAP=100 "$SHELL_UNDER_TEST" "$S/lanes.sh" --dry-run) > "$WORK/out" 2>&1; out=$(cat "$WORK/out")
+check "a Mac under memory pressure has no room, whatever its free and inactive pages say" 'printf "%s" "$out" | grep -q "measured before each start: this Mac is under memory pressure (warning)"' "$out"
+(unset SB_LANES_ROOM; cd "$r3" && SB_FLEET="$WORK/bin/no-fleet" SB_LANES_CORES=8 SB_LANES_LOAD=1 SB_LANES_FREE=20 SB_LANES_PRESSURE=1 SB_LANES_SWAP=100 "$SHELL_UNDER_TEST" "$S/lanes.sh" --dry-run) > "$WORK/out" 2>&1; out=$(cat "$WORK/out")
+check "at normal pressure, load and free memory decide" 'printf "%s" "$out" | grep -q "measured before each start: this Mac.s load is 0.12 per core, under 0.8, and 20 GB of memory is free"' "$out"
+: > "$LANE_LOG"; rm -f "$TMPDIR/serial-build-$(id -u)/lanes-last-start"
+script "$r3" lanes.sh
+check "a sized start is written where every scheduler on this Mac reads it, so their warm-ups are shared" '[ -s "$TMPDIR/serial-build-$(id -u)/lanes-last-start" ]' "$(ls "$TMPDIR/serial-build-$(id -u)" 2>&1)"
+
 echo "-- lanes.sh --all: every project of a repository, as one run"
 m="$WORK/m"; mkdir -p "$m" && (cd "$m" && git init -q -b main)
 fill "$m/a"; fill "$m/b" '{"version":1,"owner":{"name":"Ada"},"ledger":{"layout":"files"},"lanes": {"max": 1},"red":{"test_paths":["tests/**"]}}'; fill "$m/c" "$SERIAL"

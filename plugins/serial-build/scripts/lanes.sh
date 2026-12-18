@@ -22,9 +22,12 @@
 # this Mac's load and memory with every stack running. Where fleet gives none (not installed,
 # no answer, or an older fleet), this Mac is measured here: its load per core under
 # "lanes.load_per_core" (0.8 when unset) and at least "lanes.ram_gb" (6 when unset) of memory
-# free for the next lane's driver and stack. Lanes start one at a time, each at least
-# SB_LANES_WARMUP seconds (300) after the last, so the measure sees the last one's load before
-# another starts; the first lane always starts. Where nothing can be measured, at most 3 run.
+# free for the next lane's driver and stack, and no memory pressure (macOS's pressure level at
+# warning or critical, or Linux's /proc/pressure/memory) and no swap grown since the last start,
+# since free and inactive pages overstate the room on a Mac that is swapping. Lanes start one at
+# a time, each at least SB_LANES_WARMUP seconds (300) after the last start of any lanes.sh on this
+# Mac, so the measure sees the last one's load before another starts; the first lane always
+# starts. Several projects at once are best one run, --all, which shares one measure and ceiling. Where nothing can be measured, at most 3 run.
 # "lanes.max" in the config is a ceiling on that, and --max sets the number outright, as before.
 # With --all the measure and the ceiling are shared by the projects, each of which may still name
 # a smaller "lanes.max" of its own.
@@ -48,7 +51,9 @@
 # Environment: SB_LANES (lane.sh), SB_LANES_POLL (seconds between rounds, default 30),
 # SB_LANES_WARMUP (seconds between starts while sizing, default 300), SB_LANE_CMD (the command
 # run in place of lane.sh, for a test), SB_LANES_ROOM (a command run in place of the measure, for
-# a test: it prints why, and exits 0 for room, 1 for none, 2 for no measure).
+# a test: it prints why, and exits 0 for room, 1 for none, 2 for no measure), SB_FLEET (the fleet
+# command), and SB_LANES_CORES, SB_LANES_LOAD, SB_LANES_FREE (GB), SB_LANES_PRESSURE (1, 2, 4) and
+# SB_LANES_SWAP (MB used), which stand in for what this Mac measures (for a test).
 set -u
 SB_PLUGIN=$(cd "$(dirname "$0")/.." && pwd)
 . "$SB_PLUGIN/scripts/lib.sh"
@@ -195,9 +200,12 @@ ceiling=$max
 max=${max:-99}
 # room: whether this Mac can take one more lane now, with why on stdout. 0: room; 1: none; 2:
 # nothing could be measured.
+# swap_mb: the swap in use, in MB (macOS vm.swapusage), or nothing.
+swap_mb() { sysctl -n vm.swapusage 2>/dev/null | sed -n 's/.*used = \([0-9.]*\)M.*/\1/p' | awk '{ printf "%d", $1 }'; }
 room() {
   if [ -n "${SB_LANES_ROOM:-}" ]; then sh -c "$SB_LANES_ROOM"; return $?; fi
-  if command -v fleet >/dev/null 2>&1 && _fj=$(fleet status --json 2>/dev/null) && [ -n "$_fj" ]; then
+  _fc=${SB_FLEET:-fleet}
+  if command -v "$_fc" >/dev/null 2>&1 && _fj=$("$_fc" status --json 2>/dev/null) && [ -n "$_fj" ]; then
     _ff=$(printf '%s\n' "$_fj" | sb_flatten 2>/dev/null)
     _fs=$(sb_get "$_ff" main.safe_to_start 2>/dev/null) || _fs=
     _fr=$(sb_get "$_ff" main.reason 2>/dev/null) || _fr=
@@ -206,9 +214,25 @@ room() {
       false) printf 'the fleet says this Mac is full%s\n' "${_fr:+ ($_fr)}"; return 1 ;;
     esac
   fi
-  _cores=$(sysctl -n hw.ncpu 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || nproc 2>/dev/null) || _cores=
-  _load=$( { sysctl -n vm.loadavg 2>/dev/null || cat /proc/loadavg 2>/dev/null; } | tr -d '{}' | awk '{ print $1; exit }')
-  if [ -n "$(vm_stat 2>/dev/null | head -n 1)" ]; then
+  _cores=${SB_LANES_CORES:-}
+  [ -n "$_cores" ] || _cores=$(sysctl -n hw.ncpu 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || nproc 2>/dev/null) || _cores=
+  _load=${SB_LANES_LOAD:-}
+  [ -n "$_load" ] || _load=$( { sysctl -n vm.loadavg 2>/dev/null || cat /proc/loadavg 2>/dev/null; } | tr -d '{}' | awk '{ print $1; exit }')
+  # Memory pressure comes first: free and inactive pages overstate the room on a Mac that is
+  # swapping and compressing. macOS: kern.memorystatus_vm_pressure_level (1 normal, 2 warning, 4
+  # critical); Linux: /proc/pressure/memory, "some" over 10% in the last ten seconds as warning.
+  _press=${SB_LANES_PRESSURE:-}
+  [ -n "$_press" ] || _press=$(sysctl -n kern.memorystatus_vm_pressure_level 2>/dev/null || awk '/^some/ { for (i = 1; i <= NF; i++) if ($i ~ /^avg10=/) { v = substr($i, 7); print (v + 0 > 10 ? 2 : 1) } }' /proc/pressure/memory 2>/dev/null)
+  case "$_press" in 2|4) printf 'this Mac is under memory pressure (%s), so another lane would push it into swap\n' "$([ "$_press" = 4 ] && echo critical || echo warning)"; return 1 ;; esac
+  # Swap that grew since the last lane started: the last lane's stack did not fit.
+  _swap=${SB_LANES_SWAP:-}
+  [ -n "$_swap" ] || _swap=$(swap_mb)
+  [ -n "$_swap" ] || _swap=$(awk '/^SwapTotal:/ { t = $2 } /^SwapFree:/ { f = $2 } END { if (t) printf "%d", (t - f) / 1024 }' /proc/meminfo 2>/dev/null)
+  if [ -n "$_swap" ] && [ -n "${swap_at_start:-}" ] && [ "$_swap" -gt $((swap_at_start + 512)) ]; then
+    printf 'this Mac'"'"'s swap grew by %s MB since the last lane started, so the last one did not fit in memory\n' "$((_swap - swap_at_start))"; return 1
+  fi
+  if [ -n "${SB_LANES_FREE:-}" ]; then _free=$SB_LANES_FREE
+  elif [ -n "$(vm_stat 2>/dev/null | head -n 1)" ]; then
     _free=$(vm_stat 2>/dev/null | awk '/page size of/ { for (i = 1; i <= NF; i++) if ($i ~ /^[0-9]+$/) ps = $i }
       /^Pages (free|inactive|speculative):/ { gsub(/\./, "", $NF); n += $NF } END { if (ps && n) printf "%.1f", n * ps / 1073741824 }')
   else
@@ -290,7 +314,11 @@ else howmany="at most $max lane(s) at once"; fi
 printf 'lanes: scheduling %s, %s; clones under %s\n' "$(printf '%s' "$projects" | tr '\n' ' ' | sed 's/ $//; s/^\.$/this project/')" "$howmany" "$lanes"
 warm=${SB_LANES_WARMUP:-300}
 case "$warm" in ''|*[!0-9]*) warm=300 ;; esac
-last=0 saidroom=
+last=0 saidroom= swap_at_start=
+# The last start of any scheduler on this Mac (several projects' lanes.sh, each its own run): each
+# waits out the others' warm-up too, so two never start lanes inside each other's.
+shared_last="${TMPDIR:-/tmp}/serial-build-$(id -u)/lanes-last-start"
+mkdir -p "${shared_last%/*}" 2>/dev/null || true
 while :; do
   reap
   refresh || printf 'lanes: origin could not be fetched this round; working on what it last held\n'
@@ -309,6 +337,8 @@ while :; do
       # Sized: one more lane only once the last has run long enough to be measured, and only
       # while the measure says there is room; the first lane always starts.
       if [ -n "$sized" ] && [ "$(running)" -gt 0 ]; then
+        _sl=$(cat "$shared_last" 2>/dev/null); case "$_sl" in ''|*[!0-9]*) _sl=0 ;; esac
+        [ "$_sl" -le "$last" ] || last=$_sl
         [ $(( $(date +%s) - last )) -ge "$warm" ] || break 2
         _why=$(room); _rc=$?
         if [ "$_rc" -eq 2 ]; then
@@ -320,6 +350,8 @@ while :; do
         saidroom=
       fi
       start "$p" "$g" "$@"; started=$((started + 1)); last=$(date +%s)
+      [ -z "$sized" ] || { printf '%s\n' "$last" > "$shared_last" 2>/dev/null
+        swap_at_start=${SB_LANES_SWAP:-}; [ -n "$swap_at_start" ] || swap_at_start=$(swap_mb); }
       [ -z "$sized" ] || break 2
     done
   done
