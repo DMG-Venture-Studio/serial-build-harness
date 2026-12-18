@@ -45,6 +45,10 @@
 # A command's "left the tree changed" warning names only the files it changed (between its start
 # and its end) that still differ when the whole run ends, so another command's planted and undone
 # change is not pinned on it; a command that ran beside a leaky one may be named with it.
+# "proofs": {"alone": ["<pattern>", ...]} names commands that run by themselves: one that holds a
+# pattern as a substring, or matches it as a shell glob, runs after the parallel batch, one at a
+# time with nothing beside it, in the done entries' order (a proof that plants violations into the
+# tree, a pair that builds and runs one docker image).
 #   "auto" sizes N from this machine as the run starts:
 #     N = min(cores - ceil(1-minute load average), available memory in GiB), at least 1
 #   cores: sysctl -n hw.ncpu (macOS), else getconf _NPROCESSORS_ONLN, else nproc. Load: sysctl -n
@@ -200,10 +204,28 @@ uniq_cmds=$(printf '%s\n' "$rows" | awk -F "$TAB" '$2 != "MANUAL" && $2 != "NONE
 }
 ended=
 if [ "$jobs" -gt 1 ]; then
+  alone=$(_pa=$(sb_flatten < "$SB_ROOT/.claude/serial-build.json" 2>/dev/null) && _k=0 && _n=$(sb_count "$_pa" proofs.alone) && while [ "$_k" -lt "$_n" ]; do sb_get "$_pa" "proofs.alone.$_k"; _k=$((_k + 1)); done)
+  # alone_cmd CMD: CMD matches a pattern of proofs.alone.
+  alone_cmd() {
+    printf '%s\n' "$alone" | { while IFS= read -r _ap; do
+      [ -n "$_ap" ] || continue
+      case "$1" in *"$_ap"*) exit 0 ;; esac
+      # shellcheck disable=SC2254
+      case "$1" in $_ap) exit 0 ;; esac
+    done; exit 1; }
+  }
+  : > "$memo/queue-alone"
+  # A planted-violation proof beside others fails them: say so where proofs.alone does not cover it.
+  printf '%s\n' "$rows" | awk -F "$TAB" '$2 != "MANUAL" && $2 != "NONE" && tolower($2) ~ /plant/ && !seen[$2]++ { print $2 }' |
+    while IFS= read -r _pc; do
+      { [ -n "$alone" ] && alone_cmd "$_pc"; } || echo "run-proofs: warning: \`$_pc\` looks like a proof that plants violations, and runs beside others; name it in proofs.alone so it runs by itself"
+    done
   printf '%s\n' "$rows" | while IFS="$TAB" read -r gate cmd; do
     case "$cmd" in MANUAL|NONE) continue ;; esac
-    printf '%s\t%s\n' "$(printf '%s' "$cmd" | sb_hash)" "$cmd"
-  done > "$memo/queue"
+    if [ -n "$alone" ] && alone_cmd "$cmd"; then q="$memo/queue-alone"; else q="$memo/queue"; fi
+    printf '%s\t%s\n' "$(printf '%s' "$cmd" | sb_hash)" "$cmd" >> "$q"
+  done
+  [ -f "$memo/queue" ] || : > "$memo/queue"
   worker() {
     _c=
     trap '[ -z "$_c" ] || kill "$_c" 2>/dev/null; exit 143' TERM
@@ -217,13 +239,15 @@ if [ "$jobs" -gt 1 ]; then
       _c=
       tree > "$w.after"
       echo "$r" > "$w.res"
-    done < "$memo/queue"
+    done < "${1:-$memo/queue}"
   }
   start=$(tree)
   i=0
   while [ "$i" -lt "$jobs" ]; do worker & wpids="$wpids $!"; i=$((i + 1)); done
   wait $wpids
   wpids=
+  # Then the commands proofs.alone names, one at a time, nothing beside them.
+  if [ -s "$memo/queue-alone" ]; then worker "$memo/queue-alone" & wpids=$!; wait $wpids; wpids=; fi
   ended=$(moved "$start" "$(tree)")
 fi
 

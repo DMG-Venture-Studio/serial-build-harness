@@ -67,6 +67,24 @@ script "$p" run-proofs.sh
 expect "more jobs than commands: no more workers than commands" 0 "up to 2 proof commands at once"
 PEERS=1
 
+echo "-- proofs.alone: a matching command runs by itself, after the batch"
+p="$WORK/alone"; project "$p"
+printf '{"version":1,"owner":{"name":"Ada"},"red":{"test_paths":["tests/**"]},"proofs":{"jobs":3,"alone":["s2","*slot.sh s4"]}}\n' > "$p/.claude/serial-build.json"
+done_slots "$p" 4; reset_slots; PEERS=2
+script "$p" run-proofs.sh
+check "the two that match (a substring, a glob) ran by themselves, after the others ran together" '[ "$code" = 0 ] && grep -qx "s2 start 1" "$SLOT_LOG" && grep -qx "s4 start 1" "$SLOT_LOG" && grep -qx "s1 peak 2" "$SLOT_LOG" && grep -qx "s3 peak 2" "$SLOT_LOG" && [ "$(awk "\$2 == \"start\" { printf \"%s \", \$1 }" "$SLOT_LOG" | cut -d " " -f 3-4)" = "s2 s4" ]' "$(cat "$SLOT_LOG")"
+check "and the report keeps the done order" '[ "$(printf "%s\n" "$out" | grep "^pass: " | sed "s/.*slot.sh //" | tr "\n" " ")" = "s1 s2 s3 s4 " ]' "$out"
+PEERS=1
+p="$WORK/plant"; project "$p" 2
+printf '# Done\n\n## planted\n\nDate: 2026-12-01\n\nProof:\n\n    sh tests/slot.sh plants-a\n    sh tests/slot.sh s1\n\nAccepted: "ok"\n' > "$p/docs/done.md"; commit "$p" done; reset_slots
+script "$p" run-proofs.sh
+check "a command holding \"plant\" that proofs.alone does not cover is warned about" 'printf "%s" "$out" | grep -q "looks like a proof that plants violations, and runs beside others; name it in proofs.alone"' "$out"
+script "$p" check-config.sh
+check "and so does the config check" 'printf "%s" "$out" | grep -q "looks like one that plants violations into the tree"' "$out"
+printf '{"version":1,"owner":{"name":"Ada"},"red":{"test_paths":["tests/**"]},"proofs":{"jobs":2,"alone":["plants"]}}\n' > "$p/.claude/serial-build.json"; commit "$p" alone
+script "$p" check-config.sh
+check "once a pattern covers it, no warning, and the check names the patterns" '! printf "%s" "$out" | grep -q "plants violations into the tree" && printf "%s" "$out" | grep -q "proofs.alone: a proof command holding or matching one of these runs by itself after the others: \"plants\""' "$out"
+
 echo "-- the report: same lines, same order, same exit status, with a failing command"
 p="$WORK/order"; project "$p"
 cat > "$p/docs/done.md" <<'EOF'
@@ -192,6 +210,6 @@ for bad in 0 '"fast"' -2 1.5 '"03"'; do
   expect "proofs.jobs $bad is refused" 1 "\"proofs.jobs\" is "
 done
 printf '{"version":1,"owner":{"name":"Ada"},"proofs":{"jobs":2,"speed":"max"}}\n' > "$p/.claude/serial-build.json"; script "$p" check-config.sh
-expect "an unknown key under proofs is refused" 1 "\"proofs\" has an unknown key \"speed\" (jobs)"
+expect "an unknown key under proofs is refused" 1 "\"proofs\" has an unknown key \"speed\" (jobs, alone)"
 
 finish
