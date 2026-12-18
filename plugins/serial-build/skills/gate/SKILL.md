@@ -188,14 +188,17 @@ in its `docs/open.md` section, because a script reads it: under the owner's stan
 draft whose every question carries one is approved without them, each taken as recommended and
 recorded as taken. Leave the word out only when there is honestly nothing to recommend; that
 question stops the driver for the owner. Mark a question no recommendation may settle with
-`Owner only (<spend | destructive | floor>): <why>` in the same bullet or section: its answer
-spends third-party money beyond the standing allowance or the order's budget, deletes or
-overwrites something that cannot be put back, or touches a floor (a hard rule in the project's
+`Owner only (<kind>): <why>` in the same bullet or section, the kind saying why, the most specific
+that fits: `owner reason` (it loosens a rule, check or list serving one of
+`autonomy.owner_reasons`; name the reason in the why), `spend` (third-party money beyond the
+standing allowance or the order's budget), `destructive` (it deletes or overwrites something that
+cannot be put back), `new noun` (a noun, adapter, surface or external the project does not have),
+`person` (a step only a person can take), or `floor` (any other hard rule in the project's
 CLAUDE.md, or a safety, privacy or legal line). It stops for the owner whatever it recommends,
 except a `floor` marker in a project that sets `"autonomy": {"floor_changes": "agent"}`: there it
-is taken on its recommendation, and the owner keeps only a question that loosens one of
-`autonomy.owner_reasons` (mark that one `Owner only (owner reason): <why>`),
-spend and what cannot be undone. Tell the reviewer on its third round on one check code that the
+is taken on its recommendation, unless its text names one of `autonomy.owner_reasons` or a new
+noun, adapter, surface or external, which still stops. Never write `floor` for what one of the
+other kinds says. Tell the reviewer on its third round on one check code that the
 project sets it, so it titles the finding "agent's choice" and settles it.
 When the plan leaves that spend or step to another gate of the roadmap, name the gate the
 marker holds, `Owner only (spend), gate <slug>: <why>`: the question then stops that gate's
@@ -339,8 +342,9 @@ verdict the strictest any of them gave. A pass of several reviewers is one pass 
 `review.passes` and the stopping rule below.
 
 Ask the reviewer, too, whether any question on the draft's lists should carry `Owner only` and
-does not (spend beyond the allowance, something destroyed or not undoable, a floor): under a
-standing order that marker is all that keeps such a question in front of the owner.
+does not, or carries the wrong kind (`owner reason`, `spend`, `destructive`, `new noun`, `person`,
+`floor`; a `floor` mark on what another kind says is the wrong kind): under a standing order that
+marker is all that keeps such a question in front of the owner.
 
 Ask the reviewer one more question for every item the gate builds: does the demo or the
 acceptance sentence need this item? An item neither needs (supporting tooling: a consistency
