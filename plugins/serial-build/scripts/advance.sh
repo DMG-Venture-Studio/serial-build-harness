@@ -189,6 +189,9 @@
 # Each session runs with --output-format json: its reply goes into its log as text, and one line
 # says what it used (turns, minutes, tokens by model, subagents included), also appended to
 # usage.tsv beside the logs. That measures; it is never a cost, and nothing counts or caps it.
+# A stop for the owner is written to stops.tsv there too. When the run stops for the owner or with
+# nothing left, it prints time-report.sh's one-paragraph summary of the last 7 days (where the
+# drivers' time went), at most once a day for this checkout.
 # Before the accept step the driver runs run-proofs.sh --plan itself, with no model, and gives
 # the session the result. The config's "driver" keys, all optional, set each step's model
 # ("models"), the only MCP servers its sessions load ("mcp_config"), and the command a build runs
@@ -593,7 +596,7 @@ limit_words() {
 # never capped or charged against the budget: on the owner's Claude login it bills nothing. What
 # it used is recorded (usage_line), never counted against anything.
 run_step() {
-  mkdir -p "$logs"
+  mkdir -p "$logs" && : >> "$logs/stops.tsv"
   log="$logs/$stamp-$n-$step.log"
   _model=$(step_model) _mcp=$(step_mcp)
   # shellcheck disable=SC2086
@@ -739,7 +742,23 @@ held_runs() { case "$1" in build|commit|red|demo-brief|agent-demo|accept) return
 # held_tail: what a stop for the owner adds while a hold stands.
 held_tail() { [ -z "$held" ] || printf '\nBefore anything ships, the owner also reads what a build changed of what only they decide (git diff and git log on docs/), then --reviewed clears the hold:\n%s\n' "$(hold_lists)"; }
 
-[ -n "$dry" ] || trap left_summary EXIT
+# time_note STATUS: at the run's end. A stop for the owner (2) is written to stops.tsv beside the
+# logs (epoch, date, gate, step, why), so time-report.sh can say how long it sat before the next
+# run. A stop for the owner or with nothing left (0) prints time-report.sh's one-paragraph summary
+# of the last 7 days, when one has not been printed for this checkout in the last 24 hours and any
+# step was recorded; it is printed before the run's last line (left_summary).
+time_note() {
+  if [ "$1" = 2 ]; then
+    mkdir -p "$logs" && printf '%s\t%s\t%s\t%s\t%s\n' "$(date +%s)" "$(date +%Y-%m-%d)" "${gate:--}" "${step:--}" \
+      "$(printf '%s' "${why:-}" | tr '\t\n' '  ' | cut -c 1-200)" >> "$logs/stops.tsv"
+  fi
+  case $1 in 0|2) ;; *) return 0 ;; esac
+  _shown=$(cat "$statedir/time-report-shown" 2>/dev/null); case "$_shown" in ''|*[!0-9]*) _shown=0 ;; esac
+  [ $(( $(date +%s) - _shown )) -ge 86400 ] || return 0
+  _p=$(sh "$SB_PLUGIN/scripts/time-report.sh" --brief 2>/dev/null) && [ -n "$_p" ] || return 0
+  printf 'advance: %s\n' "$_p"; date +%s > "$statedir/time-report-shown"
+}
+[ -n "$dry" ] || trap 'sb_rc=$?; time_note "$sb_rc"; left_summary' EXIT
 n=0 seen='|'
 # An order the run starts with, or one whose gate is already gone: the loop's first check
 # reports how it ended, so a later run never inherits it silently.
