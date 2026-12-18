@@ -344,9 +344,21 @@ fi
 # How many proof commands run-proofs.sh runs at once: "proofs.jobs", "auto" or a whole number.
 if printf '%s\n' "$cfg" | grep -q '^proofs'; then
   for k in $(printf '%s\n' "$cfg" | sed -n 's/^proofs\.\([A-Za-z_]*\).*/\1/p' | sort -u); do
-    case "$k" in jobs) ;; *) err "\"proofs\" has an unknown key \"$k\" (jobs)" ;; esac
+    case "$k" in jobs|alone) ;; *) err "\"proofs\" has an unknown key \"$k\" (jobs, alone)" ;; esac
   done
   _pj=$(sb_get "$cfg" proofs.jobs 2>/dev/null) || _pj=
+  _pal=$(_k=0; _n=$(sb_count "$cfg" proofs.alone); while [ "$_k" -lt "$_n" ]; do sb_get "$cfg" "proofs.alone.$_k"; _k=$((_k + 1)); done)
+  if printf '%s\n' "$cfg" | grep -q '^proofs\.alone' && [ -z "$_pal" ]; then err "\"proofs.alone\" is a list of patterns (a substring or a shell glob of a proof command), such as [\"make plants\", \"docker run*\"]"; fi
+  [ -z "$_pal" ] || say "proofs.alone: a proof command holding or matching one of these runs by itself after the others: $(printf '%s\n' "$_pal" | sed 's/.*/"&"/' | tr '\n' ' ' | sed 's/ $//')"
+  # A proof that plants violations, beside others, fails them.
+  case "$_pj" in ''|1) ;; *)
+    _dv=$(sb_done_view 2>/dev/null)
+    [ -n "$_dv" ] && [ -f "$_dv" ] && awk '/^Proof:/ { on = 1; next } on && /^    / { print substr($0, 5); next } on && NF { on = 0 }' "$_dv" | awk 'tolower($0) ~ /plant/ && !seen[$0]++' |
+      while IFS= read -r _pc; do
+        _cov=; printf '%s\n' "$_pal" | { while IFS= read -r _ap; do [ -n "$_ap" ] || continue; case "$_pc" in *"$_ap"*|$_ap) exit 0 ;; esac; done; exit 1; } && _cov=1
+        [ -n "$_cov" ] || say "warning: proofs.jobs runs several proofs at once, and \`$_pc\` looks like one that plants violations into the tree, which fails whatever runs beside it; name it in proofs.alone"
+      done ;;
+  esac
   case "$_pj" in
     auto) say "proofs.jobs: run-proofs.sh (and --plan) runs several distinct proof commands at once, as many as this machine's idle cores and free memory allow when it starts (one per idle core, one per free GiB, at least 1; one at a time when the fleet says safe_to_start is false), and reports them in the usual order. Only for proofs that share no database, stack or tree change" ;;
     ''|*[!0-9]*|0*) err "\"proofs.jobs\" is \"$_pj\": \"auto\" (sized from this machine's idle cores and free memory) or a whole number of 1 or more; leave it out to run proofs one at a time" ;;
@@ -361,8 +373,15 @@ case "$_rp" in
   *[!0-9]*|0) err "\"review.passes\" is \"$_rp\": the most adversarial review passes a plan draft gets, a whole number of 1 or more" ;;
   *) say "review.passes: a plan draft gets at most $_rp adversarial review pass(es) (2 when unset), and stops sooner on a pass with no major finding" ;;
 esac
+# How many reviewers run the first pass at once: "review.reviewers" (3 when unset).
+_rr=$(sb_get "$cfg" review.reviewers 2>/dev/null) || _rr=
+case "$_rr" in
+  '') ;;
+  *[!0-9]*|0) err "\"review.reviewers\" is \"$_rr\": how many adversarial reviewers run a plan draft's first pass at once, a whole number of 1 or more" ;;
+  *) say "review.reviewers: a plan draft's first pass runs as $_rr reviewer(s) at once, each with its share of the attack questions (3 when unset); later passes review only what the fold changed" ;;
+esac
 for k in $(printf '%s\n' "$cfg" | sed -n 's/^review\.\([A-Za-z_]*\).*/\1/p' | sort -u); do
-  case "$k" in passes) ;; *) err "\"review\" has an unknown key \"$k\" (passes)" ;; esac
+  case "$k" in passes|reviewers) ;; *) err "\"review\" has an unknown key \"$k\" (passes, reviewers)" ;; esac
 done
 # What the owner settled for every gate: "autonomy".
 if printf '%s\n' "$cfg" | grep -q '^autonomy\.'; then

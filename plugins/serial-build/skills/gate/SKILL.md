@@ -277,6 +277,13 @@ Steps 2 to 4 never call AskUserQuestion; the owner reads the plan once, at step 
 proof" item goes to the reviewer in step 4 to measure, and its measured answer is folded in. A
 genuine design question goes to the "New open questions" list.
 
+Draft from reading, not from running. Do not start measurement runs, benchmarks, probes of other
+machines or stacks while drafting, and never wait on one: each such question is a "Decide by
+proof" item (what to measure, the command, and what each answer would change in the plan), which
+the reviewer measures in step 4 or the build's first task settles. A drafter that measured as it
+wrote spent most of its 79 minutes before the first review waiting on runs the reviewer was about
+to make anyway.
+
 While building, the builder may be blocked for half an hour or more on something outside the
 repository (CI, a deploy, an account the owner must create). Then a partial red run on the slices
 already finished uses the wait (`/serial-build:red`, "When to run"), instead of finished code
@@ -303,12 +310,28 @@ review pack, which bundles what the reviewer would otherwise read one file at a 
 the gate's roadmap section, the decision records and open questions it names, CLAUDE.md, the
 threat model, and every file the draft names in backticks):
 `sh "${CLAUDE_PLUGIN_ROOT}/scripts/review-pack.sh" <the draft's path> --out "${TMPDIR:-/tmp}/review-pack-<gate>.md"`.
-Name the source files the tasks touch in backticks in the draft, so the pack holds them. Launch the
-`serial-build:adversarial-reviewer` agent with: the pack's path (tell it to read the pack first,
-whole), any source file the pack lists as too large, and
-three to five attack questions specific to this gate (what would make it fail its own QA, what
-contradicts a record, what would not build). Tell it it may copy the repository into a scratch
-folder and try the risky parts, and must measure rather than assume.
+Name the source files the tasks touch in backticks in the draft, so the pack holds them.
+
+**The first pass runs as several reviewers at once.** Launch `review.reviewers` reviewers (3 when
+unset; 1 runs the single reviewer of before) as `serial-build:adversarial-reviewer` agents in one
+message, so they run in parallel, each with the pack's path (tell it to read the pack first,
+whole), any source file the pack lists as too large, and its own share of the attack questions
+below, told that the other shares go to other reviewers and that it reports only on its own:
+
+- **Build:** three to five attack questions specific to this gate on what would not build or would
+  fail its own QA. Tell it it may copy the repository into a scratch folder and try the risky
+  parts, and must measure rather than assume; it takes every "Decide by proof" item.
+- **Records and scope:** what contradicts a decision record or an open question's answer, the
+  `Owner only` question and the does-the-demo-need-it question below.
+- **Proof:** the Proof block question below for a draft that says `Demo by: agent`; for an owner
+  demo, whether the demo brief and its break step show the acceptance sentence, and what the red
+  lane will find first.
+
+With two reviewers, Build takes the Proof share too; with four or more, Build's questions are split
+between them. Merge what they return into one list before folding: one finding per problem (the
+higher score where two report it), each kept with the reviewer that found it, and the pass's
+verdict the strictest any of them gave. A pass of several reviewers is one pass for
+`review.passes` and the stopping rule below.
 
 Ask the reviewer, too, whether any question on the draft's lists should carry `Owner only` and
 does not (spend beyond the allowance, something destroyed or not undoable, a floor): under a
@@ -331,10 +354,18 @@ that would fail if the clause were false, that the commands run the product the 
 only on a correct refusal, and that nothing in the sentence needs a person to judge; a clause no
 command shows is a major finding, and a sentence that needs judgement means `Demo by: owner`.
 
-Fold in every accepted finding; the reviewer lists findings that need a setup outside the
+Before folding, copy the draft as it stands to `${TMPDIR:-/tmp}/review-<gate>-pass<n>.md`. Fold in
+every accepted finding; the reviewer lists findings that need a setup outside the
 project's threat model unscored, under "For intake", and those are never folded (they go to
-`/serial-build:intake` after approval). Then write the pack again (the draft changed) and review
-again with the prior findings listed as already folded, so the second pass hunts for new ones. Stop after a pass with no major finding
+`/serial-build:intake` after approval).
+
+**A later pass reviews what changed, not the whole draft again.** Launch one reviewer with the
+pack's path for reference (do not write the pack again), the change the fold made
+(`diff -u ${TMPDIR:-/tmp}/review-<gate>-pass<n>.md <the draft's path>`), and the prior findings
+listed as already folded, and tell it this is a delta pass: check that each fold fixes its
+finding and breaks nothing, and hunt for new problems in what the diff touches and what that
+depends on, reading the rest of the pack only where the diff leads it. Re-measuring what the first
+pass measured is not its job, unless a fold changed what was measured. Stop after a pass with no major finding
 (+5), after a second or later pass whose verdict is "Approve as is" or "Fold and approve" (fold
 it; that fold needs no new review), or after the most passes the project allows (`review.passes`
 in `.claude/serial-build.json`, 2 when unset), and say which in one line at the end of the

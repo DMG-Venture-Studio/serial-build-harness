@@ -2208,6 +2208,12 @@ expect "a review that names a new noun leaves the hold for the owner, and the dr
 check "(it says the hold stands, and runs nothing after the review)" 'printf "%s" "$out" | grep -q "did not clear the hold" && [ "$(grep -c "^-p " "$FAKE_LOG")" -eq 2 ]' "$(cat "$FAKE_LOG")"
 script "$ah4" check-config.sh
 check "the config check says what hold_review clears and what it does not" 'printf "%s" "$out" | grep -q "autonomy.hold_review: a driver session.s change to what only the owner decides is put to the adversarial reviewer"' "$out"
+printf '{"version":1,"owner":{"name":"Ada"},"review":{"reviewers":2},"red":{"test_paths":["tests/**"]}}\n' > "$WORK/rr-ok.json"
+script "$ah4" check-config.sh "$WORK/rr-ok.json"
+check "review.reviewers says how many run the first pass at once" '[ "$code" = 0 ] && printf "%s" "$out" | grep -q "review.reviewers: a plan draft.s first pass runs as 2 reviewer(s) at once"' "$out"
+printf '{"version":1,"owner":{"name":"Ada"},"review":{"reviewers":"many"},"red":{"test_paths":["tests/**"]}}\n' > "$WORK/rr-bad.json"
+script "$ah4" check-config.sh "$WORK/rr-bad.json"
+check "review.reviewers must be a whole number of 1 or more" '[ "$code" = 1 ] && printf "%s" "$out" | grep -q "\"review.reviewers\" is \"many\""' "$out"
 printf '{"version":1,"owner":{"name":"Ada"},"review":{"passes":0},"red":{"test_paths":["tests/**"]}}\n' > "$WORK/rp-bad.json"
 script "$ah4" check-config.sh "$WORK/rp-bad.json"
 check "review.passes must be 1 or more" '[ "$code" = 1 ] && printf "%s" "$out" | grep -q "\"review.passes\" is \"0\""' "$out"
