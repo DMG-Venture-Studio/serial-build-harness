@@ -4,7 +4,7 @@
 # Usage: sh tests/red-thresholds.sh [shell to run the scripts with, default sh]
 . "$(dirname "$0")/helpers.sh"
 echo "== running with: $SHELL_UNDER_TEST"
-today=$(date +%Y-%m-%d)
+today=$SB_TODAY
 
 cfg_on='{"version":1,"owner":{"name":"Ada"},"generated":[{"path":"src/gen/**"}],"red":{"test_paths":["tests/**"],"lanes":[{"name":"core","focus":"the core","paths":["src/core/**"]},{"name":"web","focus":"the routes","paths":["src/web/**"]}],"thresholds":{"no_product_change":true,"clean_run_ends":true,"untouched_lanes":true},"delta_paths":["src/core/kernel/**"]}}'
 cfg_off='{"version":1,"owner":{"name":"Ada"},"red":{"test_paths":["tests/**"],"lanes":[{"name":"core","focus":"the core","paths":["src/core/**"]},{"name":"web","focus":"the routes","paths":["src/web/**"]}]}}'

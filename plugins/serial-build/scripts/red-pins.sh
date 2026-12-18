@@ -136,7 +136,7 @@ case "$mode" in
         printf 'serial-build: these lines of the project'"'"'s own instructions still say a shipped red test is not edited, and they are all that still pins one; change them (this notice is not repeated):\n%s\n' "$(printf '%s\n' "$stale" | cut -c 1-240 | sed 's/^/  /')"
       fi
     fi
-    mkdir -p "${m%/*}" 2>/dev/null && date +%Y-%m-%d > "$m"
+    mkdir -p "${m%/*}" 2>/dev/null && sb_today > "$m"
     exit 0
     ;;
   *)

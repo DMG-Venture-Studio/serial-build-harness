@@ -72,8 +72,8 @@ case "$mode" in
     [ "${2:-}" = --said ] && [ -n "${3:-}" ] || usage
     [ -n "$gate" ] || refuse "no gate is active (no $plan), so there is nothing to allow: the pass merges now without it"
     mkdir -p "${words%/*}" 2>/dev/null
-    printf 'gate=%s\ndate=%s\nwords=%s\n' "$gate" "$(date +%Y-%m-%d)" "$(printf '%s' "$3" | tr '\n' ' ')" > "$words"
-    echo "tooling-merge: recorded: a tooling fix may merge while $gate is in flight, on the owner's words of $(date +%Y-%m-%d). The record ends when $gate ships; withdraw takes it back."
+    printf 'gate=%s\ndate=%s\nwords=%s\n' "$gate" "$(sb_today)" "$(printf '%s' "$3" | tr '\n' ' ')" > "$words"
+    echo "tooling-merge: recorded: a tooling fix may merge while $gate is in flight, on the owner's words of $(sb_today). The record ends when $gate ships; withdraw takes it back."
     exit 0 ;;
   withdraw)
     if [ -f "$words" ]; then rm -f "$words"; echo "tooling-merge: the record is withdrawn; a tooling fix waits for the handoff again."

@@ -231,7 +231,7 @@ if [ "$mode" = spend ]; then
       [ -n "${2:-}" ] || refuse 'usage: next-step.sh spend --stopped "<what>"'
       what=$(printf '%s' "$2" | tr '\t\n' '  ')
       sb_spend_running | grep -q "^$what (" 2>/dev/null || grep -qF "$TAB$what" "$sf" 2>/dev/null || refuse "nothing recurring is recorded as \"$what\"; --list shows the record"
-      printf '%s\t%s\t0\tstopped\t%s\n' "$(date +%s)" "$(date +%Y-%m-%d)" "$what" >> "$sf"
+      printf '%s\t%s\t0\tstopped\t%s\n' "$(date +%s)" "$(sb_today)" "$what" >> "$sf"
       echo "next-step: $what is recorded as torn down; it no longer counts against the budget."
       exit 0 ;;
   esac
@@ -255,7 +255,7 @@ if [ "$mode" = spend ]; then
     awk -v a="$amt" -v c="$cap" 'BEGIN { exit !(a + 0 <= c + 0) }' \
       || refuse "\$$amt for $what is more than the \$$cap a task may spend without asking; ask the owner"
   fi
-  printf '%s\t%s\t%s\t%s\t%s\n' "$(date +%s)" "$(date +%Y-%m-%d)" "$amt" "$kind" "$what" >> "$sf"
+  printf '%s\t%s\t%s\t%s\t%s\n' "$(date +%s)" "$(sb_today)" "$amt" "$kind" "$what" >> "$sf"
   echo "next-step: recorded \$$amt$([ "$kind" = per-day ] && echo " a day") for $what; it counts against the budget$([ "$kind" = per-day ] && echo " every day until you record --stopped")."
   # The owner hears at once of anything that keeps billing more than a dollar a day.
   if [ "$kind" = per-day ] && awk -v a="$amt" 'BEGIN { exit !(a + 0 > 1) }'; then

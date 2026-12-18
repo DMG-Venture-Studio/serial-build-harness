@@ -156,7 +156,7 @@ write_entry() {
     } >> "$done"
   fi
 }
-today=$(date +%Y-%m-%d)
+today=$(sb_today)
 TAB=$(printf '\t')
 refuse() { printf 'ship-gate: %s\n' "$1" >&2; exit 1; }
 # hold_proofs: takes the proof marker, so the stop hook waits while a proof may

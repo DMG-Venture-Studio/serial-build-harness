@@ -341,7 +341,12 @@ if [ -n "$lanes_seen" ]; then
         ram_gb) printf '%s' "$_fv" | grep -Eq '^[0-9]+(\.[0-9]+)?$' || err "\"lanes.fleet.ram_gb\" is \"$_fv\": a number of GB" ;;
         docker) case "$_fv" in true|false) ;; *) err "\"lanes.fleet.docker\" is \"$_fv\": true or false" ;; esac ;;
         host) ;;
-        *) err "\"lanes.fleet\" has an unknown key \"$k\" (cpus, ram_gb, docker, host)" ;;
+        secrets) _si=0 _sn=$(sb_count "$cfg" lanes.fleet.secrets 2>/dev/null) || _sn=0
+          while [ "$_si" -lt "${_sn:-0}" ]; do
+            _sv=$(sb_get "$cfg" "lanes.fleet.secrets.$_si" 2>/dev/null) || _sv=; _si=$((_si + 1))
+            case "$_sv" in ''|[0-9]*|*[!A-Za-z0-9_]*) err "\"lanes.fleet.secrets\" names \"$_sv\", which is no name of an environment variable" ;; esac
+          done ;;
+        *) err "\"lanes.fleet\" has an unknown key \"$k\" (cpus, ram_gb, docker, host, secrets)" ;;
       esac
     done
     _ls=$(sb_get "$cfg" lanes.setup 2>/dev/null) || _ls=

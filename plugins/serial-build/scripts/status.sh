@@ -41,7 +41,7 @@ awk -F '\t' '$1 == "release" { printf "  - %s: %s\n", $3, ($7 == "production" ? 
 nq=$(awk -F '\t' '$1 == "question"' "$tmp/rows" | grep -c .)
 
 name=$(sb_get "$SB_CFG" owner.name 2>/dev/null) || name=
-printf 'Status of %s, %s.\n' "$(basename "$SB_ROOT")" "$(date +%Y-%m-%d)"
+printf 'Status of %s, %s.\n' "$(basename "$SB_ROOT")" "$(sb_today)"
 section "In production:" "$tmp/prod"
 section "Staged (accepted on staging, not in production), and why:" "$tmp/staged"
 if [ -s "$tmp/unknown" ]; then

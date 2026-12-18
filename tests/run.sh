@@ -707,7 +707,7 @@ status; expect "the reused slug is judged on this plan's own record" 0 "1 of 1 r
 echo "-- red-file: one call from the agents' output to a drafted Red run (issue 2)"
 rf="$WORK/rf"
 cp -R "$proj" "$rf"
-today=$(date +%Y-%m-%d)
+today=$SB_TODAY
 git -C "$rf" rm -q docs/plan.md && git -C "$rf" commit -qm "Handoff: two-accounts shipped"
 printf '# rf-gate\n\nAcceptance: Ada can say it refuses an empty statement.\n\nProof:\n\n    sh tests/check.sh\n\nTried to break (the red lane attempts at least these):\n- an empty statement\n- a broken neighbour\n' > "$rf/docs/plan.md"
 commit "$rf" "Plan: rf-gate"
@@ -1494,7 +1494,7 @@ script "$tm" tooling-merge.sh allow --said "Merge while a gate is in flight; thi
 expect "the owner's words are recorded for the active gate" 0 "may merge while first-gate is in flight"
 check "recording them moves no commit and changes no file of the project" '[ "$(git -C "$tm" rev-parse HEAD)" = "$tm_head" ] && [ -z "$(git -C "$tm" status --porcelain)" ]' "$(git -C "$tm" status --porcelain)"
 script "$tm" tooling-merge.sh check
-expect "with the words recorded the pass may merge during the gate" 0 "the owner's words of $(date +%Y-%m-%d) allow it while first-gate is in flight (\"Merge while a gate is in flight; this overrides the skill for this pass.\")"
+expect "with the words recorded the pass may merge during the gate" 0 "the owner's words of $SB_TODAY allow it while first-gate is in flight (\"Merge while a gate is in flight; this overrides the skill for this pass.\")"
 echo 'x = 5' > "$tm/src/app.py"
 script "$tm" tooling-merge.sh check
 expect "even so, never into uncommitted work" 1 "uncommitted work in this checkout (src/app.py)"
@@ -1515,7 +1515,7 @@ check "(the file is named)" 'printf "%s" "$out" | grep -q ": docs/plan.md\. "' "
 git -C "$WORK/tm-wt" reset -q --hard HEAD~1
 script "$tm" tooling-merge.sh merge "Tooling fix: json-parser-crash, a blank key is refused"
 expect "the pass merges during the gate on the recorded words" 0 "is merged at"
-check "the merge commit carries the owner's words, and the fix is in" 'git -C "$tm" log -1 --format=%B | grep -qx "During-Gate: first-gate. The owner said, $(date +%Y-%m-%d): \"Merge while a gate is in flight; this overrides the skill for this pass.\"" && git -C "$tm" log -1 --format=%s | grep -qx "Tooling fix: json-parser-crash, a blank key is refused" && [ "$(git -C "$tm" rev-list --parents -n 1 HEAD | wc -w | tr -d " ")" -eq 3 ] && grep -q "blank key" "$tm/tests/check.sh"' "$(git -C "$tm" log -1 --format=%B)"
+check "the merge commit carries the owner's words, and the fix is in" 'git -C "$tm" log -1 --format=%B | grep -qx "During-Gate: first-gate. The owner said, $SB_TODAY: \"Merge while a gate is in flight; this overrides the skill for this pass.\"" && git -C "$tm" log -1 --format=%s | grep -qx "Tooling fix: json-parser-crash, a blank key is refused" && [ "$(git -C "$tm" rev-list --parents -n 1 HEAD | wc -w | tr -d " ")" -eq 3 ] && grep -q "blank key" "$tm/tests/check.sh"' "$(git -C "$tm" log -1 --format=%B)"
 check "the merge says what it left for the gate to verify again: the red verdict, the demo marks, a recorded pass of the proofs" 'printf "%s" "$out" | grep -q "red verdict is computed again" && printf "%s" "$out" | grep -q "demo marks" && printf "%s" "$out" | grep -q "run-proofs.sh --plan"' "$out"
 script "$tm" red-guard.sh verify; expect "the red run that was out through that merge is not void and not partial: only a test moved under it" 0 "so the run attacked the code that is here"
 script "$tm" red-guard.sh abort
@@ -1968,7 +1968,7 @@ export FAKE_PLAN="$(q_plan none "$(printf -- '- guest-name: greet an empty name 
 drive "$dr" --until first-gate --said "build until first-gate" --budget 5 --max-steps 2
 expect "a draft whose every new question carries a recommendation is approved by the order" 1 "limit of 2 steps"
 check "the plan was approved under the order, and the driver committed what it took, by itself" 'git -C "$dr" log --format=%s | grep -q "approved under the owner.s standing order" && [ "$(git -C "$dr" log -1 --format=%s)" = "serial-build: recommendations taken at approval of first-gate" ] && [ -z "$(git -C "$dr" status --porcelain)" ]' "$(git -C "$dr" log --format=%s)"
-check "each is a Taken line under the plan's title: the recommendation, the order's date, and that the owner did not answer" 'sed -n 3p "$dr/docs/plan.md" | grep -q "^Taken: guest-name: \"refuse it, as the gate is written.\" Taken on its recommendation under the standing order of $(date +%Y-%m-%d); not answered by the owner, who may overrule it through /serial-build:intake.$" && sed -n 5p "$dr/docs/plan.md" | grep -q "^Taken: trim-name: \"yes.\" Taken on its recommendation"' "$(sed -n 1,6p "$dr/docs/plan.md")"
+check "each is a Taken line under the plan's title: the recommendation, the order's date, and that the owner did not answer" 'sed -n 3p "$dr/docs/plan.md" | grep -q "^Taken: guest-name: \"refuse it, as the gate is written.\" Taken on its recommendation under the standing order of $SB_TODAY; not answered by the owner, who may overrule it through /serial-build:intake.$" && sed -n 5p "$dr/docs/plan.md" | grep -q "^Taken: trim-name: \"yes.\" Taken on its recommendation"' "$(sed -n 1,6p "$dr/docs/plan.md")"
 check "the driver says what it took" 'printf "%s" "$out" | grep -q "2 recommendation(s) taken that the owner did not answer: guest-name, trim-name"' "$out"
 script "$dr" advance.sh --taken
 expect "--taken lists every recommendation taken without the owner's answer" 0 "first-gate, guest-name: refuse it, as the gate is written."
@@ -2167,7 +2167,7 @@ export FAKE_PLAN="$(printf '%s\n' "$order_plan" | sed 's/^- none$/- trim-name: t
 drive "$au"
 expect "with both keys the driver goes from no plan to the ship with no order, and stops only for the stage's demo" 2 "stopped for the owner at stage-demo"
 check "it drafted, approved, built, attacked and handed off, in that order, and ran no demo brief" '[ "$(sed -n "s/^-p \([^ ]*\).*/\1/p" "$FAKE_LOG" | tr "\n" " ")" = "/serial-build:gate /serial-build:gate Continue /serial-build:red /serial-build:handoff " ] && grep -q -- "-p /serial-build:gate --by-order" "$FAKE_LOG"' "$(cut -c 1-70 "$FAKE_LOG")"
-check "the question was taken on its recommendation and recorded as taken under the setting, not as answered" 'grep -q "^Taken: trim-name: \"yes.\" Taken on its recommendation under the project.s setting autonomy.plans = reviewed, on $(date +%Y-%m-%d); not answered by the owner" "$au/docs/done.md" && printf "%s" "$out" | grep -q "approved under the project.s setting autonomy.plans with 1 recommendation(s) taken"' "$(grep Taken "$au/docs/done.md")$out"
+check "the question was taken on its recommendation and recorded as taken under the setting, not as answered" 'grep -q "^Taken: trim-name: \"yes.\" Taken on its recommendation under the project.s setting autonomy.plans = reviewed, on $SB_TODAY; not answered by the owner" "$au/docs/done.md" && printf "%s" "$out" | grep -q "approved under the project.s setting autonomy.plans with 1 recommendation(s) taken"' "$(grep Taken "$au/docs/done.md")$out"
 check "the done entry's accepting words name the setting, that no demo was run and that the owner did not run it" 'grep -q "^Accepted: \"Project setting autonomy.demos = agent: the owner settled in the project.s config that every gate is accepted on its proofs and that they demo a finished stage, and the plan says Demo by: agent, so the gate is accepted on its proofs: the red lane.s record is clear and every command in the plan.s Proof block passed at [0-9a-f]*\. No demo was run, and the owner did not run it\.\"$" "$au/docs/done.md" && grep -q "^Accepted by: Ada, through the project.s setting that every gate is accepted on its proofs$" "$au/docs/done.md"' "$(grep "^Accepted" "$au/docs/done.md")"
 script "$au" advance.sh --order
 expect "no standing order was made for it" 0 "there is no standing order"
@@ -2472,7 +2472,7 @@ expect "where the owner is needed anyway, at a plan to approve, the stage's demo
 check "the owner is asked whether the stage's Goal is true, and told the plan also waits" 'printf "%s" "$out" | grep -q "^ask: Every gate of the stage one has shipped\..*say whether this is true: Ada is greeted and seen off by name\.$" && printf "%s" "$out" | grep -q "^why: .*the reviewed draft of the plan for third-gate also waits for their approval" && printf "%s" "$out" | grep -q "^run: /serial-build:demo-brief stage one "' "$out"
 script "$ag" ship-gate.sh --stage-demo one --accepted "The whole stage works."
 expect "a stage's demo is not recorded without the brief the owner ran" 1 "no brief for the demo of the stage \"one\" is filed"
-printf '# Stage demo: one\n\nWhat to do: greet Ada, then see her off.\n' > "$ag/docs/decisions/sources/stage-demo-one-$(date +%Y-%m-%d).md"; commit "$ag" "Stage demo brief: one"
+printf '# Stage demo: one\n\nWhat to do: greet Ada, then see her off.\n' > "$ag/docs/decisions/sources/stage-demo-one-$SB_TODAY.md"; commit "$ag" "Stage demo brief: one"
 script "$ag" ship-gate.sh --stage-demo one --accepted "Standing order of 2026-01-01 (build until third-gate): the stage passed."
 expect "a stage is accepted only by the owner's own words, never an order's" 1 "a stage's demo is the owner's own"
 script "$ag" ship-gate.sh --stage-demo one --accepted "Demo by: agent, in the plan the owner approved: the stage passed."

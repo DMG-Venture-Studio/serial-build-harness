@@ -302,7 +302,7 @@ if [ -n "$until" ]; then
     cp "$order" "$order.dry" && trap 'mv "$order.dry" "$order"' EXIT
   fi
   mkdir -p "${order%/*}" 2>/dev/null
-  printf 'gate=%s\ndate=%s\nwords=%s\nbudget=%s\nsince=%s\nbrief=%s\nagent_demos=%s\n' "$until" "$(date +%Y-%m-%d)" "$(printf '%s' "${said:-build until $until}" | tr '\n' ' ')" "$budget" "$since" "$brief" "$demos" > "$order"
+  printf 'gate=%s\ndate=%s\nwords=%s\nbudget=%s\nsince=%s\nbrief=%s\nagent_demos=%s\n' "$until" "$(sb_today)" "$(printf '%s' "${said:-build until $until}" | tr '\n' ' ')" "$budget" "$since" "$brief" "$demos" > "$order"
   if [ -n "$budget" ]; then _w="third-party spend (services, infrastructure, paid APIs) within \$$budget${prev:+, \$$prev already recorded under it}"
   else _w="no third-party spend pre-approved (no --budget or standing.spend_usd above 0), so anything billed is asked about first"; fi
   [ -n "$dry" ] || printf 'advance: standing order recorded: build until %s has shipped; %s. Claude sessions bill nothing and are never limited by it. Gates the confirmed brief leaves without a demo (Demo by: agent, accepted on their proofs): %s.\n' "$until" "$_w" "${demos:-none (no confirmed brief lists one)}"
@@ -531,7 +531,7 @@ left_summary() {
 record_taken() {
   _pf=$(sb_plan_file)
   if sb_order_live; then _under="the standing order of $SB_ORDER_DATE" _short="the standing order" _yours="your standing order"
-  else _under="the project's setting autonomy.plans = reviewed, on $(date +%Y-%m-%d)" _short="the project's setting autonomy.plans" _yours="the project's setting autonomy.plans"; fi
+  else _under="the project's setting autonomy.plans = reviewed, on $(sb_today)" _short="the project's setting autonomy.plans" _yours="the project's setting autonomy.plans"; fi
   _lines=$(printf '%s\n' "$take_rows" | awk -F '\t' -v d="$_under" '{ printf "Taken: %s: \"%s\" Taken on its recommendation under %s; not answered by the owner, who may overrule it through /serial-build:intake.\n", $3, $6, d }')
   _blocking=$(printf '%s\n' "$take_rows" | awk -F '\t' '$2 == "blocking" { printf "%s%s", (n++ ? ", " : ""), $3 }')
   L=$_lines B=$_blocking awk '
@@ -549,7 +549,7 @@ record_taken() {
       || echo "advance: the Taken lines are written in $_pf but could not be committed; the next commit carries them."
   fi
   mkdir -p "${taken%/*}" 2>/dev/null
-  printf '%s\n' "$take_rows" | awk -F '\t' -v e="$(date +%s)" -v d="$(date +%Y-%m-%d)" -v g="$gate" '{ printf "%s\t%s\t%s\t%s\t%s\n", e, d, g, $3, $6 }' >> "$taken"
+  printf '%s\n' "$take_rows" | awk -F '\t' -v e="$(date +%s)" -v d="$(sb_today)" -v g="$gate" '{ printf "%s\t%s\t%s\t%s\t%s\n", e, d, g, $3, $6 }' >> "$taken"
   _names=$(printf '%s\n' "$take_rows" | awk -F '\t' '{ printf "%s%s", (n++ ? ", " : ""), $3 }')
   printf 'advance: the plan for %s was approved under %s with %s recommendation(s) taken that the owner did not answer: %s. Each is a "Taken:" line at the top of %s and in advance.sh --taken; the owner overrules one through /serial-build:intake.\n' "$gate" "$_short" "$(printf '%s\n' "$take_rows" | grep -c .)" "$_names" "$_pf"
   notify "The plan for $gate was approved under $_yours, taking its recommendation on each question you did not answer: $_names. Each is a \"Taken:\" line at the top of $_pf; overrule one through /serial-build:intake."
@@ -647,7 +647,7 @@ usage_line() {
     _words=$(printf '%s\n' "$_rows" | awk 'NF == 5 { printf "%s%s %s / %s / %s / %s", (n++ ? "; " : ""), $1, $2, $3, $4, $5 }')
     printf 'advance: the %s session for %s used %s turns over %s min; tokens by model (uncached in / cache write / cache read / out): %s. It measures use; nothing counts or caps it.\n' \
       "$step" "$gate" "$_turns" "$(( (${_ms:-0} + 30000) / 60000 ))" "${_words:-none reported}" | tee -a "$log"
-    printf '%s\n' "$_rows" | awk -v e="$(date +%s)" -v d="$(date +%Y-%m-%d)" -v g="$gate" -v s="$step" -v t="$_turns" -v ms="$_ms" \
+    printf '%s\n' "$_rows" | awk -v e="$(date +%s)" -v d="$(sb_today)" -v g="$gate" -v s="$step" -v t="$_turns" -v ms="$_ms" \
       'NF == 5 { printf "%s\t%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\t%s\t%s\n", e, d, g, s, $1, t, ms / 1000, $2, $3, $4, $5 }' >> "$logs/usage.tsv"
   else
     cat "$log.out" >> "$log" 2>/dev/null
@@ -705,7 +705,7 @@ See them with: git diff $_base -- $_paths (and git diff for what is uncommitted)
   step=$_step gate=$_gate log=$_log timed_out=$_to
   case "$_rc:$_said" in
     "0:Hold review: clear"*)
-      mkdir -p "$logs" && printf '%s\t%s\t%s\t%s\n' "$(date +%Y-%m-%d)" "${gate:--}" "$(hold_line)" "$_rlog" >> "$logs/hold-reviews.tsv"
+      mkdir -p "$logs" && printf '%s\t%s\t%s\t%s\n' "$(sb_today)" "${gate:--}" "$(hold_line)" "$_rlog" >> "$logs/hold-reviews.tsv"
       rm -f "$hold" "$hold.base"
       printf 'advance: the adversarial reviewer cleared the hold; the owner was not asked (its log: %s; every clearing is listed in %s).\n' "$_rlog" "$logs/hold-reviews.tsv"
       notify "A change to what only you decide was cleared by the adversarial reviewer under autonomy.hold_review, not by you: see $logs/hold-reviews.tsv."
@@ -749,7 +749,7 @@ held_tail() { [ -z "$held" ] || printf '\nBefore anything ships, the owner also 
 # step was recorded; it is printed before the run's last line (left_summary).
 time_note() {
   if [ "$1" = 2 ]; then
-    mkdir -p "$logs" && printf '%s\t%s\t%s\t%s\t%s\n' "$(date +%s)" "$(date +%Y-%m-%d)" "${gate:--}" "${step:--}" \
+    mkdir -p "$logs" && printf '%s\t%s\t%s\t%s\t%s\n' "$(date +%s)" "$(sb_today)" "${gate:--}" "${step:--}" \
       "$(printf '%s' "${why:-}" | tr '\t\n' '  ' | cut -c 1-200)" >> "$logs/stops.tsv"
   fi
   case $1 in 0|2) ;; *) return 0 ;; esac
