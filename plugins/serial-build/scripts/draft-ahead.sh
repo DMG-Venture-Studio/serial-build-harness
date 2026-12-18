@@ -56,7 +56,7 @@
 # nothing and start nothing; what was started before is still landed and waited for, but in a
 # lane and under a project's own step command, where nothing is ever started.
 # Environment: SB_CLAUDE (default claude) and SB_CLAUDE_ARGS, as advance.sh; SB_FLEET, the fleet
-# command (default fleet); SB_AHEAD_CORES and SB_AHEAD_LOAD stand in for the measured cores and
+# command (default fleet), and SB_AHEAD_FLEET_WAIT, the seconds it is given (5); SB_AHEAD_CORES and SB_AHEAD_LOAD stand in for the measured cores and
 # load (for a test). Each session's output is in its log beside its marker, in the temp folder.
 # Exit 0, but for usage errors (1) and wait (above). Run from the project root.
 set -u
@@ -129,7 +129,7 @@ fleet() {
   _o="$ahead/fleet.$$"
   ("$_f" status --json --no-refresh > "$_o" 2>/dev/null) > /dev/null 2>&1 < /dev/null &
   _p=$! _t=0
-  while kill -0 "$_p" 2>/dev/null && [ "$_t" -lt 5 ]; do sleep 1; _t=$((_t + 1)); done
+  while kill -0 "$_p" 2>/dev/null && [ "$_t" -lt "${SB_AHEAD_FLEET_WAIT:-5}" ]; do sleep 1; _t=$((_t + 1)); done
   if kill -0 "$_p" 2>/dev/null; then kill "$_p" 2>/dev/null; rm -f "$_o"; return 0; fi
   wait "$_p" 2>/dev/null || { rm -f "$_o"; return 0; }
   _v=$(sb_flatten < "$_o" 2>/dev/null) && _v=$(sb_get "$_v" main.safe_to_start 2>/dev/null) || _v=

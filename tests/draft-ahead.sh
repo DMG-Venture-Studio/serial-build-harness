@@ -119,11 +119,11 @@ cp "$WORK/c" "$WORK/c2"; printf '%s\n' "$CFG" > "$p/.claude/serial-build.json"
 # The fleet: main.safe_to_start, when the fleet's status gives it.
 fleet() { printf '#!/bin/sh\n%s\n' "$1" > "$WORK/fleet"; chmod +x "$WORK/fleet"; }
 fleet 'echo "{\"state\":\"ready\",\"main\":{\"safe_to_start\":1}}"'
-da "$p" SB_FLEET="$WORK/fleet" slots
+da "$p" SB_FLEET="$WORK/fleet" SB_AHEAD_FLEET_WAIT=60 slots
 check "the fleet's main.safe_to_start caps what starts" '[ "$(field fleet)" = 1 ] && [ "$(field start)" = 1 ]' "$out"
-fleet 'echo "{\"main\":{\"safe_to_start\":false}}"'; da "$p" SB_FLEET="$WORK/fleet" slots
+fleet 'echo "{\"main\":{\"safe_to_start\":false}}"'; da "$p" SB_FLEET="$WORK/fleet" SB_AHEAD_FLEET_WAIT=60 slots
 check "false starts none" '[ "$(field start)" = 0 ]' "$out"
-fleet 'echo "{\"main\":{\"safe_to_start\":true}}"'; da "$p" SB_FLEET="$WORK/fleet" slots
+fleet 'echo "{\"main\":{\"safe_to_start\":true}}"'; da "$p" SB_FLEET="$WORK/fleet" SB_AHEAD_FLEET_WAIT=60 slots
 check "true caps nothing" '[ "$(field fleet)" = none ] && [ "$(field start)" = 5 ]' "$out"
 fleet 'echo "{\"state\":\"ready\",\"workers\":[]}"'; da "$p" SB_FLEET="$WORK/fleet" slots
 check "a status without the field is left out" '[ "$(field fleet)" = "not known" ] && [ "$(field start)" = 5 ]' "$out"
