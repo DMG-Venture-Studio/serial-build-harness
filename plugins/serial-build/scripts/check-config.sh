@@ -361,8 +361,15 @@ case "$_rp" in
   *[!0-9]*|0) err "\"review.passes\" is \"$_rp\": the most adversarial review passes a plan draft gets, a whole number of 1 or more" ;;
   *) say "review.passes: a plan draft gets at most $_rp adversarial review pass(es) (2 when unset), and stops sooner on a pass with no major finding" ;;
 esac
+# How many reviewers run the first pass at once: "review.reviewers" (3 when unset).
+_rr=$(sb_get "$cfg" review.reviewers 2>/dev/null) || _rr=
+case "$_rr" in
+  '') ;;
+  *[!0-9]*|0) err "\"review.reviewers\" is \"$_rr\": how many adversarial reviewers run a plan draft's first pass at once, a whole number of 1 or more" ;;
+  *) say "review.reviewers: a plan draft's first pass runs as $_rr reviewer(s) at once, each with its share of the attack questions (3 when unset); later passes review only what the fold changed" ;;
+esac
 for k in $(printf '%s\n' "$cfg" | sed -n 's/^review\.\([A-Za-z_]*\).*/\1/p' | sort -u); do
-  case "$k" in passes) ;; *) err "\"review\" has an unknown key \"$k\" (passes)" ;; esac
+  case "$k" in passes|reviewers) ;; *) err "\"review\" has an unknown key \"$k\" (passes, reviewers)" ;; esac
 done
 # What the owner settled for every gate: "autonomy".
 if printf '%s\n' "$cfg" | grep -q '^autonomy\.'; then

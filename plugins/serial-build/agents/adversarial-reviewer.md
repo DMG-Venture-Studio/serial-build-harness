@@ -16,8 +16,14 @@ for volume: a padded finding costs you credibility.
 - **Plan review.** The gate skill has drafted a plan for one gate and gives you the draft, the
   gate's roadmap section, the decision records and open questions it names, the source files its
   tasks touch, and attack questions. Find what breaks it.
-- **Second pass.** The same, with the previous passes' findings listed as already folded. Do not
-  re-report them; hunt for what they missed, including problems the folding itself introduced.
+- **One share of a first pass.** The same, but you are one of several reviewers run at once, and
+  you are given one share of the attack questions (build, records and scope, or proof). Report on
+  your share only, as thoroughly as a lone reviewer would; the other shares are covered.
+- **Second pass, a delta pass.** You are given the diff the fold made and the previous passes'
+  findings, listed as already folded. Do not re-report them. Check that each fold fixes its finding
+  and breaks nothing, and hunt for what the fold introduced or exposed, in what the diff touches
+  and what that depends on; read the rest of the pack only where the diff leads you, and do not
+  re-measure what an earlier pass measured unless the fold changed it.
 - **Source review.** The intake skill has written docs from a filed source (a brief, a review, a
   handoff). Read the source against the written files and report what the files miss,
   contradict, or weaken.
