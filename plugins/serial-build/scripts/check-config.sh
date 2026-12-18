@@ -321,7 +321,7 @@ if [ -n "$lanes_seen" ]; then
   else
     say "lanes: several gates may be in flight at once; a gate starts (its plan approved, its tasks built) only when every gate the first sentence of its \"Depends on:\" names has shipped, and next-step.sh says waits until then"
     for k in $(printf '%s\n' "$cfg" | sed -n 's/^lanes\.\([A-Za-z_]*\).*/\1/p' | sort -u); do
-      case "$k" in dir|setup|max|env_drop|load_per_core|ram_gb) ;; *) err "\"lanes\" has an unknown key \"$k\" (dir, setup, max, env_drop, load_per_core, ram_gb)" ;; esac
+      case "$k" in dir|setup|max|env_drop|load_per_core|ram_gb|runner|fleet) ;; *) err "\"lanes\" has an unknown key \"$k\" (dir, setup, max, env_drop, load_per_core, ram_gb, runner, fleet)" ;; esac
     done
     _lm=$(sb_get "$cfg" lanes.max 2>/dev/null) || _lm=
     case "$_lm" in '') ;; *[!0-9]*|0) err "\"lanes.max\" is \"$_lm\": the most lanes lanes.sh runs at once, a whole number of 1 or more" ;; esac
@@ -329,6 +329,20 @@ if [ -n "$lanes_seen" ]; then
       _lv=$(sb_get "$cfg" "lanes.$_lk" 2>/dev/null) || continue
       printf '%s' "$_lv" | grep -Eq '^[0-9]+(\.[0-9]+)?$' && awk -v v="$_lv" 'BEGIN { exit !(v > 0) }' \
         || err "\"lanes.$_lk\" is \"$_lv\": a number above 0"
+    done
+    _lr=$(sb_get "$cfg" lanes.runner 2>/dev/null) || _lr=
+    case "$_lr" in ''|local) ;;
+      fleet) say "lanes.runner: fleet: each lane runs on a mac-fleet worker (lane-remote.sh), which clones origin with its own git login and needs Claude Code; lanes start while a worker is online with a free lane and $(sb_get "$cfg" lanes.fleet.ram_gb 2>/dev/null || echo 8) GB free" ;;
+      *) err "\"lanes.runner\" is \"$_lr\": local (this Mac, the default) or fleet (mac-fleet's workers)" ;; esac
+    for k in $(printf '%s\n' "$cfg" | sed -n 's/^lanes\.fleet\.\([A-Za-z_]*\).*/\1/p' | sort -u); do
+      _fv=$(sb_get "$cfg" "lanes.fleet.$k" 2>/dev/null) || _fv=
+      case "$k" in
+        cpus) case "$_fv" in ''|*[!0-9]*|0) err "\"lanes.fleet.cpus\" is \"$_fv\": the threads a lane takes on a worker, a whole number of 1 or more" ;; esac ;;
+        ram_gb) printf '%s' "$_fv" | grep -Eq '^[0-9]+(\.[0-9]+)?$' || err "\"lanes.fleet.ram_gb\" is \"$_fv\": a number of GB" ;;
+        docker) case "$_fv" in true|false) ;; *) err "\"lanes.fleet.docker\" is \"$_fv\": true or false" ;; esac ;;
+        host) ;;
+        *) err "\"lanes.fleet\" has an unknown key \"$k\" (cpus, ram_gb, docker, host)" ;;
+      esac
     done
     _ls=$(sb_get "$cfg" lanes.setup 2>/dev/null) || _ls=
     _i=0 _n=$(sb_count "$cfg" lanes.env_drop 2>/dev/null) || _n=0
