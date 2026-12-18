@@ -46,8 +46,8 @@ plan=$(sb_plan_file) plan_red=$(sb_red_file) planv=$(sb_plan_view)
 [ -f "$plan" ] || fail "no gate is in flight (no $plan)"
 # A plan beside its gate's done entry is a stale copy (a branch cut before the gate shipped, merged
 # after): the gate is not in flight, and nothing is written for it.
-_g=$(sb_active_gate 2>/dev/null) && sb_files_layout && [ -f "docs/done/$_g.md" ] \
-  && fail "$_g has shipped (docs/done/$_g.md), so $plan is a stale copy a merge brought back; remove it, and nothing is skipped for it"
+_g=$(sb_active_gate 2>/dev/null) && sb_files_layout && _gd=$(sb_entry_file "$_g") && [ -f "$_gd" ] \
+  && fail "$_g has shipped ($_gd), so $plan is a stale copy a merge brought back; remove it, and nothing is skipped for it"
 records=$(LC_ALL=C awk -f "$SB_SCRIPTS/red-record.awk" "$planv")
 rows() { printf '%s\n' "$records" | awk -F '\t' -v k="$1" '$1 == k'; }
 runs=$(rows RUN | grep -c .)
