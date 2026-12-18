@@ -151,7 +151,7 @@ fleet_unsafe() {
   _ff=$(mktemp "${TMPDIR:-/tmp}/sb-fleet.XXXXXX") || return 1
   "$_fc" status --json > "$_ff" 2>/dev/null < /dev/null &
   _fp=$!
-  ( sleep 10; kill "$_fp" 2>/dev/null ) > /dev/null 2>&1 &
+  ( sleep "${SB_FLEET_WAIT:-10}"; kill "$_fp" 2>/dev/null ) > /dev/null 2>&1 &
   _fk=$!
   wait "$_fp" 2>/dev/null
   kill "$_fk" 2>/dev/null; wait "$_fk" 2>/dev/null

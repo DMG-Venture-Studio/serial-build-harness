@@ -9,6 +9,8 @@ echo "== running with: $SHELL_UNDER_TEST"
 mkdir -p "$WORK/bin"
 printf '#!/bin/sh\nexit 1\n' > "$WORK/bin/no-fleet"; chmod +x "$WORK/bin/no-fleet"
 export SB_FLEET="$WORK/bin/no-fleet"
+# A loaded test machine can be slow to start even a fake fleet: give it longer than a real run does.
+export SB_FLEET_WAIT=60
 
 # Each slot.sh NAME marks itself running in $SLOTS (outside the project, so the tree is not
 # changed), logs how many were running when it started and at its peak, waits until $PEERS are
@@ -187,7 +189,7 @@ SB_FLEET="$WORK/bin/ok-fleet" script "$p" run-proofs.sh
 check "a fleet that says it is safe, or a fleet with no such field, changes nothing" '[ "$code" = 0 ] && ! printf "%s" "$out" | grep -q "safe_to_start"' "$out"
 printf '#!/bin/sh\nsleep 30\n' > "$WORK/bin/stuck-fleet"; chmod +x "$WORK/bin/stuck-fleet"
 t0=$(date +%s)
-SB_FLEET="$WORK/bin/stuck-fleet" script "$p" run-proofs.sh
+SB_FLEET="$WORK/bin/stuck-fleet" SB_FLEET_WAIT=10 script "$p" run-proofs.sh
 t1=$(date +%s)
 check "a fleet that does not answer is given up after 10 seconds, and the proofs run" '[ "$code" = 0 ] && [ $((t1 - t0)) -lt 25 ] && [ "$(grep -c "^pass: " "$WORK/out")" = 3 ]' "$((t1 - t0))s: $out"
 SB_FLEET="$WORK/nowhere/fleet" script "$p" run-proofs.sh
