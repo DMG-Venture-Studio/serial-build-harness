@@ -912,6 +912,14 @@ $proofs_note}")
     notify "The $step session for $gate started something that bills every day: $over. It counts against the third-party budget until torn down."
   fi
   [ -n "$budget" ] && printf 'advance: third-party spend recorded so far: $%s of $%s.\n' "$(total)" "$budget"
+  if [ -n "$order_before" ] && [ ! -f "$SB_ROOT/.claude/serial-build.json" ]; then
+    printf 'advance: stopped for the owner: the %s session left the project without its .claude/serial-build.json: files were deleted, not the order changed. Check the checkout (git status), restore it from origin, then start the driver again.\n' "$step"
+    notify "The $step session for $gate deleted the project's files (its serial-build.json is gone). Check and restore the checkout before the driver runs again."; exit 2
+  fi
+  if [ -n "$order_before" ] && [ ! -f "$order" ]; then
+    printf 'advance: stopped for the owner: the standing order'"'"'s file (%s) is gone after the %s session: it was deleted, not changed. Check what else the session removed, then give the order again with --until.\n' "$order" "$step"
+    notify "The $step session for $gate removed the standing order's file; check the checkout, then give the order again."; exit 2
+  fi
   if [ -n "$order_before" ] && [ "$(grep -v '^spent=' "$order" 2>/dev/null | sb_hash)" != "$order_before" ]; then
     printf 'advance: stopped for the owner: the %s session changed the standing order, which only the owner gives. Nothing more runs under it; give it again with --until if it should stand.\n' "$step"
     rm -f "$order"

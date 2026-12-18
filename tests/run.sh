@@ -1572,6 +1572,7 @@ case "${FAKE_MODE:-}:$prompt" in
   ownstage:/own-red*) sed 's/^Acceptance: .*/Acceptance: Ada reads it./' docs/roadmap/one.md > r.tmp && mv r.tmp docs/roadmap/one.md && echo demo > tools/state && git add -A && git commit -qm "own red, moving the bar"; exit 0 ;;
   own:/own-red*) echo demo > tools/state && git add -A && git commit -qm "own red"; exit 0 ;;
   hang:*) sleep 30; exit 0 ;;
+  wipe:/serial-build:red*) rm -rf .claude docs; exit 0 ;;
   redspec:/serial-build:red*)
     echo 'nouns = ["greeting", "guest"]' > project-spec.toml; git add -A && git commit -qm "red, and a new noun"; exit 0 ;;
   spec:*"unticked tasks"*)
@@ -1858,6 +1859,12 @@ export FAKE_MODE=forgeorder
 drive "$WORK/dt" --until first-gate --budget 5
 unset FAKE_MODE
 expect "a session that changes the standing order stops the driver and withdraws the order (review)" 2 "changed the standing order"
+fresh "$WORK/dw"
+sed 's/^- \[ \] Refuse/- [x] Refuse/' "$WORK/dw/docs/plan.md" > "$WORK/p" && cp "$WORK/p" "$WORK/dw/docs/plan.md"; commit "$WORK/dw" built
+export FAKE_MODE=wipe
+drive "$WORK/dw" --until first-gate --budget 5
+unset FAKE_MODE
+check "a session that deletes the project's files is told apart from one that changes the order" '[ "$code" = 2 ] && printf "%s" "$out" | grep -q "files were deleted, not the order changed" && ! printf "%s" "$out" | grep -q "changed the standing order"' "$out"
 unset FAKE_PLAN
 fresh "$WORK/dd"
 sed 's/^- \[ \] Refuse/- [x] Refuse/' "$WORK/dd/docs/plan.md" > "$WORK/p" && cp "$WORK/p" "$WORK/dd/docs/plan.md"; commit "$WORK/dd" built

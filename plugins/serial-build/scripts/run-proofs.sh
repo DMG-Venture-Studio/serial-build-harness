@@ -183,7 +183,29 @@ fi
 # Each command's result, kept for the rest of the run, under <checksum of the command>: .status
 # (pass or fail, once reported), .res (pass or fail, once run), .log (its output), .gate (the gate
 # it first ran for), and, from a run of several at once, .before and .after (the tree around it).
-memo=$(mktemp -d "${TMPDIR:-/tmp}/sb-proofs-memo.XXXXXX") || exit 1
+# Proofs make temporary folders and fill caches. Where they cannot (a sandboxed shell), a proof's
+# `$(mktemp -d)` comes back empty, and `cd ""; rm -rf "$tmp"` then runs on the project itself: a
+# proof run once deleted a whole checkout this way. So the run refuses unless it can make and
+# write its own temporary folder and, where one exists, the cache folder; and every proof gets a
+# TMPDIR of its own, made and checked here (SB_PROOF_CACHE_CHECK=0 skips the cache's check).
+refuse_tmp() {
+  echo "run-proofs: $1. Proofs need a temporary folder and caches they can write; in a sandboxed shell a proof's mktemp comes back empty and its cleanup can delete the project. Run it where both are writable (outside the sandbox)." >&2
+  exit 1
+}
+memo=$(mktemp -d "${TMPDIR:-/tmp}/sb-proofs-memo.XXXXXX" 2>/dev/null) && [ -n "$memo" ] && [ -d "$memo" ] \
+  || refuse_tmp "no temporary folder could be made under ${TMPDIR:-/tmp}"
+proof_tmp="$memo/tmp"
+mkdir "$proof_tmp" 2>/dev/null && (: > "$proof_tmp/.sb-write") 2>/dev/null && rm -f "$proof_tmp/.sb-write" \
+  || { rm -rf "$memo"; refuse_tmp "the temporary folder $memo cannot be written"; }
+# What a proof itself calls: a bare `mktemp -d` (on macOS it makes its folder in the user's own
+# temporary folder whatever TMPDIR says).
+_probe=$(TMPDIR=$proof_tmp mktemp -d 2>/dev/null) && [ -n "$_probe" ] && [ -d "$_probe" ] && rmdir "$_probe" 2>/dev/null \
+  || { rm -rf "$memo"; refuse_tmp "a proof's \`mktemp -d\` fails here"; }
+_cache=${XDG_CACHE_HOME:-${HOME:-}/.cache}
+if [ "${SB_PROOF_CACHE_CHECK:-1}" != 0 ] && [ -n "$_cache" ] && [ -d "$_cache" ]; then
+  (: > "$_cache/.sb-write.$$" && rm -f "$_cache/.sb-write.$$") 2>/dev/null \
+    || { rm -rf "$memo"; refuse_tmp "the cache folder $_cache cannot be written here"; }
+fi
 wpids=
 # The workers of a run of several at once are stopped, and waited for, before the marker goes.
 trap '[ -z "$wpids" ] || { kill $wpids 2>/dev/null; wait $wpids 2>/dev/null; }; sb_proof_release; rm -rf "$memo"' EXIT
@@ -233,7 +255,7 @@ if [ "$jobs" -gt 1 ]; then
       mkdir "$memo/claim-$h" 2>/dev/null || continue
       w="$memo/$h"
       tree > "$w.before"
-      sh -c "$cmd" > "$w.log" 2>&1 < /dev/null &
+      TMPDIR=$proof_tmp sh -c "$cmd" > "$w.log" 2>&1 < /dev/null &
       _c=$!
       if wait "$_c"; then r=pass; else r=fail; fi
       _c=
@@ -282,7 +304,7 @@ while IFS="$TAB" read -r gate cmd; do
       printf '%s\n' "$ended" | grep -Fqx -- "$f" && printf '%s\n' "$f"; done)
   else
     before=$(tree)
-    if (sh -c "$cmd") > "$m.log" 2>&1 < /dev/null; then echo pass > "$m.res"; else echo fail > "$m.res"; fi
+    if (TMPDIR=$proof_tmp sh -c "$cmd") > "$m.log" 2>&1 < /dev/null; then echo pass > "$m.res"; else echo fail > "$m.res"; fi
     after=$(tree)
     [ "$before" = "$after" ] || changed=$(moved "$before" "$after")
   fi

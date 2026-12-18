@@ -12,11 +12,16 @@ P="$REPO/plugins/serial-build"
 H="$P/hooks/scripts"
 S="$P/scripts"
 FIX="$REPO/tests/fixtures"
-WORK=$(mktemp -d "${TMPDIR:-/tmp}/sb-tests.XXXXXX")
-WORK=$(cd "$WORK" && pwd -P)
+# An empty mktemp would make WORK this folder, and the cleanup below would delete it: refuse.
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/sb-tests.XXXXXX") && [ -n "$WORK" ] && [ -d "$WORK" ] \
+  || { echo "tests: no temporary folder could be made under ${TMPDIR:-/tmp}" >&2; exit 1; }
+WORK=$(cd "$WORK" && pwd -P) && [ -n "$WORK" ] && [ "$WORK" != / ] || { echo "tests: the temporary folder cannot be entered" >&2; exit 1; }
 trap '[ -n "${KEEP:-}" ] || rm -rf "$WORK"' EXIT
 export TMPDIR="$WORK/tmp"
 mkdir -p "$TMPDIR"
+# A cache of the tests' own, so run-proofs.sh's writable-cache check holds in any shell.
+export XDG_CACHE_HOME="$WORK/cache"
+mkdir -p "$XDG_CACHE_HOME"
 # Nothing from the caller's shell reaches the scripts: SB_CLAUDE_ARGS would change every
 # headless run the driver logs, and SB_PROJECT would name the project for every script.
 unset CLAUDE_PROJECT_DIR CLAUDE_PLUGIN_ROOT SB_CLAUDE_ARGS SB_PROJECT SB_FLEET SB_AHEAD_CORES SB_AHEAD_LOAD
