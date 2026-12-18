@@ -349,6 +349,13 @@ case "$mode" in
       done
       exit 0
     done
+    # A draft that ended between the driver's land and this call is not yet landed: say so, so
+    # the driver lands it and asks again, rather than stopping on a draft it thinks is unsaved.
+    # (Land always settles a draft marker, saved or dropped, so this cannot repeat.)
+    if [ -f "$ahead/draft-$wgate" ]; then
+      printf 'draft-ahead: waiting for the session started ahead to draft the plan of %s (log: %s): it has ended, and is taken in now\n' "$wgate" "$ahead/draft-$wgate.log"
+      exit 0
+    fi
     exit 1 ;;
   status)
     any=
