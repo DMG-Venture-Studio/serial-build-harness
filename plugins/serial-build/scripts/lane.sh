@@ -166,16 +166,28 @@ fi
 take_origin() {
   git -C "$folder" fetch -q origin 2>/dev/null || { printf 'lane %s: origin could not be fetched; the clone goes on as it is\n' "$gate"; return 0; }
   _up=$(git -C "$folder" rev-parse -q --verify '@{upstream}' 2>/dev/null) || return 0
+  # A lane of this gate that ran on a fleet worker (lane-remote.sh) left its commits on origin as
+  # serial-build/lane-<gate>: when that holds this clone's work and more, the clone moves up to it.
+  _lb=$(git -C "$folder" rev-parse -q --verify "refs/remotes/origin/serial-build/lane-$gate" 2>/dev/null) || _lb=
+  if [ -n "$_lb" ] && [ "$_lb" != "$(git -C "$folder" rev-parse HEAD)" ] && git -C "$folder" merge-base --is-ancestor HEAD "$_lb" 2>/dev/null \
+    && [ -z "$(git -C "$folder" status --porcelain --untracked-files=no 2>/dev/null)" ]; then
+    git -C "$folder" merge -q --ff-only "$_lb" >/dev/null 2>&1 \
+      && printf 'lane %s: moved up to serial-build/lane-%s, which a lane on a fleet worker left on origin\n' "$gate" "$gate"
+  fi
   git -C "$folder" merge-base --is-ancestor "$_up" HEAD 2>/dev/null && return 0
   if [ -n "$(git -C "$folder" status --porcelain --untracked-files=no 2>/dev/null)" ]; then
     printf 'lane %s: origin has moved, and the clone holds uncommitted work, so nothing is merged yet\n' "$gate"; return 0
   fi
-  if git -C "$folder" merge -q --no-edit "$_up" >/dev/null 2>&1; then
+  if _mo=$(git -C "$folder" merge -q --no-edit "$_up" 2>&1); then
     printf 'lane %s: merged what origin gained (%s); the checks that name a commit are made again on it\n' "$gate" "$(git -C "$folder" rev-parse --short "$_up")"
     return 0
   fi
   _c=$(git -C "$folder" diff --name-only --diff-filter=U 2>/dev/null | tr '\n' ' ' | sed 's/ $//')
   git -C "$folder" merge --abort >/dev/null 2>&1
+  # No conflicted file, yet no merge: a hook (pre-merge-commit, commit-msg) refused its commit.
+  if [ -z "$_c" ]; then
+    refuse "what origin gained merges into the lane of $gate with no conflict, but a hook refused the merge commit, so the merge is undone. The hook said: $(printf '%s\n' "$_mo" | grep -v '^[[:space:]]*$' | tail -n 6 | tr '\n' ' ' | sed 's/ $//'). A hook of another project folder in the repository needs that folder set up in the clone too: \"lanes.setup\" may set up every folder whose hooks run on a commit. Then run the lane again"
+  fi
   refuse "what origin gained does not merge into the lane of $gate (conflicts: ${_c:-unknown}); the merge is undone. Settle it in $folder (git merge there), then run the lane again"
 }
 take_origin
