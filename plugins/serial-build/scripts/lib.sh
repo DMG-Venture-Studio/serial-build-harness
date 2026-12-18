@@ -1001,7 +1001,9 @@ sb_plan_questions() {
   _sb_pq_others=
   [ -z "${2:-}" ] || _sb_pq_others=$(_sb_pending_gates | grep -vxF -- "$2")
   _sb_pq_floor=; [ "$(_sb_auto floor_changes)" = agent ] && _sb_pq_floor=1
-  SB_PQ_OTHERS=$_sb_pq_others awk -v openf="${1:-}" -v oname="$(sb_open_file)" -v flooragent="$_sb_pq_floor" '
+  # The owner reasons, one per line: a floor mark whose question names one still holds.
+  _sb_pq_reasons=$(_n=$(_sb_auto 'owner_reasons.#') && _i=0 && while [ "$_i" -lt "${_n:-0}" ]; do _sb_auto "owner_reasons.$_i"; _i=$((_i + 1)); done)
+  SB_PQ_REASONS=$_sb_pq_reasons SB_PQ_OTHERS=$_sb_pq_others awk -v openf="${1:-}" -v oname="$(sb_open_file)" -v flooragent="$_sb_pq_floor" '
     function asked(s) { s = tolower(s); gsub(/^[ \t*]+/, "", s); return s ~ /^ask first([:*]|$)/ }
     function clean(s) { gsub(/[*`]/, "", s); gsub(/\t/, " ", s); sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
     function isnone(v) { return tolower(v) ~ /^none([^a-z0-9-]|$)/ }
@@ -1013,12 +1015,27 @@ sb_plan_questions() {
     }
     # held TEXT: TEXT carries an "Owner only" marker that holds this plan: any marker but one
     # that names another gate of the roadmap, still to ship, as the gate it holds, and, under
-    # "autonomy": {"floor_changes": "agent"}, one whose reason is "floor" (read as any question).
+    # "autonomy": {"floor_changes": "agent"}, one whose reason is "floor" (read as any question),
+    # unless the question names one of autonomy.owner_reasons or a new noun, adapter, surface or
+    # external: those stay with the owner under the setting too, however they were marked.
+    function owners(s,   l, i, n, r) {
+      l = tolower(s); gsub(/[ \t\n]+/, " ", l)
+      if (l ~ /new (noun|adapter|surface|external)/) return 1
+      # A reason is named by any of its telling words, read by their first seven letters
+      # ("overclaiming" is named by "overclaim", "owner privacy" by "privacy"): a floor mark is
+      # let through only when it names none, so a near miss holds rather than passes.
+      n = split(tolower(ENVIRON["SB_PQ_REASONS"]), r, /[^a-z]+/)
+      for (i = 1; i <= n; i++) {
+        if (length(r[i]) < 7 || r[i] ~ /^(include|without|whether|because|another|through)/) continue
+        if (index(l, substr(r[i], 1, 7))) return 1
+      }
+      return 0
+    }
     function held(s,   t, g) {
       t = tolower(s)
       while (match(t, /owner only[ \t]*[(:]/)) {
         t = substr(t, RSTART)
-        if (flooragent && match(t, /^owner only[ \t]*\([ \t]*floor[ \t]*\)/)) { t = substr(t, RLENGTH + 1); continue }
+        if (flooragent && !owners(s) && match(t, /^owner only[ \t]*\([ \t]*floor[ \t]*\)/)) { t = substr(t, RLENGTH + 1); continue }
         if (!match(t, /^owner only[ \t]*\([^)]*\)[ \t]*,?[ \t]*gate[ \t]+[a-z0-9][a-z0-9-]*/)) return 1
         g = substr(t, 1, RLENGTH); sub(/.*[ \t]/, "", g)
         if (!(g in other)) return 1
