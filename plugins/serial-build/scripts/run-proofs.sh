@@ -242,9 +242,13 @@ if [ "$jobs" -gt 1 ]; then
     done < "${1:-$memo/queue}"
   }
   start=$(tree)
+  # No more workers than the batch has commands (proofs.alone takes some out of it), and each
+  # waited for in turn: an older bash's wait on several pids can return early once one of them
+  # has already ended.
+  bn=$(grep -c . "$memo/queue"); [ "$jobs" -le "$bn" ] || jobs=$bn
   i=0
   while [ "$i" -lt "$jobs" ]; do worker & wpids="$wpids $!"; i=$((i + 1)); done
-  wait $wpids
+  for _w in $wpids; do wait "$_w"; done
   wpids=
   # Then the commands proofs.alone names, one at a time, nothing beside them.
   if [ -s "$memo/queue-alone" ]; then worker "$memo/queue-alone" & wpids=$!; wait $wpids; wpids=; fi
