@@ -101,7 +101,7 @@ thresholds=0; printf '%s\n' "$flat" | grep -q '^red\.thresholds\.' && thresholds
 
 now=$(date +%s)
 # The period's first day and today, as local dates, for the red runs' dated lines.
-today=$(date +%Y-%m-%d)
+today=$(sb_today)
 cutdate=$(date -v-"$days"d +%Y-%m-%d 2>/dev/null || date -d "$days days ago" +%Y-%m-%d 2>/dev/null) || cutdate=
 LC_ALL=C awk -F '\t' -v now="$now" -v days="$days" -v mode="$mode" -v nlanes="$nlanes" \
   -v touched="$touched" -v thresholds="$thresholds" -v script="$SB_PLUGIN/scripts/time-report.sh" \

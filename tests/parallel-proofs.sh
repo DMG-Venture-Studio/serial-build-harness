@@ -14,7 +14,7 @@ export SB_FLEET_WAIT=60
 
 # Each slot.sh NAME marks itself running in $SLOTS (outside the project, so the tree is not
 # changed), logs how many were running when it started and at its peak, waits until $PEERS are
-# running at once (at most 20 seconds: overlap is proved by the markers, not by timing luck), and
+# running at once (at most 60 seconds: overlap is proved by the markers, not by timing luck), and
 # leaves.
 export SLOTS="$WORK/slots" SLOT_LOG="$WORK/slot.log" PEERS=1
 # cfg DIR [JOBS]: the project's config, with "proofs": {"jobs": JOBS} when JOBS is given (as JSON).
@@ -30,7 +30,7 @@ project() {
   cat > "$1/tests/slot.sh" <<'EOF'
 mkdir -p "$SLOTS"; : > "$SLOTS/$1"
 echo "$1 start $(ls "$SLOTS" | wc -l | tr -d ' ')" >> "$SLOT_LOG"
-i=0; while [ "$(ls "$SLOTS" | wc -l)" -lt "$PEERS" ] && [ "$i" -lt 20 ]; do sleep 1; i=$((i + 1)); done
+i=0; while [ "$(ls "$SLOTS" | wc -l)" -lt "$PEERS" ] && [ "$i" -lt 60 ]; do sleep 1; i=$((i + 1)); done
 echo "$1 peak $(ls "$SLOTS" | wc -l | tr -d ' ')" >> "$SLOT_LOG"
 sleep 1
 rm -f "$SLOTS/$1"

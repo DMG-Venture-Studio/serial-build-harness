@@ -9,8 +9,8 @@ echo "== running with: $SHELL_UNDER_TEST"
 # logs_of PATH: the driver's logs folder for a checkout at PATH, as advance.sh names it.
 logs_of() { printf '%s/serial-build-%s/%s/advance\n' "$TMPDIR" "$(id -u)" "$(printf '%s' "$1" | cksum | awk '{print $1}')"; }
 # row EPOCH GATE STEP MODEL TURNS SECONDS IN CACHE-WRITE CACHE-READ OUT: one usage.tsv row.
-row() { printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$1" "$(date +%Y-%m-%d)" "$2" "$3" "$4" "$5" "$6" "$7" "$8" "$9" "${10}"; }
-now=$(date +%s) today=$(date +%Y-%m-%d)
+row() { printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$1" "$SB_TODAY" "$2" "$3" "$4" "$5" "$6" "$7" "$8" "$9" "${10}"; }
+now=$(date +%s) today=$SB_TODAY
 
 # A project with a main checkout and one lane, each with its own logs.
 p="$WORK/proj"

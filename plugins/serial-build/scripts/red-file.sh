@@ -86,7 +86,7 @@ gate=$(sb_active_gate)
 if [ "$runkind" = " Short run." ] && [ "$(sb_lane < "$plan")" != short ]; then
   refuse "--short files the one run of a gate in the short lane, and $plan does not put $gate in it ($(sb_lane_words < "$plan")); file the run without --short"
 fi
-today=$(date +%Y-%m-%d)
+today=$(sb_today)
 state=$(sb_state_dir)
 voids="$state/red-voids"
 [ -f "$state/red-snapshot" ] || refuse "no red run is out (no snapshot): run red-guard.sh snapshot, brief the agents with red-brief.sh, and file their responses when they return"

@@ -352,7 +352,7 @@ script "$rf" red-brief.sh --short --out "$WORK/rb4"
 expect "(the short brief cuts the breaker's clone as any brief does)" 0 "the agent works in"
 printf '## Findings\n- none\n\n## Attempts that found nothing\n- [T1] a source with no rows: refused, naming the source.\n\n## Files written\n- none\n' > "$WORK/agent.md"
 script "$rf" red-file.sh --output "$WORK/agent.md" --short
-expect "the run is filed as a short run" 0 "0 findings. Source: \`red-add-source-$(date +%Y-%m-%d)\`. Short run. Cut from"
+expect "the run is filed as a short run" 0 "0 findings. Source: \`red-add-source-$SB_TODAY\`. Short run. Cut from"
 script "$rf" red-status.sh --record
 expect "(and the record is well formed)" 0 "well formed"
 rg="$WORK/rg"; project "$rg"

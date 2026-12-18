@@ -21,6 +21,8 @@ export TMPDIR="$WORK/tmp"
 mkdir -p "$TMPDIR"
 # A cache of the tests' own, so run-proofs.sh's writable-cache check holds in any shell.
 export XDG_CACHE_HOME="$WORK/cache"
+# One date for the whole run, so a run that crosses midnight sees one day (lib.sh sb_today).
+export SB_TODAY="${SB_TODAY:-$(date +%Y-%m-%d)}"
 mkdir -p "$XDG_CACHE_HOME"
 # Nothing from the caller's shell reaches the scripts: SB_CLAUDE_ARGS would change every
 # headless run the driver logs, and SB_PROJECT would name the project for every script.

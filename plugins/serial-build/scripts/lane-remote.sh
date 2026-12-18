@@ -17,7 +17,8 @@
 # the driver commits as it goes, and what a session left uncommitted is named in the output.
 #
 # Config, all optional, under "lanes": {"fleet": {...}}: "cpus" (the threads a lane takes, 4),
-# "docker" (true when the lane's setup or proofs need a Docker engine), "host" (one worker by
+# "docker" (true when the lane's setup or proofs need a Docker engine), "secrets" (names from
+# each worker's ~/.fleet/secrets.env the lane needs, as RAILWAY_TOKEN), "host" (one worker by
 # name; else fleet places it). Environment: SB_FLEET (the fleet command, default fleet),
 # SB_REMOTE_LANE_CMD (run on the worker in place of lane.sh, for a test).
 #
@@ -42,6 +43,10 @@ command -v "$fc" >/dev/null 2>&1 || refuse "no fleet command here, so no worker 
 cpus=$(sb_get "$SB_CFG" lanes.fleet.cpus 2>/dev/null) || cpus=4
 docker=$(sb_get "$SB_CFG" lanes.fleet.docker 2>/dev/null) || docker=
 host=$(sb_get "$SB_CFG" lanes.fleet.host 2>/dev/null) || host=
+# lanes.fleet.secrets: names from each worker's ~/.fleet/secrets.env the lane needs (its driver
+# and every proof in it see them), each passed as --secret; fleet places it only on a worker that
+# has them all.
+secrets=$(_k=0; _n=$(sb_count "$SB_CFG" lanes.fleet.secrets 2>/dev/null || echo 0); while [ "$_k" -lt "${_n:-0}" ]; do sb_get "$SB_CFG" "lanes.fleet.secrets.$_k"; _k=$((_k + 1)); done)
 
 # The folder sent: the plugin and the script, as a repository of one commit (fleet sends a
 # working tree). Made and checked before anything is sent.
@@ -117,10 +122,11 @@ EOF
 (cd "$stage" && git init -q && git add -A && git -c user.name=serial-build -c user.email=serial-build@localhost commit -qm "lane $gate") \
   || refuse "the folder to send could not be made a repository"
 
-printf 'lane-remote: %s goes to a fleet worker%s (%s threads%s)\n' "$gate" "${host:+, $host}" "$cpus" "$([ "$docker" = true ] && echo ', with Docker')"
+printf 'lane-remote: %s goes to a fleet worker%s (%s threads%s%s)\n' "$gate" "${host:+, $host}" "$cpus" "$([ "$docker" = true ] && echo ', with Docker')" "$([ -z "$secrets" ] || printf ', secrets: %s' "$(echo $secrets)")"
 set -- exec -q --remote-only --cpus "$cpus"
 [ "$docker" != true ] || set -- "$@" --docker
 [ -z "$host" ] || set -- "$@" --host "$host"
+for _s in $secrets; do set -- "$@" --secret "$_s"; done
 (cd "$stage" && "$fc" "$@" -- sh run.sh) 2> "$stage.err" | tee "$stage.out" | grep -v '^lane-remote-status: '
 cat "$stage.err" >&2
 rc=$(sed -n 's/^lane-remote-status: \([0-9]*\)$/\1/p' "$stage.out" | tail -n 1)

@@ -16,6 +16,8 @@ sb_flatten() {
 }
 
 # sb_get FLAT PATH: the decoded value, or status 1 when absent.
+# sb_today: today's date, YYYY-MM-DD; SB_TODAY fixes it (a test run that crosses midnight).
+sb_today() { printf '%s\n' "${SB_TODAY:-$(date +%Y-%m-%d)}"; }
 sb_get() {
   printf '%s\n' "$1" | LC_ALL=C awk -v k="$2" -f "$SB_SCRIPTS/json-decode.awk" -f "$SB_SCRIPTS/json-get.awk"
 }

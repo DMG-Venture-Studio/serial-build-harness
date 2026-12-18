@@ -45,7 +45,7 @@ esac
 exit 1
 EOF
 export SB_REMOTE_LANE_CMD="sh $WORK/fakelane" PLUGIN="$P" LANE_LOG="$WORK/lane.log"
-CFG='{"version":1,"owner":{"name":"Ada"},"ledger":{"layout":"files"},"lanes":{"runner":"fleet","fleet":{"cpus":6,"docker":true}},"red":{"test_paths":["tests/**"]}}'
+CFG='{"version":1,"owner":{"name":"Ada"},"ledger":{"layout":"files"},"lanes":{"runner":"fleet","fleet":{"cpus":6,"docker":true,"secrets":["RAILWAY_TOKEN","OTHER_KEY"]}},"red":{"test_paths":["tests/**"]}}'
 entry() {
   _t=$(printf '## %s\n\nDate: 2026-10-01\n\nStage: one\n\nSummary: it shipped.\n\nAccepted: "Yes."\nAccepted by: Ada\n' "$1")
   printf '%s\n<!-- ship-gate %s -->\n' "$_t" "$(printf '%s\n' "$_t" | cksum | awk '{print $1 "-" $2}')"
@@ -67,7 +67,7 @@ entry g1 > "$WORK/entry-g1"; export ENTRY="$WORK/entry-g1"
 echo "-- lane-remote.sh: the lane runs on a worker, from a clone of origin"
 p="$WORK/p"; project "$p"; : > "$LANE_LOG"; : > "$FLEET_LOG"
 LANE_END=stop script "$p" lane-remote.sh g1 -- --budget 5
-check "it is sent with fleet exec --remote-only, the config's threads and Docker" '[ "$code" = 2 ] && grep -q -- "-q --remote-only --cpus 6 --docker -- sh run.sh" "$FLEET_LOG"' "$out $(cat "$FLEET_LOG")"
+check "it is sent with fleet exec --remote-only, the config's threads, Docker and each secret it names" '[ "$code" = 2 ] && grep -q -- "-q --remote-only --cpus 6 --docker --secret RAILWAY_TOKEN --secret OTHER_KEY -- sh run.sh" "$FLEET_LOG"' "$out $(cat "$FLEET_LOG")"
 check "a lane that stops keeps its commits on origin as serial-build/lane-g1" 'git -C "$p.git" rev-parse -q --verify refs/heads/serial-build/lane-g1 >/dev/null && printf "%s" "$out" | grep -q "kept there as serial-build/lane-g1" && grep -qx "fresh g1" "$LANE_LOG"' "$out"
 check "nothing of the lane is left in the worker's slot" '[ -z "$(find "$SLOTS" -name "sbl.*" 2>/dev/null)" ]' "$(find "$SLOTS" -maxdepth 3 2>/dev/null)"
 check "origin's main is untouched" '[ "$(git -C "$p.git" rev-parse main)" = "$(git -C "$p" rev-parse HEAD)" ]' ""
@@ -96,8 +96,8 @@ check "a run starts the lane on the fleet, and it ships" 'grep -q -- "--remote-o
 echo "-- check-config"
 script "$q" check-config.sh
 check "the config check names the fleet runner" '[ "$code" = 0 ] && printf "%s" "$out" | grep -q "lanes.runner: fleet"' "$out"
-printf '{"version":1,"owner":{"name":"Ada"},"ledger":{"layout":"files"},"lanes":{"runner":"cloud","fleet":{"cpus":0}},"red":{"test_paths":["tests/**"]}}\n' > "$WORK/bad.json"
+printf '{"version":1,"owner":{"name":"Ada"},"ledger":{"layout":"files"},"lanes":{"runner":"cloud","fleet":{"cpus":0,"secrets":["bad-name"]}},"red":{"test_paths":["tests/**"]}}\n' > "$WORK/bad.json"
 script "$q" check-config.sh "$WORK/bad.json"
-check "an unknown runner, and a fleet key out of range, are errors" '[ "$code" = 1 ] && printf "%s" "$out" | grep -q "\"lanes.runner\" is \"cloud\"" && printf "%s" "$out" | grep -q "\"lanes.fleet.cpus\" is \"0\""' "$out"
+check "an unknown runner, and a fleet key out of range, are errors" '[ "$code" = 1 ] && printf "%s" "$out" | grep -q "\"lanes.runner\" is \"cloud\"" && printf "%s" "$out" | grep -q "\"lanes.fleet.cpus\" is \"0\"" && printf "%s" "$out" | grep -q "\"lanes.fleet.secrets\" names \"bad-name\""' "$out"
 
 finish
