@@ -409,6 +409,31 @@ if [ -f "$plan" ]; then
         "The plan for $gate is blocked on: ${still% }. Each is an open question with a recommendation; what do you decide?"
     fi
   fi
+  # A red run the plan schedules among its tasks (a task naming /serial-build:red with tasks after
+  # it): when it is the first unticked task, the build session cannot take it, so the red lane
+  # runs now, as a partial run on what is built. Once the red record holds more runs than the plan
+  # has red tasks ticked, the task is done: it is ticked here, and the build goes on.
+  _first=$(sb_unticked < "$plan" | grep -v '^(owner)' | head -n 1)
+  _after=$(sb_unticked < "$plan" | grep -v '^(owner)' | sed 1d | grep -v 'serial-build:red' | grep -c .)
+  case "$_first" in
+    *serial-build:red*)
+      if [ "$_after" -gt 0 ]; then
+        _runs=$(LC_ALL=C awk -f "$SB_SCRIPTS/red-record.awk" "$planv" | awk -F '\t' '$1 == "RUN"' | grep -c .)
+        _done=$(top | SB_TASK_RE=$SB_TASK_RE awk 'BEGIN { re = ENVIRON["SB_TASK_RE"] }
+          match($0, re) && substr($0, 1, RLENGTH) ~ /[xX]\]$/ && /serial-build:red/ { n++ } END { print n + 0 }')
+        if [ "$_runs" -gt "$_done" ]; then
+          SB_TASK_RE=$SB_TASK_RE awk 'BEGIN { re = ENVIRON["SB_TASK_RE"] } /^## / { body = 1 }
+            !body && !put && match($0, re) && substr($0, 1, RLENGTH) !~ /[xX]\]$/ && /serial-build:red/ {
+              b = substr($0, 1, RLENGTH); sub(/\[[ \t]*\]$/, "[x]", b); $0 = b substr($0, RLENGTH + 1); put = 1 }
+            { print }' "$plan" > "$plan.sb-tmp" && mv "$plan.sb-tmp" "$plan"
+          commit_plan "serial-build: the plan's red task is done (its run is recorded)"
+          printf 'next-step: the plan'"'"'s red task is done, its run recorded, so it is ticked: %s\n' "$_first" >&2
+        else
+          say red no "the plan's next task is a red run, with $_after task(s) after it: $_first" \
+            "/serial-build:red a partial run, as the approved plan schedules it before its remaining tasks (\"$_first\"): brief with red-brief.sh --partial on the tasks ticked so far, and file with red-file.sh --partial"
+        fi
+      fi ;;
+  esac
   # The red task is the red lane's to finish, not the builder's; a task marked (owner) is
   # one only a person can do, so it holds acceptance, not the red lane or the demo brief.
   left=$(sb_unticked < "$plan" | grep -v 'serial-build:red' | grep -c -v '^(owner)')
