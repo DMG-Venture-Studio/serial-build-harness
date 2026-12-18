@@ -132,7 +132,7 @@ fleet() {
   while kill -0 "$_p" 2>/dev/null && [ "$_t" -lt "${SB_AHEAD_FLEET_WAIT:-5}" ]; do sleep 1; _t=$((_t + 1)); done
   if kill -0 "$_p" 2>/dev/null; then kill "$_p" 2>/dev/null; rm -f "$_o"; return 0; fi
   wait "$_p" 2>/dev/null || { rm -f "$_o"; return 0; }
-  _v=$(sb_flatten < "$_o" 2>/dev/null) && _v=$(sb_get "$_v" main.safe_to_start 2>/dev/null) || _v=
+  _v=$(sb_flatten < "$_o" 2>/dev/null) && { _v2=$(sb_get "$_v" main_mac.safe 2>/dev/null) || _v2=$(sb_get "$_v" main.safe_to_start 2>/dev/null); } && _v=$_v2 || _v=
   rm -f "$_o"
   case "$_v" in
     true) echo none ;;

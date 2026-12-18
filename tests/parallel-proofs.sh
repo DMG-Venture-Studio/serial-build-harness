@@ -232,6 +232,43 @@ else
 fi
 chmod 700 "$WORK/ro-cache"
 
+echo "-- proofs.runner: each proof is handed to a command (a fleet worker), and auto sizes from the fleet"
+p="$WORK/runner"; project "$p"
+printf '{"version":1,"owner":{"name":"Ada"},"red":{"test_paths":["tests/**"]},"proofs":{"jobs":"auto","runner":"sh %s/runner.sh --"}}\n' "$WORK" > "$p/.claude/serial-build.json"
+# The runner: logs what it was handed, then runs it, as fleet exec runs the command after "--".
+printf 'shift; echo "handed: $*" >> "%s/runner.log"; exec "$@"\n' "$WORK" > "$WORK/runner.sh"
+printf '#!/bin/sh\necho "{\\"totals\\": {\\"lanes_free\\": 3}}"\n' > "$WORK/bin/free3"; chmod +x "$WORK/bin/free3"
+done_slots "$p" 4; reset_slots; PEERS=3; : > "$WORK/runner.log"
+SB_FLEET="$WORK/bin/free3" script "$p" run-proofs.sh
+expect "the run passes, through the runner" 0 "pass: two-gate: sh tests/slot.sh s4"
+check "every proof was handed to the runner as sh -c and its command" '[ "$(grep -c "^handed: sh -c sh tests/slot.sh s" "$WORK/runner.log")" = 4 ]' "$(cat "$WORK/runner.log")"
+check "auto runs as many at once as the fleet has lanes free, not this Mac's idle cores" 'printf "%s" "$out" | grep -q "proofs.jobs is auto, through proofs.runner (3: the fleet.s free lanes)" && [ "$(peak)" = 3 ]' "$out $(cat "$SLOT_LOG")"
+script "$p" check-config.sh
+check "check-config names the runner" 'printf "%s" "$out" | grep -q "proofs.runner: each proof command runs as: sh $WORK/runner.sh -- sh -c"' "$out"
+
+echo "-- proofs.runner: fleet giving up waiting for room is retried, not a failed proof"
+p="$WORK/retry"; project "$p"
+printf '{"version":1,"owner":{"name":"Ada"},"red":{"test_paths":["tests/**"]},"proofs":{"jobs":"auto","runner":"sh %s/busy.sh --"}}\n' "$WORK" > "$p/.claude/serial-build.json"
+# The runner gives up once (exit 120, fleet's error line), then runs the proof.
+printf 'shift; if [ ! -f "%s/gave-up" ]; then : > "%s/gave-up"; echo "fleet: FLEET-ERROR 120 no-room: gave up waiting" >&2; exit 120; fi; exec "$@"\n' "$WORK" "$WORK" > "$WORK/busy.sh"
+printf '#!/bin/sh\necho "{\\"lanes_for_new_caller\\": {\\"share\\": 2}, \\"totals\\": {\\"lanes_free\\": 9}}"\n' > "$WORK/bin/share2"; chmod +x "$WORK/bin/share2"
+done_slots "$p" 2; reset_slots; PEERS=1; rm -f "$WORK/gave-up"
+SB_PROOF_FLEET_BACKOFF=0 SB_FLEET="$WORK/bin/share2" script "$p" run-proofs.sh
+expect "the run passes after the retry" 0 "pass: two-gate: sh tests/slot.sh s2"
+check "the runner gave up first, and the proof passed all the same: it was handed over again" '[ -f "$WORK/gave-up" ] && [ "$code" = 0 ]' "$out"
+check "auto takes the fleet's share for a new caller over its free lanes" 'printf "%s" "$out" | grep -q "through proofs.runner (2: the fleet.s free lanes)"' "$out"
+printf 'shift; echo "fleet: FLEET-ERROR 120 no-room: gave up waiting" >&2; exit 120\n' > "$WORK/busy.sh"
+SB_PROOF_FLEET_TRIES=1 SB_PROOF_FLEET_BACKOFF=0 SB_FLEET="$WORK/bin/share2" script "$p" run-proofs.sh
+check "a fleet that keeps giving up fails the proof once the retries are spent" '[ "$code" = 1 ] && printf "%s" "$out" | grep -q "FAIL: one-gate: sh tests/slot.sh s1"' "$out"
+
+echo "-- proofs.local: a proof that needs this Mac's own logins runs here, runner or not"
+p="$WORK/local"; project "$p"
+printf '{"version":1,"owner":{"name":"Ada"},"red":{"test_paths":["tests/**"]},"proofs":{"runner":"sh %s/runner.sh --","local":["slot.sh s2"]}}\n' "$WORK" > "$p/.claude/serial-build.json"
+done_slots "$p" 2; reset_slots; PEERS=1; : > "$WORK/runner.log"
+script "$p" run-proofs.sh
+expect "the run passes" 0 "pass: two-gate: sh tests/slot.sh s2"
+check "the proof proofs.local names ran here, the other through the runner" 'grep -q "slot.sh s1" "$WORK/runner.log" && ! grep -q "slot.sh s2" "$WORK/runner.log"' "$(cat "$WORK/runner.log")"
+
 echo "-- check-config"
 p="$WORK/auto"
 cfg "$p" '"auto"'; script "$p" check-config.sh
@@ -243,6 +280,6 @@ for bad in 0 '"fast"' -2 1.5 '"03"'; do
   expect "proofs.jobs $bad is refused" 1 "\"proofs.jobs\" is "
 done
 printf '{"version":1,"owner":{"name":"Ada"},"proofs":{"jobs":2,"speed":"max"}}\n' > "$p/.claude/serial-build.json"; script "$p" check-config.sh
-expect "an unknown key under proofs is refused" 1 "\"proofs\" has an unknown key \"speed\" (jobs, alone)"
+expect "an unknown key under proofs is refused" 1 "\"proofs\" has an unknown key \"speed\" (jobs, alone, runner, local)"
 
 finish

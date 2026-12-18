@@ -321,7 +321,7 @@ if [ -n "$lanes_seen" ]; then
   else
     say "lanes: several gates may be in flight at once; a gate starts (its plan approved, its tasks built) only when every gate the first sentence of its \"Depends on:\" names has shipped, and next-step.sh says waits until then"
     for k in $(printf '%s\n' "$cfg" | sed -n 's/^lanes\.\([A-Za-z_]*\).*/\1/p' | sort -u); do
-      case "$k" in dir|setup|max|env_drop|load_per_core|ram_gb) ;; *) err "\"lanes\" has an unknown key \"$k\" (dir, setup, max, env_drop, load_per_core, ram_gb)" ;; esac
+      case "$k" in dir|setup|max|env_drop|load_per_core|ram_gb|runner|fleet) ;; *) err "\"lanes\" has an unknown key \"$k\" (dir, setup, max, env_drop, load_per_core, ram_gb, runner, fleet)" ;; esac
     done
     _lm=$(sb_get "$cfg" lanes.max 2>/dev/null) || _lm=
     case "$_lm" in '') ;; *[!0-9]*|0) err "\"lanes.max\" is \"$_lm\": the most lanes lanes.sh runs at once, a whole number of 1 or more" ;; esac
@@ -329,6 +329,20 @@ if [ -n "$lanes_seen" ]; then
       _lv=$(sb_get "$cfg" "lanes.$_lk" 2>/dev/null) || continue
       printf '%s' "$_lv" | grep -Eq '^[0-9]+(\.[0-9]+)?$' && awk -v v="$_lv" 'BEGIN { exit !(v > 0) }' \
         || err "\"lanes.$_lk\" is \"$_lv\": a number above 0"
+    done
+    _lr=$(sb_get "$cfg" lanes.runner 2>/dev/null) || _lr=
+    case "$_lr" in ''|local) ;;
+      fleet) say "lanes.runner: fleet: each lane runs on a mac-fleet worker (lane-remote.sh), which clones origin with its own git login and needs Claude Code; lanes start while a worker is online with a free lane and $(sb_get "$cfg" lanes.fleet.ram_gb 2>/dev/null || echo 8) GB free" ;;
+      *) err "\"lanes.runner\" is \"$_lr\": local (this Mac, the default) or fleet (mac-fleet's workers)" ;; esac
+    for k in $(printf '%s\n' "$cfg" | sed -n 's/^lanes\.fleet\.\([A-Za-z_]*\).*/\1/p' | sort -u); do
+      _fv=$(sb_get "$cfg" "lanes.fleet.$k" 2>/dev/null) || _fv=
+      case "$k" in
+        cpus) case "$_fv" in ''|*[!0-9]*|0) err "\"lanes.fleet.cpus\" is \"$_fv\": the threads a lane takes on a worker, a whole number of 1 or more" ;; esac ;;
+        ram_gb) printf '%s' "$_fv" | grep -Eq '^[0-9]+(\.[0-9]+)?$' || err "\"lanes.fleet.ram_gb\" is \"$_fv\": a number of GB" ;;
+        docker) case "$_fv" in true|false) ;; *) err "\"lanes.fleet.docker\" is \"$_fv\": true or false" ;; esac ;;
+        host) ;;
+        *) err "\"lanes.fleet\" has an unknown key \"$k\" (cpus, ram_gb, docker, host)" ;;
+      esac
     done
     _ls=$(sb_get "$cfg" lanes.setup 2>/dev/null) || _ls=
     _i=0 _n=$(sb_count "$cfg" lanes.env_drop 2>/dev/null) || _n=0
@@ -344,8 +358,13 @@ fi
 # How many proof commands run-proofs.sh runs at once: "proofs.jobs", "auto" or a whole number.
 if printf '%s\n' "$cfg" | grep -q '^proofs'; then
   for k in $(printf '%s\n' "$cfg" | sed -n 's/^proofs\.\([A-Za-z_]*\).*/\1/p' | sort -u); do
-    case "$k" in jobs|alone) ;; *) err "\"proofs\" has an unknown key \"$k\" (jobs, alone)" ;; esac
+    case "$k" in jobs|alone|runner|local) ;; *) err "\"proofs\" has an unknown key \"$k\" (jobs, alone, runner, local)" ;; esac
   done
+  _prn=$(sb_get "$cfg" proofs.runner 2>/dev/null) || _prn=
+  if printf '%s\n' "$cfg" | grep -q '^proofs\.runner' && [ -z "$_prn" ]; then err "\"proofs.runner\" is empty: a command each proof is handed to, such as \"fleet exec -q --\""; fi
+  _plo=$(_k=0; _n=$(sb_count "$cfg" proofs.local); while [ "$_k" -lt "$_n" ]; do sb_get "$cfg" "proofs.local.$_k"; _k=$((_k + 1)); done)
+  [ -z "$_plo" ] || say "proofs.local: a proof command holding or matching one of these runs on this machine$([ -n "$_prn" ] || echo ', as every proof does without proofs.runner'): $(printf '%s\n' "$_plo" | sed 's/.*/"&"/' | tr '\n' ' ' | sed 's/ $//')"
+  [ -z "$_prn" ] || say "proofs.runner: each proof command runs as: $_prn sh -c '<the proof>'$(case "$_prn" in *fleet*) echo ", on a mac-fleet worker, against this tree as it is" ;; esac)"
   _pj=$(sb_get "$cfg" proofs.jobs 2>/dev/null) || _pj=
   _pal=$(_k=0; _n=$(sb_count "$cfg" proofs.alone); while [ "$_k" -lt "$_n" ]; do sb_get "$cfg" "proofs.alone.$_k"; _k=$((_k + 1)); done)
   if printf '%s\n' "$cfg" | grep -q '^proofs\.alone' && [ -z "$_pal" ]; then err "\"proofs.alone\" is a list of patterns (a substring or a shell glob of a proof command), such as [\"make plants\", \"docker run*\"]"; fi
@@ -359,8 +378,10 @@ if printf '%s\n' "$cfg" | grep -q '^proofs'; then
         [ -n "$_cov" ] || say "warning: proofs.jobs runs several proofs at once, and \`$_pc\` looks like one that plants violations into the tree, which fails whatever runs beside it; name it in proofs.alone"
       done ;;
   esac
+  [ -n "$_pj" ] || printf '%s\n' "$cfg" | grep -q '^proofs\.jobs' || _pj=-
   case "$_pj" in
-    auto) say "proofs.jobs: run-proofs.sh (and --plan) runs several distinct proof commands at once, as many as this machine's idle cores and free memory allow when it starts (one per idle core, one per free GiB, at least 1; one at a time when the fleet says safe_to_start is false), and reports them in the usual order. Only for proofs that share no database, stack or tree change" ;;
+    -) ;;
+    auto) [ -n "$_prn" ] && say "proofs.jobs: run-proofs.sh (and --plan) hands several proof commands to proofs.runner at once, as many as the fleet has lanes free (else 4), and reports them in the usual order" || say "proofs.jobs: run-proofs.sh (and --plan) runs several distinct proof commands at once, as many as this machine's idle cores and free memory allow when it starts (one per idle core, one per free GiB, at least 1; one at a time when the fleet says safe_to_start is false), and reports them in the usual order. Only for proofs that share no database, stack or tree change" ;;
     ''|*[!0-9]*|0*) err "\"proofs.jobs\" is \"$_pj\": \"auto\" (sized from this machine's idle cores and free memory) or a whole number of 1 or more; leave it out to run proofs one at a time" ;;
     1) say "proofs.jobs: 1, so run-proofs.sh runs one proof command at a time, as without the key" ;;
     *) say "proofs.jobs: run-proofs.sh (and --plan) runs up to $_pj distinct proof commands at once, and reports them in the usual order. Only for proofs that share no database, stack or tree change" ;;

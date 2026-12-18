@@ -22,9 +22,12 @@
 # this Mac's load and memory with every stack running. Where fleet gives none (not installed,
 # no answer, or an older fleet), this Mac is measured here: its load per core under
 # "lanes.load_per_core" (0.8 when unset) and at least "lanes.ram_gb" (6 when unset) of memory
-# free for the next lane's driver and stack. Lanes start one at a time, each at least
-# SB_LANES_WARMUP seconds (300) after the last, so the measure sees the last one's load before
-# another starts; the first lane always starts. Where nothing can be measured, at most 3 run.
+# free for the next lane's driver and stack, and no memory pressure (macOS's pressure level at
+# warning or critical, or Linux's /proc/pressure/memory) and no swap grown since the last start,
+# since free and inactive pages overstate the room on a Mac that is swapping. Lanes start one at
+# a time, each at least SB_LANES_WARMUP seconds (300) after the last start of any lanes.sh on this
+# Mac, so the measure sees the last one's load before another starts; the first lane always
+# starts. Several projects at once are best one run, --all, which shares one measure and ceiling. Where nothing can be measured, at most 3 run.
 # "lanes.max" in the config is a ceiling on that, and --max sets the number outright, as before.
 # With --all the measure and the ceiling are shared by the projects, each of which may still name
 # a smaller "lanes.max" of its own.
@@ -48,7 +51,9 @@
 # Environment: SB_LANES (lane.sh), SB_LANES_POLL (seconds between rounds, default 30),
 # SB_LANES_WARMUP (seconds between starts while sizing, default 300), SB_LANE_CMD (the command
 # run in place of lane.sh, for a test), SB_LANES_ROOM (a command run in place of the measure, for
-# a test: it prints why, and exits 0 for room, 1 for none, 2 for no measure).
+# a test: it prints why, and exits 0 for room, 1 for none, 2 for no measure), SB_FLEET (the fleet
+# command), and SB_LANES_CORES, SB_LANES_LOAD, SB_LANES_FREE (GB), SB_LANES_PRESSURE (1, 2, 4) and
+# SB_LANES_SWAP (MB used), which stand in for what this Mac measures (for a test).
 set -u
 SB_PLUGIN=$(cd "$(dirname "$0")/.." && pwd)
 . "$SB_PLUGIN/scripts/lib.sh"
@@ -94,7 +99,7 @@ record="$state/record"
 words() {
   case "$1" in
     '') echo "not started" ;; running) echo "running" ;; 0) echo "shipped" ;; 2) echo "stopped for the owner" ;;
-    3) echo "nothing to run now" ;; *) echo "stopped (exit $1)" ;;
+    3) echo "nothing to run now" ;; 4) echo "no fleet worker took it; started again once one has room" ;; *) echo "stopped (exit $1)" ;;
   esac
 }
 name() { if [ "$1" = . ]; then printf '%s' "$2"; else printf '%s/%s' "$1" "$2"; fi; }
@@ -175,6 +180,41 @@ pending() {
     done'
 }
 # most PROJECT: the most lanes PROJECT runs at once, by its own config; nothing when it names none.
+# runner_of PROJECT: where its lanes run: "fleet" ("lanes.runner", or SB_LANES_RUNNER) on mac-fleet's
+# workers through lane-remote.sh, else "local".
+runner_of() {
+  case "${SB_LANES_RUNNER:-}" in fleet|local) echo "$SB_LANES_RUNNER"; return ;; esac
+  in_ledger "$1" 'r=$(sb_get "$SB_CFG" lanes.runner 2>/dev/null) || r=; [ "$r" = fleet ] && echo fleet || echo local'
+}
+# fleet_room PROJECT: whether a worker can take one more of its lanes now, with why. A worker is
+# fit when it is online, has Claude Code, a free fleet lane, and the memory a lane takes free
+# ("lanes.fleet.ram_gb", 8), and is "lanes.fleet.host" when that names one.
+fleet_room() {
+  _fr_ram=$(in_ledger "$1" 'sb_get "$SB_CFG" lanes.fleet.ram_gb 2>/dev/null || echo 8')
+  _fr_host=$(in_ledger "$1" 'sb_get "$SB_CFG" lanes.fleet.host 2>/dev/null')
+  _fc=${SB_FLEET:-fleet}
+  command -v "$_fc" >/dev/null 2>&1 || { echo "there is no fleet command here"; return 1; }
+  _fj=$("$_fc" status --json 2>/dev/null) && [ -n "$_fj" ] || { echo "the fleet gave no status"; return 1; }
+  _ff=$(printf '%s\n' "$_fj" | sb_flatten 2>/dev/null) || { echo "the fleet's status could not be read"; return 1; }
+  _fn=$(sb_count "$_ff" workers 2>/dev/null) || _fn=0
+  _fi=0 _fit= _fwhy=
+  while [ "$_fi" -lt "${_fn:-0}" ]; do
+    _w=$(sb_get "$_ff" "workers.$_fi.name" 2>/dev/null) || _w=?
+    _on=$(sb_get "$_ff" "workers.$_fi.online" 2>/dev/null) || _on=
+    _lf=$(sb_get "$_ff" "workers.$_fi.lanes_free" 2>/dev/null) || _lf=0
+    _rf=$(sb_get "$_ff" "workers.$_fi.ram_free_gb" 2>/dev/null) || _rf=0
+    _tl=$(_k=0; _m=$(sb_count "$_ff" "workers.$_fi.tools" 2>/dev/null || echo 0); while [ "$_k" -lt "$_m" ]; do sb_get "$_ff" "workers.$_fi.tools.$_k"; _k=$((_k + 1)); done)
+    _fi=$((_fi + 1))
+    [ -z "$_fr_host" ] || [ "$_w" = "$_fr_host" ] || continue
+    if [ "$_on" != true ]; then _fwhy="$_fwhy $_w offline;"; continue; fi
+    printf '%s\n' "$_tl" | grep -qx claude || { _fwhy="$_fwhy $_w has no Claude Code;"; continue; }
+    case "$_lf" in ''|*[!0-9]*|0) _fwhy="$_fwhy $_w has no free lane;"; continue ;; esac
+    if awk -v f="$_rf" -v r="$_fr_ram" 'BEGIN { exit !(f + 0 < r + 0) }'; then _fwhy="$_fwhy $_w has $_rf GB free, under $_fr_ram;"; continue; fi
+    _fit="$_w ($_lf lanes, $_rf GB free)"; break
+  done
+  if [ -n "$_fit" ]; then echo "a fleet worker has room: $_fit"; return 0; fi
+  echo "no fleet worker has room:${_fwhy:- no workers}" | sed 's/;$//'; return 1
+}
 most() { in_ledger "$1" 'm=$(sb_get "$SB_CFG" lanes.max 2>/dev/null) || m=; case "$m" in ""|*[!0-9]*|0) ;; *) echo "$m" ;; esac'; }
 
 # The record of this run. set_state PROJECT GATE STATE [LOG]; state_of PROJECT GATE.
@@ -195,20 +235,40 @@ ceiling=$max
 max=${max:-99}
 # room: whether this Mac can take one more lane now, with why on stdout. 0: room; 1: none; 2:
 # nothing could be measured.
+# swap_mb: the swap in use, in MB (macOS vm.swapusage), or nothing.
+swap_mb() { sysctl -n vm.swapusage 2>/dev/null | sed -n 's/.*used = \([0-9.]*\)M.*/\1/p' | awk '{ printf "%d", $1 }'; }
 room() {
   if [ -n "${SB_LANES_ROOM:-}" ]; then sh -c "$SB_LANES_ROOM"; return $?; fi
-  if command -v fleet >/dev/null 2>&1 && _fj=$(fleet status --json 2>/dev/null) && [ -n "$_fj" ]; then
+  _fc=${SB_FLEET:-fleet}
+  if command -v "$_fc" >/dev/null 2>&1 && _fj=$("$_fc" status --json 2>/dev/null) && [ -n "$_fj" ]; then
     _ff=$(printf '%s\n' "$_fj" | sb_flatten 2>/dev/null)
-    _fs=$(sb_get "$_ff" main.safe_to_start 2>/dev/null) || _fs=
-    _fr=$(sb_get "$_ff" main.reason 2>/dev/null) || _fr=
+    # main_mac.safe/why (mac-fleet's load guard), else the older main.safe_to_start/reason.
+    _fs=$(sb_get "$_ff" main_mac.safe 2>/dev/null) || _fs=$(sb_get "$_ff" main.safe_to_start 2>/dev/null) || _fs=
+    _fr=$(sb_get "$_ff" main_mac.why 2>/dev/null) || _fr=$(sb_get "$_ff" main.reason 2>/dev/null) || _fr=
     case "$_fs" in
       true) printf 'the fleet says this Mac can take another%s\n' "${_fr:+ ($_fr)}"; return 0 ;;
       false) printf 'the fleet says this Mac is full%s\n' "${_fr:+ ($_fr)}"; return 1 ;;
     esac
   fi
-  _cores=$(sysctl -n hw.ncpu 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || nproc 2>/dev/null) || _cores=
-  _load=$( { sysctl -n vm.loadavg 2>/dev/null || cat /proc/loadavg 2>/dev/null; } | tr -d '{}' | awk '{ print $1; exit }')
-  if [ -n "$(vm_stat 2>/dev/null | head -n 1)" ]; then
+  _cores=${SB_LANES_CORES:-}
+  [ -n "$_cores" ] || _cores=$(sysctl -n hw.ncpu 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || nproc 2>/dev/null) || _cores=
+  _load=${SB_LANES_LOAD:-}
+  [ -n "$_load" ] || _load=$( { sysctl -n vm.loadavg 2>/dev/null || cat /proc/loadavg 2>/dev/null; } | tr -d '{}' | awk '{ print $1; exit }')
+  # Memory pressure comes first: free and inactive pages overstate the room on a Mac that is
+  # swapping and compressing. macOS: kern.memorystatus_vm_pressure_level (1 normal, 2 warning, 4
+  # critical); Linux: /proc/pressure/memory, "some" over 10% in the last ten seconds as warning.
+  _press=${SB_LANES_PRESSURE:-}
+  [ -n "$_press" ] || _press=$(sysctl -n kern.memorystatus_vm_pressure_level 2>/dev/null || awk '/^some/ { for (i = 1; i <= NF; i++) if ($i ~ /^avg10=/) { v = substr($i, 7); print (v + 0 > 10 ? 2 : 1) } }' /proc/pressure/memory 2>/dev/null)
+  case "$_press" in 2|4) printf 'this Mac is under memory pressure (%s), so another lane would push it into swap\n' "$([ "$_press" = 4 ] && echo critical || echo warning)"; return 1 ;; esac
+  # Swap that grew since the last lane started: the last lane's stack did not fit.
+  _swap=${SB_LANES_SWAP:-}
+  [ -n "$_swap" ] || _swap=$(swap_mb)
+  [ -n "$_swap" ] || _swap=$(awk '/^SwapTotal:/ { t = $2 } /^SwapFree:/ { f = $2 } END { if (t) printf "%d", (t - f) / 1024 }' /proc/meminfo 2>/dev/null)
+  if [ -n "$_swap" ] && [ -n "${swap_at_start:-}" ] && [ "$_swap" -gt $((swap_at_start + 512)) ]; then
+    printf 'this Mac'"'"'s swap grew by %s MB since the last lane started, so the last one did not fit in memory\n' "$((_swap - swap_at_start))"; return 1
+  fi
+  if [ -n "${SB_LANES_FREE:-}" ]; then _free=$SB_LANES_FREE
+  elif [ -n "$(vm_stat 2>/dev/null | head -n 1)" ]; then
     _free=$(vm_stat 2>/dev/null | awk '/page size of/ { for (i = 1; i <= NF; i++) if ($i ~ /^[0-9]+$/) ps = $i }
       /^Pages (free|inactive|speculative):/ { gsub(/\./, "", $NF); n += $NF } END { if (ps && n) printf "%.1f", n * ps / 1073741824 }')
   else
@@ -235,6 +295,7 @@ if [ -n "$dry" ]; then
       case "$what" in
         ready) why=$(elsewhere "$p" "$g")
                if [ -n "$why" ]; then printf 'lanes: %s is %s\n' "$(name "$p" "$g")" "$why"
+               elif [ "$(runner_of "$p")" = fleet ] && [ "$left" -gt 0 ] && [ "$pn" -lt "$pm" ]; then printf 'lanes: would start %s on a fleet worker, if one has room then (%s)\n' "$(name "$p" "$g")" "$(fleet_room "$p")"; left=$((left - 1)); pn=$((pn + 1))
                elif [ -n "$sized" ] && [ "$left" -lt "$max" ] && [ "$pn" -lt "$pm" ]; then printf 'lanes: %s is ready, and starts once this Mac has room for another lane (measured before each start: %s)\n' "$(name "$p" "$g")" "$(room)"
                elif [ "$left" -gt 0 ] && [ "$pn" -lt "$pm" ]; then printf 'lanes: would start %s\n' "$(name "$p" "$g")"; left=$((left - 1)); pn=$((pn + 1))
                else printf 'lanes: %s is ready, and waits for a free lane (at most %s at once)\n' "$(name "$p" "$g")" "$([ "$pn" -lt "$pm" ] && echo "$max" || echo "$pm")"; fi ;;
@@ -258,7 +319,9 @@ start() {
   set_state "$_p" "$_g" running "$_log"
   if [ -n "$said" ]; then set -- --until "$_g" --said "$said" "$@"; fi
   (cd "$top/$_p" && unset SB_PROJECT SB_AT SB_GATE
-   if [ -n "${SB_LANE_CMD:-}" ]; then sh -c "$SB_LANE_CMD"' "$@"' lane "$_g" -- "$@"; else sh "$SB_PLUGIN/scripts/lane.sh" "$_g" -- "$@"; fi > "$_log" 2>&1 < /dev/null
+   if [ -n "${SB_LANE_CMD:-}" ]; then sh -c "$SB_LANE_CMD"' "$@"' lane "$_g" -- "$@"
+   elif [ "$(runner_of "$_p")" = fleet ]; then sh "$SB_PLUGIN/scripts/lane-remote.sh" "$_g" -- "$@"
+   else sh "$SB_PLUGIN/scripts/lane.sh" "$_g" -- "$@"; fi > "$_log" 2>&1 < /dev/null
    echo $? > "$state/$_k.rc.sb-tmp"; mv "$state/$_k.rc.sb-tmp" "$state/$_k.rc") &
   printf 'lanes: started %s (log: %s)\n' "$(name "$_p" "$_g")" "$_log"
 }
@@ -277,7 +340,7 @@ reap() {
 # origin has moved since.
 may_start() {
   case "$(state_of "$1" "$2")" in
-    '') return 0 ;;
+    ''|4) return 0 ;;
     3) [ "$(cat "$state/$(key "$1" "$2").at" 2>/dev/null)" != "$(git -C "$ledger" rev-parse HEAD 2>/dev/null)" ] ;;
     *) return 1 ;;
   esac
@@ -290,7 +353,13 @@ else howmany="at most $max lane(s) at once"; fi
 printf 'lanes: scheduling %s, %s; clones under %s\n' "$(printf '%s' "$projects" | tr '\n' ' ' | sed 's/ $//; s/^\.$/this project/')" "$howmany" "$lanes"
 warm=${SB_LANES_WARMUP:-300}
 case "$warm" in ''|*[!0-9]*) warm=300 ;; esac
-last=0 saidroom=
+last=0 saidroom= swap_at_start= fleet_last=0
+fleet_warm=${SB_LANES_FLEET_WARMUP:-90}
+case "$fleet_warm" in ''|*[!0-9]*) fleet_warm=90 ;; esac
+# The last start of any scheduler on this Mac (several projects' lanes.sh, each its own run): each
+# waits out the others' warm-up too, so two never start lanes inside each other's.
+shared_last="${TMPDIR:-/tmp}/serial-build-$(id -u)/lanes-last-start"
+mkdir -p "${shared_last%/*}" 2>/dev/null || true
 while :; do
   reap
   refresh || printf 'lanes: origin could not be fetched this round; working on what it last held\n'
@@ -306,9 +375,23 @@ while :; do
         case " $told " in *" $p/$g "*) ;; *) told="$told $p/$g"; printf 'lanes: %s is %s\n' "$(name "$p" "$g")" "$why" ;; esac
         continue
       fi
+      # A project whose lanes run on the fleet: a worker must have room, the first lane too, and
+      # starts are SB_LANES_FLEET_WARMUP seconds (90) apart, so the fleet's probe sees the last.
+      if [ "$(runner_of "$p")" = fleet ]; then
+        [ $(( $(date +%s) - fleet_last )) -ge "$fleet_warm" ] || break 2
+        _why=$(fleet_room "$p") || {
+          [ "$saidroom" = "$_why" ] || { saidroom=$_why; printf 'lanes: %s waits: %s\n' "$(name "$p" "$g")" "$_why"; }
+          break 2; }
+        saidroom=
+        start "$p" "$g" "$@"; started=$((started + 1)); fleet_last=$(date +%s)
+        printf 'lanes: %s runs on the fleet (%s)\n' "$(name "$p" "$g")" "$_why"
+        break 2
+      fi
       # Sized: one more lane only once the last has run long enough to be measured, and only
       # while the measure says there is room; the first lane always starts.
       if [ -n "$sized" ] && [ "$(running)" -gt 0 ]; then
+        _sl=$(cat "$shared_last" 2>/dev/null); case "$_sl" in ''|*[!0-9]*) _sl=0 ;; esac
+        [ "$_sl" -le "$last" ] || last=$_sl
         [ $(( $(date +%s) - last )) -ge "$warm" ] || break 2
         _why=$(room); _rc=$?
         if [ "$_rc" -eq 2 ]; then
@@ -320,6 +403,8 @@ while :; do
         saidroom=
       fi
       start "$p" "$g" "$@"; started=$((started + 1)); last=$(date +%s)
+      [ -z "$sized" ] || { printf '%s\n' "$last" > "$shared_last" 2>/dev/null
+        swap_at_start=${SB_LANES_SWAP:-}; [ -n "$swap_at_start" ] || swap_at_start=$(swap_mb); }
       [ -z "$sized" ] || break 2
     done
   done

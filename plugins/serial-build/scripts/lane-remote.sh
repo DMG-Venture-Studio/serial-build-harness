@@ -1,0 +1,133 @@
+#!/bin/sh
+# One gate's lane on a fleet worker ("lanes": {"runner": "fleet"} in the config): lane.sh as it
+# runs here, but on one of mac-fleet's workers, through `fleet exec --remote-only`. lanes.sh starts
+# it in place of lane.sh, with the same arguments; a person may run it too.
+#
+#   lane-remote.sh <gate> [-- <driver arguments>]
+#
+# What is sent: a folder of its own, holding a copy of this plugin and a short script. Nothing of
+# this checkout is sent: the worker clones the repository's origin itself, with its own git login,
+# runs lane.sh there on the gate (its own clone, setup, driver and ship, all as a lane here), and
+# pushes where this checkout does. The worker needs Claude Code logged in and push rights on origin.
+#
+# Nothing a lane did is left on the worker. When the lane ends without shipping, the commits its
+# clone holds beyond origin's main are pushed to origin as the branch serial-build/lane-<gate>, and
+# the next remote run of the gate starts from them (a lane here does the same from its own clone);
+# the branch is deleted once the gate ships. Uncommitted work in the worker's clone is not kept:
+# the driver commits as it goes, and what a session left uncommitted is named in the output.
+#
+# Config, all optional, under "lanes": {"fleet": {...}}: "cpus" (the threads a lane takes, 4),
+# "docker" (true when the lane's setup or proofs need a Docker engine), "host" (one worker by
+# name; else fleet places it). Environment: SB_FLEET (the fleet command, default fleet),
+# SB_REMOTE_LANE_CMD (run on the worker in place of lane.sh, for a test).
+#
+# Exit: lane.sh's own (0 shipped, 2 stopped for the owner, 3 nothing to run now, 1 otherwise),
+# and 4 when no worker ran it to its end (none could take it, the hand-off failed, or the worker
+# was lost; fleet's own line says which): lanes.sh starts it again once a worker has room.
+set -u
+SB_PLUGIN=$(cd "$(dirname "$0")/.." && pwd)
+. "$SB_PLUGIN/scripts/lib.sh"
+refuse() { printf 'lane-remote: %s\n' "$1" >&2; exit 1; }
+gate=${1:-}
+[ -n "$gate" ] || refuse "usage: lane-remote.sh <gate> [-- <driver arguments>]"
+shift
+[ "${1:-}" != -- ] || shift
+sb_load_config || refuse "no usable .claude/serial-build.json here, so this is not a serial-build project"
+cd "$SB_ROOT" || exit 1
+origin=$(git remote get-url origin 2>/dev/null) || refuse "this repository has no origin for a worker to clone"
+prefix=$(git rev-parse --show-prefix 2>/dev/null); prefix=${prefix%/}
+fc=${SB_FLEET:-fleet}
+command -v "$fc" >/dev/null 2>&1 || refuse "no fleet command here, so no worker can take the lane"
+
+cpus=$(sb_get "$SB_CFG" lanes.fleet.cpus 2>/dev/null) || cpus=4
+docker=$(sb_get "$SB_CFG" lanes.fleet.docker 2>/dev/null) || docker=
+host=$(sb_get "$SB_CFG" lanes.fleet.host 2>/dev/null) || host=
+
+# The folder sent: the plugin and the script, as a repository of one commit (fleet sends a
+# working tree). Made and checked before anything is sent.
+stage=$(mktemp -d "${TMPDIR:-/tmp}/sb-remote-lane.XXXXXX" 2>/dev/null) && [ -n "$stage" ] && [ -d "$stage" ] \
+  || refuse "no temporary folder could be made to send the lane from"
+trap 'rm -rf "$stage" "$stage.out" "$stage.err"' EXIT
+cp -R "$SB_PLUGIN" "$stage/plugin" || refuse "the plugin could not be copied to send"
+q() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
+args=; for a in "$@"; do args="$args $(q "$a")"; done
+{
+  printf '#!/bin/sh\n# The lane of %s, on a worker (lane-remote.sh).\nset -u\n' "$gate"
+  printf 'ORIGIN=%s PREFIX=%s GATE=%s\n' "$(q "$origin")" "$(q "$prefix")" "$(q "$gate")"
+  printf 'set --%s\n' "$args"
+  # fleet sends no environment: what the worker must have is written here.
+  [ -z "${SB_REMOTE_LANE_CMD:-}" ] || printf 'SB_REMOTE_LANE_CMD=%s; export SB_REMOTE_LANE_CMD\n' "$(q "$SB_REMOTE_LANE_CMD")"
+  cat <<'EOF'
+# The lane's status goes out as the last line, and the script exits 0, so fleet releases the
+# worker's slot whatever the lane did (it keeps the slot of a command that fails).
+trap 'echo "lane-remote-status: ${rc:-1}"; rm -rf "${work:-/nonexistent}"; exit 0' EXIT
+rc=1
+top=$(pwd -P)
+branch="serial-build/lane-$GATE"
+work=$(mktemp -d "${TMPDIR:-/tmp}/sbl.XXXXXX" 2>/dev/null) && [ -n "$work" ] && [ -d "$work" ] \
+  || { echo "lane-remote: the worker could make no temporary folder"; work=; exit 1; }
+export SB_LANES="$work/lanes"
+# A worker logged in to GitHub through gh has https access and may have no ssh key: an ssh origin
+# that will not clone is tried as https (and is then the origin the lane pushes to).
+if ! git clone -q "$ORIGIN" "$work/src" 2>"$work/clone.err"; then
+  case "$ORIGIN" in
+    git@github.com:*) https="https://github.com/${ORIGIN#git@github.com:}" ;;
+    ssh://git@github.com/*) https="https://github.com/${ORIGIN#ssh://git@github.com/}" ;;
+    *) https= ;;
+  esac
+  rm -rf "$work/src"
+  if [ -n "$https" ] && git clone -q "$https" "$work/src" 2>>"$work/clone.err"; then
+    echo "lane-remote: the worker has no ssh access to $ORIGIN, so its lane clones and pushes over $https"
+    ORIGIN=$https
+  else
+    cat "$work/clone.err"; echo "lane-remote: the worker could not clone $ORIGIN${https:+ nor $https} (its git login?)"; exit 1
+  fi
+fi
+cd "$work/src${PREFIX:+/$PREFIX}" || exit 1
+lane() { if [ -n "${SB_REMOTE_LANE_CMD:-}" ]; then sh -c "$SB_REMOTE_LANE_CMD"' "$@"' lane "$@"; else sh "$top/plugin/scripts/lane.sh" "$@"; fi; }
+where=$(sh "$top/plugin/scripts/lane.sh" --where "$GATE") || exit 1
+root=$where; [ -z "$PREFIX" ] || root=${where%/"$PREFIX"}
+# A lane stopped on a worker before left its commits on origin: start from them.
+if git ls-remote --exit-code --heads origin "$branch" >/dev/null 2>&1; then
+  mkdir -p "$(dirname "$root")" && git clone -q "$ORIGIN" "$root" \
+    && git -C "$root" fetch -q origin "$branch" && git -C "$root" reset -q --hard FETCH_HEAD \
+    && echo "lane-remote: $GATE goes on from $branch, which a lane stopped earlier left on origin" \
+    || { echo "lane-remote: $branch could not be taken up"; exit 1; }
+fi
+lane "$GATE" -- "$@"; rc=$?
+if [ -d "$root/.git" ]; then
+  git -C "$root" fetch -q origin main 2>/dev/null
+  if [ "$rc" -eq 0 ]; then
+    git ls-remote --exit-code --heads origin "$branch" >/dev/null 2>&1 && git push -q origin --delete "$branch" 2>/dev/null \
+      && echo "lane-remote: $GATE shipped, so $branch is deleted"
+  else
+    n=$(git -C "$root" rev-list --count FETCH_HEAD..HEAD 2>/dev/null || echo 0)
+    if [ "${n:-0}" -gt 0 ]; then
+      if git -C "$root" push -q -f origin "HEAD:refs/heads/$branch"; then
+        echo "lane-remote: the lane's $n commit(s) not on origin's main are kept there as $branch; the next remote run of $GATE starts from them"
+      else echo "lane-remote: the lane's $n commit(s) could not be pushed to $branch, and are lost with the worker's clone"; fi
+    fi
+    d=$(git -C "$root" status --porcelain 2>/dev/null | head -n 5 | tr '\n' ' ')
+    [ -z "$d" ] || echo "lane-remote: uncommitted in the worker's clone, not kept: $d"
+  fi
+fi
+exit "$rc"
+EOF
+} > "$stage/run.sh"
+(cd "$stage" && git init -q && git add -A && git -c user.name=serial-build -c user.email=serial-build@localhost commit -qm "lane $gate") \
+  || refuse "the folder to send could not be made a repository"
+
+printf 'lane-remote: %s goes to a fleet worker%s (%s threads%s)\n' "$gate" "${host:+, $host}" "$cpus" "$([ "$docker" = true ] && echo ', with Docker')"
+set -- exec -q --remote-only --cpus "$cpus"
+[ "$docker" != true ] || set -- "$@" --docker
+[ -z "$host" ] || set -- "$@" --host "$host"
+(cd "$stage" && "$fc" "$@" -- sh run.sh) 2> "$stage.err" | tee "$stage.out" | grep -v '^lane-remote-status: '
+cat "$stage.err" >&2
+rc=$(sed -n 's/^lane-remote-status: \([0-9]*\)$/\1/p' "$stage.out" | tail -n 1)
+rm -f "$stage.out"
+if [ -z "$rc" ]; then
+  printf 'lane-remote: no worker ran the lane of %s to its end (fleet says why above); it is started again when a worker has room\n' "$gate"
+  rm -f "$stage.err"; exit 4
+fi
+rm -f "$stage.err"
+exit "$rc"

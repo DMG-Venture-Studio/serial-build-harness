@@ -45,6 +45,14 @@
 # A command's "left the tree changed" warning names only the files it changed (between its start
 # and its end) that still differ when the whole run ends, so another command's planted and undone
 # change is not pinned on it; a command that ran beside a leaky one may be named with it.
+# "proofs": {"runner": "<command>"} hands every proof to that command, the proof's own command
+# after it as one argument to sh -c: "fleet exec -q --" runs each on a mac-fleet worker against
+# this tree as it is (uncommitted changes too), so this Mac's cores stay free. "auto" then sizes N
+# from the fleet's free lanes (totals.lanes_free), else 4. A proof run elsewhere changes no file
+# here, so the left-the-tree-changed check cannot see what it does there. "--remote-only" makes a
+# fleet with no worker free fail the proof; without it fleet runs the proof here instead.
+# "proofs": {"local": ["<pattern>", ...]} names proofs that run here all the same (as proofs.alone
+# matches), for those that need this Mac's own logins or links.
 # "proofs": {"alone": ["<pattern>", ...]} names commands that run by themselves: one that holds a
 # pattern as a substring, or matches it as a shell glob, runs after the parallel batch, one at a
 # time with nothing beside it, in the done entries' order (a proof that plants violations into the
@@ -157,12 +165,53 @@ fleet_unsafe() {
   kill "$_fk" 2>/dev/null; wait "$_fk" 2>/dev/null
   _fs=$(sb_flatten < "$_ff" 2>/dev/null) || _fs=
   rm -f "$_ff"
-  [ "$(sb_get "$_fs" main.safe_to_start 2>/dev/null)" = false ]
+  # lanes_for_new_caller.share and main_mac.safe (mac-fleet's load guard), else the older
+  # totals.lanes_free and main.safe_to_start.
+  fleet_free=$(sb_get "$_fs" lanes_for_new_caller.share 2>/dev/null) || fleet_free=$(sb_get "$_fs" totals.lanes_free 2>/dev/null) || fleet_free=
+  _fsafe=$(sb_get "$_fs" main_mac.safe 2>/dev/null) || _fsafe=$(sb_get "$_fs" main.safe_to_start 2>/dev/null) || _fsafe=
+  [ "$_fsafe" = false ]
 }
 pj=$(sb_flatten < "$SB_ROOT/.claude/serial-build.json" 2>/dev/null) && pj=$(sb_get "$pj" proofs.jobs 2>/dev/null) || pj=
+# proofs.runner: a command each proof is handed to, the proof's own command after it as one
+# argument to sh -c (fleet exec -q -- runs it on a mac-fleet worker, against this tree as it is).
+runner=$(sb_flatten < "$SB_ROOT/.claude/serial-build.json" 2>/dev/null) && runner=$(sb_get "$runner" proofs.runner 2>/dev/null) || runner=
+# proofs.local: patterns (a substring or a shell glob, as proofs.alone) of proofs that run here
+# even with a runner: those that need this Mac's own logins or links (railway, a local stack).
+here_pats=$(_pl=$(sb_flatten < "$SB_ROOT/.claude/serial-build.json" 2>/dev/null) && _k=0 && _n=$(sb_count "$_pl" proofs.local) && while [ "$_k" -lt "$_n" ]; do sb_get "$_pl" "proofs.local.$_k"; _k=$((_k + 1)); done)
+here_cmd() {
+  printf '%s\n' "$here_pats" | { while IFS= read -r _hp; do
+    [ -n "$_hp" ] || continue
+    case "$1" in *"$_hp"*) exit 0 ;; esac
+    # shellcheck disable=SC2254
+    case "$1" in $_hp) exit 0 ;; esac
+  done; exit 1; }
+}
+# run_cmd CMD: the proof, here or through the runner.
+# A runner's exit 120 with a line starting "fleet: FLEET-ERROR" is fleet giving up waiting for
+# room, not the proof failing: the proof is handed over again after SB_PROOF_FLEET_BACKOFF seconds
+# (60), at most SB_PROOF_FLEET_TRIES more times (3), and only then counts as failed.
+run_cmd() {
+  if [ -z "$runner" ] || { [ -n "$here_pats" ] && here_cmd "$1"; }; then TMPDIR=$proof_tmp sh -c "$1"; return; fi
+  _rt=0
+  while :; do
+    _ro=$(TMPDIR=$proof_tmp mktemp 2>/dev/null) && [ -n "$_ro" ] || { sh -c "$runner"' sh -c "$1"' proof "$1"; return; }
+    sh -c "$runner"' sh -c "$1"' proof "$1" > "$_ro" 2>&1; _rr=$?
+    if [ "$_rr" = 120 ] && grep -q '^fleet: FLEET-ERROR' "$_ro" && [ "$_rt" -lt "${SB_PROOF_FLEET_TRIES:-3}" ]; then
+      _rt=$((_rt + 1)); rm -f "$_ro"
+      echo "run-proofs: the fleet gave up waiting for room (exit 120); handing the proof over again in ${SB_PROOF_FLEET_BACKOFF:-60} s (retry $_rt)"
+      sleep "${SB_PROOF_FLEET_BACKOFF:-60}"; continue
+    fi
+    cat "$_ro"; rm -f "$_ro"; return "$_rr"
+  done
+}
+fleet_free=
 case "$pj" in
   '') ;;
-  auto)
+  auto) if [ -n "$runner" ]; then
+    # Through a runner the work is elsewhere: as many at once as the fleet has lanes free, else 4.
+    fleet_unsafe; jobs=${fleet_free:-}; case "$jobs" in ''|*[!0-9]*|0) jobs=4; why="no free lanes read from the fleet, so 4" ;; *) why="the fleet's free lanes" ;; esac
+    jobs_said="proofs.jobs is auto, through proofs.runner ($jobs: $why)"
+  else
     c=$(cores) l=$(load1) g=$(mem_gib)
     busy=$(printf '%s\n' "${l:-0}" | awk '{ n = int($1); if (n < $1) n++; print n }')
     jobs=$((c - busy)); why="$c cores, load ${l:-unread}"
@@ -171,7 +220,8 @@ case "$pj" in
     fi
     [ "$jobs" -ge 1 ] || jobs=1
     if fleet_unsafe; then jobs=1; why="$why; the fleet says safe_to_start is false"; fi
-    jobs_said="proofs.jobs is auto ($why)" ;;
+    jobs_said="proofs.jobs is auto ($why)"
+  fi ;;
   *[!0-9]*|0*) jobs_said="proofs.jobs is \"$pj\", not \"auto\" or a whole number of 1 or more (check-config.sh)" ;;
   *) jobs=$pj; jobs_said="proofs.jobs is $pj" ;;
 esac
@@ -259,7 +309,7 @@ if [ "$jobs" -gt 1 ]; then
       mkdir "$memo/claim-$h" 2>/dev/null || continue
       w="$memo/$h"
       tree > "$w.before"
-      TMPDIR=$proof_tmp sh -c "$cmd" > "$w.log" 2>&1 < /dev/null &
+      run_cmd "$cmd" > "$w.log" 2>&1 < /dev/null &
       _c=$!
       if wait "$_c"; then r=pass; else r=fail; fi
       _c=
@@ -308,7 +358,7 @@ while IFS="$TAB" read -r gate cmd; do
       printf '%s\n' "$ended" | grep -Fqx -- "$f" && printf '%s\n' "$f"; done)
   else
     before=$(tree)
-    if (TMPDIR=$proof_tmp sh -c "$cmd") > "$m.log" 2>&1 < /dev/null; then echo pass > "$m.res"; else echo fail > "$m.res"; fi
+    if (run_cmd "$cmd") > "$m.log" 2>&1 < /dev/null; then echo pass > "$m.res"; else echo fail > "$m.res"; fi
     after=$(tree)
     [ "$before" = "$after" ] || changed=$(moved "$before" "$after")
   fi
