@@ -14,7 +14,7 @@ export SB_FLEET_WAIT=60
 
 # Each slot.sh NAME marks itself running in $SLOTS (outside the project, so the tree is not
 # changed), logs how many were running when it started and at its peak, waits until $PEERS are
-# running at once (at most 60 seconds: overlap is proved by the markers, not by timing luck), and
+# running at once (at most 20 seconds: overlap is proved by the markers, not by timing luck), and
 # leaves.
 export SLOTS="$WORK/slots" SLOT_LOG="$WORK/slot.log" PEERS=1
 # cfg DIR [JOBS]: the project's config, with "proofs": {"jobs": JOBS} when JOBS is given (as JSON).
@@ -30,7 +30,7 @@ project() {
   cat > "$1/tests/slot.sh" <<'EOF'
 mkdir -p "$SLOTS"; : > "$SLOTS/$1"
 echo "$1 start $(ls "$SLOTS" | wc -l | tr -d ' ')" >> "$SLOT_LOG"
-i=0; while [ "$(ls "$SLOTS" | wc -l)" -lt "$PEERS" ] && [ "$i" -lt 60 ]; do sleep 1; i=$((i + 1)); done
+i=0; while [ "$(ls "$SLOTS" | wc -l)" -lt "$PEERS" ] && [ "$i" -lt 20 ]; do sleep 1; i=$((i + 1)); done
 echo "$1 peak $(ls "$SLOTS" | wc -l | tr -d ' ')" >> "$SLOT_LOG"
 sleep 1
 rm -f "$SLOTS/$1"
@@ -60,7 +60,9 @@ echo "-- proofs.jobs N: at most N at once"
 p="$WORK/two"; project "$p" 2; done_slots "$p" 4; reset_slots; PEERS=2
 script "$p" run-proofs.sh
 expect "with jobs 2 the run passes and says how many run at once" 0 "proofs.jobs is 2: up to 2 proof commands at once"
-check "two ran at the same time (each saw the other running), and never three" '[ "$(peak)" = 2 ] && [ "$(grep -c " peak 2$" "$SLOT_LOG")" = 4 ]' "$(cat "$SLOT_LOG")"
+# The last command may start just after its would-be partner has left, and run alone: what is
+# certain is two at once at some point, and never three.
+check "two ran at the same time (each saw the other running), and never three" '[ "$(peak)" = 2 ] && [ "$(grep -c " peak 2$" "$SLOT_LOG")" -ge 2 ]' "$(cat "$SLOT_LOG")"
 p="$WORK/three"; project "$p" 3; done_slots "$p" 6; reset_slots; PEERS=3
 script "$p" run-proofs.sh
 check "with jobs 3 and six commands, three ran together and never four" '[ "$code" = 0 ] && [ "$(peak)" = 3 ]' "$out$(cat "$SLOT_LOG")"
