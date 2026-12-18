@@ -207,6 +207,27 @@ script "$p" run-proofs.sh --plan
 check "the plan's proof ran beside the done record's, and the pass is recorded" '[ "$code" = 0 ] && printf "%s" "$out" | grep -qx "pass: plan thin-gate: sh tests/slot.sh p1" && printf "%s" "$out" | grep -q "every proof of thin-gate passed at $(git -C "$p" rev-parse HEAD)" && [ "$(peak)" = 2 ]' "$out$(cat "$SLOT_LOG")"
 PEERS=1
 
+echo "-- a temporary folder and a cache the proofs can write, or no run"
+p="$WORK/tmpchk"; project "$p"
+printf '# Done\n\n## tmp-gate\n\nDate: 2026-12-01\n\nProof:\n\n    case "$TMPDIR" in */sb-proofs-memo.*/tmp) true ;; *) false ;; esac\n    tmp=$(cd "$(mktemp -d)" && pwd -P) && touch "$tmp/x" && rm -rf "$tmp"\n\nAccepted: "ok"\n' > "$p/docs/done.md"; commit "$p" done
+script "$p" run-proofs.sh
+check "each proof runs with a TMPDIR the run made and checked, so a proof's mktemp and cleanup stay in it" '[ "$code" = 0 ] && [ "$(grep -c "^pass: " "$WORK/out")" = 2 ] && [ -f "$p/docs/done.md" ]' "$out"
+(cd "$p" && TMPDIR="$WORK/no-such-dir" "$SHELL_UNDER_TEST" "$S/run-proofs.sh") > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out")
+check "no temporary folder can be made: the run refuses, runs nothing, and says why" '[ "$code" = 1 ] && printf "%s" "$out" | grep -q "no temporary folder could be made under $WORK/no-such-dir" && ! printf "%s" "$out" | grep -q "^pass: " && [ -f "$p/docs/done.md" ]' "$out"
+mkdir -p "$WORK/badbin"; real_mktemp=$(command -v mktemp)
+printf '#!/bin/sh\n[ "$#" -eq 1 ] && [ "$1" = -d ] && exit 1\nexec %s "$@"\n' "$real_mktemp" > "$WORK/badbin/mktemp"; chmod +x "$WORK/badbin/mktemp"
+(cd "$p" && PATH="$WORK/badbin:$PATH" "$SHELL_UNDER_TEST" "$S/run-proofs.sh") > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out")
+check "where a proof's own mktemp -d fails (the sandbox that once let a proof delete its checkout), the run refuses" '[ "$code" = 1 ] && printf "%s" "$out" | grep -q "mktemp -d. fails here" && ! printf "%s" "$out" | grep -q "^pass: " && [ -f "$p/docs/done.md" ]' "$out"
+mkdir -p "$WORK/ro-cache"; chmod 500 "$WORK/ro-cache"
+if (: > "$WORK/ro-cache/probe") 2>/dev/null; then rm -f "$WORK/ro-cache/probe"; ok "(the cache check: skipped, this user writes read-only folders)"
+else
+  (cd "$p" && XDG_CACHE_HOME="$WORK/ro-cache" "$SHELL_UNDER_TEST" "$S/run-proofs.sh") > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out")
+  check "a cache folder it cannot write: the run refuses, as in a sandbox" '[ "$code" = 1 ] && printf "%s" "$out" | grep -q "the cache folder $WORK/ro-cache cannot be written here" && ! printf "%s" "$out" | grep -q "^pass: "' "$out"
+  (cd "$p" && XDG_CACHE_HOME="$WORK/ro-cache" SB_PROOF_CACHE_CHECK=0 "$SHELL_UNDER_TEST" "$S/run-proofs.sh") > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out")
+  check "SB_PROOF_CACHE_CHECK=0 skips that check" '[ "$code" = 0 ]' "$out"
+fi
+chmod 700 "$WORK/ro-cache"
+
 echo "-- check-config"
 p="$WORK/auto"
 cfg "$p" '"auto"'; script "$p" check-config.sh
