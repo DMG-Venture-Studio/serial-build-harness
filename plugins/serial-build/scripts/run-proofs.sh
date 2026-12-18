@@ -175,6 +175,20 @@ pj=$(sb_flatten < "$SB_ROOT/.claude/serial-build.json" 2>/dev/null) && pj=$(sb_g
 # proofs.runner: a command each proof is handed to, the proof's own command after it as one
 # argument to sh -c (fleet exec -q -- runs it on a mac-fleet worker, against this tree as it is).
 runner=$(sb_flatten < "$SB_ROOT/.claude/serial-build.json" 2>/dev/null) && runner=$(sb_get "$runner" proofs.runner 2>/dev/null) || runner=
+# On a fleet worker (a lane lane-remote.sh started: SB_ON_WORKER) the proofs run in the lane's own
+# clone: the runner is this project's way off the machine it is on, and a worker has no fleet. The
+# same when the runner's command is on no PATH here: run here, and say so, rather than fail all.
+runner_said=
+if [ -n "$runner" ]; then
+  if [ -n "${SB_ON_WORKER:-}" ]; then
+    runner_said="proofs.runner is not used in a lane on a fleet worker: the proofs run in the lane's clone"; runner=
+  else
+    _rw=${runner%% *}
+    case "$_rw" in *[!A-Za-z0-9_./-]*) ;; *)
+      command -v "$_rw" >/dev/null 2>&1 || { runner_said="proofs.runner's command \"$_rw\" is on no PATH here, so the proofs run here"; runner=; } ;;
+    esac
+  fi
+fi
 # proofs.local: patterns (a substring or a shell glob, as proofs.alone) of proofs that run here
 # even with a runner: those that need this Mac's own logins or links (railway, a local stack).
 here_pats=$(_pl=$(sb_flatten < "$SB_ROOT/.claude/serial-build.json" 2>/dev/null) && _k=0 && _n=$(sb_count "$_pl" proofs.local) && while [ "$_k" -lt "$_n" ]; do sb_get "$_pl" "proofs.local.$_k"; _k=$((_k + 1)); done)
@@ -272,6 +286,7 @@ moved() { { printf '%s\n' "$1"; printf '%s\n' "$2"; } | sed '/^$/d' | sort | uni
 
 # Several at once: every distinct command runs first, each worker claiming the next unclaimed one
 # in the done entries' order (mkdir is atomic), and the report below reads their results.
+[ -z "$runner_said" ] || echo "run-proofs: $runner_said"
 uniq_cmds=$(printf '%s\n' "$rows" | awk -F "$TAB" '$2 != "MANUAL" && $2 != "NONE" && !seen[$2]++' | wc -l | tr -d ' ')
 [ "$jobs" -le "$uniq_cmds" ] || jobs=$uniq_cmds
 [ -z "$jobs_said" ] || {
