@@ -1,0 +1,197 @@
+#!/bin/sh
+# Proof commands run several at once (proofs.jobs): run-proofs.sh's scheduling, its report (the
+# same lines, order and exit status as a run one at a time), "auto" sizing, and check-config.
+# Usage: sh tests/parallel-proofs.sh [shell to run the scripts with, default sh]
+. "$(dirname "$0")/helpers.sh"
+echo "== running with: $SHELL_UNDER_TEST"
+
+# A fleet that answers nothing, so no real fleet is asked; a test that wants one names its own.
+mkdir -p "$WORK/bin"
+printf '#!/bin/sh\nexit 1\n' > "$WORK/bin/no-fleet"; chmod +x "$WORK/bin/no-fleet"
+export SB_FLEET="$WORK/bin/no-fleet"
+
+# Each slot.sh NAME marks itself running in $SLOTS (outside the project, so the tree is not
+# changed), logs how many were running when it started and at its peak, waits until $PEERS are
+# running at once (at most 20 seconds: overlap is proved by the markers, not by timing luck), and
+# leaves.
+export SLOTS="$WORK/slots" SLOT_LOG="$WORK/slot.log" PEERS=1
+# cfg DIR [JOBS]: the project's config, with "proofs": {"jobs": JOBS} when JOBS is given (as JSON).
+cfg() {
+  _pj=; [ -z "${2:-}" ] || _pj=",\"proofs\":{\"jobs\":$2}"
+  printf '{"version":1,"owner":{"name":"Ada"},"red":{"test_paths":["tests/**"]}%s}\n' "$_pj" > "$1/.claude/serial-build.json"
+}
+project() {
+  rm -rf "$1"; mkdir -p "$1/.claude" "$1/docs" "$1/src" "$1/tests"
+  (cd "$1" && git init -q)
+  cfg "$1" "${2:-}"
+  echo 'x = 1' > "$1/src/app.py"
+  cat > "$1/tests/slot.sh" <<'EOF'
+mkdir -p "$SLOTS"; : > "$SLOTS/$1"
+echo "$1 start $(ls "$SLOTS" | wc -l | tr -d ' ')" >> "$SLOT_LOG"
+i=0; while [ "$(ls "$SLOTS" | wc -l)" -lt "$PEERS" ] && [ "$i" -lt 20 ]; do sleep 1; i=$((i + 1)); done
+echo "$1 peak $(ls "$SLOTS" | wc -l | tr -d ' ')" >> "$SLOT_LOG"
+sleep 1
+rm -f "$SLOTS/$1"
+echo "$1 end" >> "$SLOT_LOG"
+EOF
+}
+# done_slots DIR N: a done record of N commands, two gates' worth, each a slot.
+done_slots() {
+  { printf '# Done\n\n## one-gate\n\nDate: 2026-12-01\n\nProof:\n\n'
+    k=1; while [ "$k" -le "$2" ]; do
+      [ "$k" -eq $(( ($2 + 1) / 2 + 1 )) ] && printf '\nAccepted: "ok"\n\n## two-gate\n\nDate: 2026-12-02\n\nProof:\n\n'
+      printf '    sh tests/slot.sh s%s\n' "$k"; k=$((k + 1)); done
+    printf '\nAccepted: "ok"\n'; } > "$1/docs/done.md"
+  commit "$1" "done"
+}
+peak() { awk '$2 == "start" || $2 == "peak" { if ($3 > m) m = $3 } END { print m + 0 }' "$SLOT_LOG"; }
+reset_slots() { rm -rf "$SLOTS"; : > "$SLOT_LOG"; }
+
+echo "-- no proofs.jobs: one at a time, as before"
+p="$WORK/serial"; project "$p"; done_slots "$p" 4; reset_slots
+script "$p" run-proofs.sh
+expect "the run passes" 0 "pass: two-gate: sh tests/slot.sh s4"
+check "never two at once: each command ends before the next starts, in the done order" '[ "$(peak)" = 1 ] && [ "$(awk "\$2 != \"peak\" { printf \"%s \", \$1 \$2 }" "$SLOT_LOG")" = "s1start s1end s2start s2end s3start s3end s4start s4end " ]' "$(cat "$SLOT_LOG")"
+check "and the run says nothing of jobs" '! printf "%s" "$out" | grep -q "proofs.jobs"' "$out"
+
+echo "-- proofs.jobs N: at most N at once"
+p="$WORK/two"; project "$p" 2; done_slots "$p" 4; reset_slots; PEERS=2
+script "$p" run-proofs.sh
+expect "with jobs 2 the run passes and says how many run at once" 0 "proofs.jobs is 2: up to 2 proof commands at once"
+check "two ran at the same time (each saw the other running), and never three" '[ "$(peak)" = 2 ] && [ "$(grep -c " peak 2$" "$SLOT_LOG")" = 4 ]' "$(cat "$SLOT_LOG")"
+p="$WORK/three"; project "$p" 3; done_slots "$p" 6; reset_slots; PEERS=3
+script "$p" run-proofs.sh
+check "with jobs 3 and six commands, three ran together and never four" '[ "$code" = 0 ] && [ "$(peak)" = 3 ]' "$out$(cat "$SLOT_LOG")"
+p="$WORK/many"; project "$p" 8; done_slots "$p" 2; reset_slots; PEERS=2
+script "$p" run-proofs.sh
+expect "more jobs than commands: no more workers than commands" 0 "up to 2 proof commands at once"
+PEERS=1
+
+echo "-- the report: same lines, same order, same exit status, with a failing command"
+p="$WORK/order"; project "$p"
+cat > "$p/docs/done.md" <<'EOF'
+# Done
+
+## slow-gate
+
+Date: 2026-12-01
+
+Proof:
+
+    sleep 2; echo slow
+    echo it broke; echo second line; exit 1
+
+Accepted: "ok"
+
+## look-gate
+
+Date: 2026-12-01
+
+Manual: open it and look.
+
+Accepted: "ok"
+
+## twice-gate
+
+Date: 2026-12-02
+
+Proof:
+
+    echo it broke; echo second line; exit 1
+    true
+    sleep 2; echo slow
+
+Accepted: "ok"
+
+## bare-gate
+
+Date: 2026-12-02
+
+Accepted: "ok"
+EOF
+commit "$p" "done"
+script "$p" run-proofs.sh; serial_code=$code; serial_out=$out
+cfg "$p" 4; commit "$p" "jobs 4"
+script "$p" run-proofs.sh; par_code=$code; par_out=$(printf '%s\n' "$out" | sed '1{/^run-proofs: proofs.jobs is 4: up to /d;}')
+check "both runs fail with exit 1, the failing gates named for --regress" '[ "$serial_code" = 1 ] && [ "$par_code" = 1 ] && printf "%s" "$par_out" | grep -q "ship-gate.sh --regress slow-gate" && printf "%s" "$par_out" | grep -q "ship-gate.sh --regress twice-gate"' "serial $serial_code, parallel $par_code: $par_out"
+check "and the report of several at once is the one-at-a-time report, line for line, after its first line" '[ "$serial_out" = "$par_out" ]' "$(printf '%s\n' "$serial_out" > "$WORK/a"; printf '%s\n' "$par_out" > "$WORK/b"; diff "$WORK/a" "$WORK/b")"
+check "(which lists each command in the done order, its output's tail under the failure, the repeats as run once)" 'printf "%s\n" "$par_out" | head -n 9 | tr "\n" "|" | grep -qx "pass: slow-gate: sleep 2; echo slow|FAIL: slow-gate: echo it broke; echo second line; exit 1|    it broke|    second line|manual, not re-run: look-gate|FAIL: twice-gate: echo it broke; echo second line; exit 1 (ran once for slow-gate, not run again; its output is above)|pass: twice-gate: true|pass: twice-gate: sleep 2; echo slow (ran once for slow-gate, not run again)|no proof to re-run: bare-gate|"' "$par_out"
+check "the proof marker is released when the run ends" '! ls "$p"/.git/serial-build/proofs-* >/dev/null 2>&1' "$(ls "$p/.git/serial-build" 2>/dev/null)"
+
+echo "-- what a proof left in the tree, when several run at once"
+p="$WORK/plant"; project "$p" 2; PEERS=2; reset_slots
+cat > "$p/docs/done.md" <<'EOF'
+# Done
+
+## plant-gate
+
+Date: 2026-12-01
+
+Proof:
+
+    cp src/app.py "$TMPDIR/app.keep"; echo PLANTED >> src/app.py; sh tests/slot.sh a; cp "$TMPDIR/app.keep" src/app.py
+
+Accepted: "ok"
+
+## beside-gate
+
+Date: 2026-12-01
+
+Proof:
+
+    sh tests/slot.sh b
+
+Accepted: "ok"
+EOF
+commit "$p" "done"
+script "$p" run-proofs.sh
+check "a change planted and undone while another command ran is pinned on neither" '[ "$code" = 0 ] && ! printf "%s" "$out" | grep -q "left the tree changed" && [ "$(peak)" = 2 ] && [ -z "$(git -C "$p" status --porcelain)" ]' "$out$(cat "$SLOT_LOG")"
+printf '\n## leaky-gate\n\nDate: 2026-12-02\n\nProof:\n\n    echo y >> src/app.py\n\nAccepted: "ok"\n' >> "$p/docs/done.md"; commit "$p" "a leaky proof"; PEERS=1
+script "$p" run-proofs.sh
+check "a change still there when the run ends is named under the command that made it" '[ "$code" = 0 ] && printf "%s\n" "$out" | grep -A1 -x "pass: leaky-gate: echo y >> src/app.py" | grep -q "warning: it left the tree changed: src/app.py" && printf "%s" "$out" | grep -q "a proof left changes in the tree (.*leaky-gate"' "$out"
+git -C "$p" checkout -q -- src/app.py
+
+echo "-- auto"
+p="$WORK/auto"; project "$p" '"auto"'; done_slots "$p" 3; reset_slots
+script "$p" run-proofs.sh
+check "auto sizes the run from this machine, says how, and runs at least one at a time" '[ "$code" = 0 ] && printf "%s" "$out" | grep -q "^run-proofs: proofs.jobs is auto ([0-9][0-9]* cores, load [^,]*.*): \(up to [1-9][0-9]* proof commands at once\|one proof command at a time\)" && [ "$(peak)" -ge 1 ] && [ "$(grep -c "^pass: " "$WORK/out")" = 3 ]' "$out"
+printf '#!/bin/sh\necho "{\\"main\\": {\\"safe_to_start\\": false}, \\"state\\": \\"ready\\"}"\n' > "$WORK/bin/busy-fleet"; chmod +x "$WORK/bin/busy-fleet"
+SB_FLEET="$WORK/bin/busy-fleet" script "$p" run-proofs.sh
+check "when the fleet says safe_to_start is false, one at a time" '[ "$code" = 0 ] && printf "%s" "$out" | grep -q "the fleet says safe_to_start is false): one proof command at a time"' "$out"
+printf '#!/bin/sh\necho "{\\"main\\": {\\"safe_to_start\\": true}}"\n' > "$WORK/bin/ok-fleet"; chmod +x "$WORK/bin/ok-fleet"
+SB_FLEET="$WORK/bin/ok-fleet" script "$p" run-proofs.sh
+check "a fleet that says it is safe, or a fleet with no such field, changes nothing" '[ "$code" = 0 ] && ! printf "%s" "$out" | grep -q "safe_to_start"' "$out"
+printf '#!/bin/sh\nsleep 30\n' > "$WORK/bin/stuck-fleet"; chmod +x "$WORK/bin/stuck-fleet"
+t0=$(date +%s)
+SB_FLEET="$WORK/bin/stuck-fleet" script "$p" run-proofs.sh
+t1=$(date +%s)
+check "a fleet that does not answer is given up after 10 seconds, and the proofs run" '[ "$code" = 0 ] && [ $((t1 - t0)) -lt 25 ] && [ "$(grep -c "^pass: " "$WORK/out")" = 3 ]' "$((t1 - t0))s: $out"
+SB_FLEET="$WORK/nowhere/fleet" script "$p" run-proofs.sh
+check "no fleet installed: the proofs run" '[ "$code" = 0 ] && [ "$(grep -c "^pass: " "$WORK/out")" = 3 ]' "$out"
+cfg "$p" '"fast"'; commit "$p" "a bad value"
+script "$p" run-proofs.sh
+check "a value it cannot read runs one at a time and says so" '[ "$code" = 0 ] && printf "%s" "$out" | grep -q "proofs.jobs is \"fast\", not \"auto\" or a whole number of 1 or more (check-config.sh): one proof command at a time"' "$out"
+
+echo "-- --plan runs the gate in flight's proofs alongside the shipped gates'"
+p="$WORK/plan"; project "$p" 2; done_slots "$p" 1; reset_slots; PEERS=2
+printf '# Roadmap\n\n## Stage: one\n\nGoal: a gate.\n\n### thin-gate\n\nBuilds: a greeting.\n' > "$p/docs/roadmap.md"
+printf '# thin-gate\n\nAcceptance: Ada runs it.\n\nDemo by: agent (a command)\n\n- [x] Print it.\n\nProof (the commands done will re-run):\n\n    sh tests/slot.sh p1\n\nBlocking open questions: none\n' > "$p/docs/plan.md"
+commit "$p" "Plan: thin-gate"
+script "$p" run-proofs.sh --plan
+check "the plan's proof ran beside the done record's, and the pass is recorded" '[ "$code" = 0 ] && printf "%s" "$out" | grep -qx "pass: plan thin-gate: sh tests/slot.sh p1" && printf "%s" "$out" | grep -q "every proof of thin-gate passed at $(git -C "$p" rev-parse HEAD)" && [ "$(peak)" = 2 ]' "$out$(cat "$SLOT_LOG")"
+PEERS=1
+
+echo "-- check-config"
+p="$WORK/auto"
+cfg "$p" '"auto"'; script "$p" check-config.sh
+check "auto is known and described" '[ "$code" = 0 ] && printf "%s" "$out" | grep -q "proofs.jobs: run-proofs.sh (and --plan) runs several distinct proof commands at once" && ! printf "%s" "$out" | grep -q "unknown key"' "$out"
+cfg "$p" 4; script "$p" check-config.sh
+expect "a whole number is known and described" 0 "runs up to 4 distinct proof commands at once"
+for bad in 0 '"fast"' -2 1.5 '"03"'; do
+  cfg "$p" "$bad"; script "$p" check-config.sh
+  expect "proofs.jobs $bad is refused" 1 "\"proofs.jobs\" is "
+done
+printf '{"version":1,"owner":{"name":"Ada"},"proofs":{"jobs":2,"speed":"max"}}\n' > "$p/.claude/serial-build.json"; script "$p" check-config.sh
+expect "an unknown key under proofs is refused" 1 "\"proofs\" has an unknown key \"speed\" (jobs)"
+
+finish

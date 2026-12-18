@@ -1409,11 +1409,30 @@ sb_red_threshold() { [ "$(sb_get "$SB_CFG" "red.thresholds.$1" 2>/dev/null)" = t
 # sb_red_gate_product BASE: the product files the gate's own commits changed since BASE (what a
 # merge brought in from another branch is not the gate's), committed or not.
 sb_red_gate_product() {
-  { sb_own_changes "$1" | grep -v '^MERGED	' | cut -f 2; sb_changed_files; } | LC_ALL=C sort -u | sb_product_files
+  { { sb_own_changes "$1" | grep -v '^MERGED	' | cut -f 2; sb_changed_files; } | LC_ALL=C sort -u | sb_product_files
+    sb_red_outside "$1" own; } | sed '/^$/d'
 }
 
 # sb_red_moved COMMIT: the product files that differ now (committed or not) from COMMIT.
-sb_red_moved() { sb_tracked_changes "$1" | sb_product_files; }
+sb_red_moved() { { sb_tracked_changes "$1" | sb_product_files; sb_red_outside "$1" now; } | sed '/^$/d'; }
+
+# sb_red_outside COMMIT own|now: the files outside the project folder that "red.outside_paths"
+# names (patterns relative to the project, such as "../.railway/**": a deploy definition at the
+# repository's root) and that changed since COMMIT, written as the patterns are. own: the
+# gate's own first-parent commits, less what a merge brought in, as sb_own_changes; now: what
+# differs now, committed or not. They are product code to the red lane's thresholds.
+sb_red_outside() {
+  sb_get "$SB_CFG" red.outside_paths.# >/dev/null 2>&1 || return 0
+  _sb_up=$(cd "$SB_ROOT" && git rev-parse --show-prefix 2>/dev/null | sed 's|[^/]*/|../|g')
+  if [ "$2" = own ]; then
+    _sb_on=$(cd "$SB_ROOT" && git diff --name-only --no-renames "$1" HEAD -- ':/' 2>/dev/null) || return 0
+    _sb_oo=$(cd "$SB_ROOT" && git log --first-parent --cc --no-renames --format= --name-only "$1..HEAD" -- ':/' 2>/dev/null) || return 0
+    _sb_ol=$(printf '%s\n' "$_sb_on" | SB_OWN=$_sb_oo awk 'BEGIN { n = split(ENVIRON["SB_OWN"], o, "\n"); for (i = 1; i <= n; i++) if (o[i] != "") own[o[i]] = 1 } ($0 in own)')
+  else
+    _sb_ol=$(cd "$SB_ROOT" && git -c core.quotePath=false diff --name-only --no-renames "$1" -- ':/' 2>/dev/null)
+  fi
+  printf '%s\n' "$_sb_ol" | sed '/^$/d' | sed "s|^|$_sb_up|" | sb_filter "$SB_CFG" red.outside_paths
+}
 
 # sb_red_delta_due COMMIT: the product files that differ now from COMMIT under red.delta_paths, the
 # shared code whose change a delta run is due for; nothing when the config has no red.delta_paths.
