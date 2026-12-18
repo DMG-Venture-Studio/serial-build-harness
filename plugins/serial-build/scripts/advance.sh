@@ -959,14 +959,16 @@ $proofs_note}")
           END { for (i = 1; i <= c; i++) printf "%s\t%s\n", kind[at[i]], at[i] }' > "$hold.sb-tmp" && mv "$hold.sb-tmp" "$hold"
       held=1
       if agent_review; then held=
-      elif hard_hold; then
-        printf 'advance: stopped for the owner: the %s session changed what only the owner decides, so nothing more runs until they have read it:\n%s\n' "$step" "$(hold_lists)"
-        [ "$rc" -eq 0 ] || printf 'advance: that session also exited with an error; its output is in %s\n' "$log"
-        printf 'See the change with git diff and git status on docs/. When the owner has read it, start the driver again with --reviewed.\n'
-        notify "The $step session for $gate changed what only you decide, and nothing runs until you have read it: $(hold_line)"; exit 2
+      else
+        if hard_hold; then
+          printf 'advance: stopped for the owner: the %s session changed what only the owner decides, so nothing more runs until they have read it:\n%s\n' "$step" "$(hold_lists)"
+          [ "$rc" -eq 0 ] || printf 'advance: that session also exited with an error; its output is in %s\n' "$log"
+          printf 'See the change with git diff and git status on docs/. When the owner has read it, start the driver again with --reviewed.\n'
+          notify "The $step session for $gate changed what only you decide, and nothing runs until you have read it: $(hold_line)"; exit 2
+        fi
+        printf 'advance: held for the owner: the %s session changed what only the owner decides. Nothing ships until they have read it; the steps that ship nothing go on meanwhile:\n%s\nSee the change with git diff and git log on docs/; when the owner has read it, --reviewed clears the hold.\n' "$step" "$(hold_lists)"
+        notify "The $step session for $gate changed what only you decide: $(hold_line). Nothing ships until they have read it and started the driver with --reviewed; the red lane and the steps before acceptance go on meanwhile."
       fi
-      printf 'advance: held for the owner: the %s session changed what only the owner decides. Nothing ships until they have read it; the steps that ship nothing go on meanwhile:\n%s\nSee the change with git diff and git log on docs/; when the owner has read it, --reviewed clears the hold.\n' "$step" "$(hold_lists)"
-      notify "The $step session for $gate changed what only you decide: $(hold_line). Nothing ships until you have read it and started the driver with --reviewed; the red lane and the steps before acceptance go on meanwhile."
     fi
   fi
   # A session that could not load the plugin did nothing, whatever its exit status: say that, not

@@ -209,9 +209,13 @@ PEERS=1
 
 echo "-- a temporary folder and a cache the proofs can write, or no run"
 p="$WORK/tmpchk"; project "$p"
-printf '# Done\n\n## tmp-gate\n\nDate: 2026-12-01\n\nProof:\n\n    case "$TMPDIR" in */sb-proofs-memo.*/tmp) true ;; *) false ;; esac\n    tmp=$(cd "$(mktemp -d)" && pwd -P) && touch "$tmp/x" && rm -rf "$tmp"\n\nAccepted: "ok"\n' > "$p/docs/done.md"; commit "$p" done
+printf '# Done\n\n## tmp-gate\n\nDate: 2026-12-01\n\nProof:\n\n    case "$TMPDIR" in /tmp/sbp.??????) test -d "$TMPDIR" ;; *) false ;; esac\n    tmp=$(cd "$(mktemp -d)" && pwd -P) && touch "$tmp/x" && rm -rf "$tmp"\n\nAccepted: "ok"\n' > "$p/docs/done.md"; commit "$p" done
 script "$p" run-proofs.sh
-check "each proof runs with a TMPDIR the run made and checked, so a proof's mktemp and cleanup stay in it" '[ "$code" = 0 ] && [ "$(grep -c "^pass: " "$WORK/out")" = 2 ] && [ -f "$p/docs/done.md" ]' "$out"
+check "each proof runs with a short TMPDIR the run made and checked (/tmp/sbp.*, so a socket under it fits macOS's 104 bytes), and a proof's mktemp and cleanup leave the project be" '[ "$code" = 0 ] && [ "$(grep -c "^pass: " "$WORK/out")" = 2 ] && [ -f "$p/docs/done.md" ]' "$out"
+printf '# Done\n\n## tmp-gate\n\nDate: 2026-12-01\n\nProof:\n\n    echo "$TMPDIR" > %s/seen-tmp\n\nAccepted: "ok"\n' "$WORK" > "$p/docs/done.md"; commit "$p" "where is TMPDIR"
+script "$p" run-proofs.sh
+seen=$(cat "$WORK/seen-tmp" 2>/dev/null)
+check "and the run removes it when it ends" '[ "$code" = 0 ] && case "$seen" in /tmp/sbp.*) [ ! -e "$seen" ] ;; *) false ;; esac' "$seen $out"
 (cd "$p" && TMPDIR="$WORK/no-such-dir" "$SHELL_UNDER_TEST" "$S/run-proofs.sh") > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out")
 check "no temporary folder can be made: the run refuses, runs nothing, and says why" '[ "$code" = 1 ] && printf "%s" "$out" | grep -q "no temporary folder could be made under $WORK/no-such-dir" && ! printf "%s" "$out" | grep -q "^pass: " && [ -f "$p/docs/done.md" ]' "$out"
 mkdir -p "$WORK/badbin"; real_mktemp=$(command -v mktemp)

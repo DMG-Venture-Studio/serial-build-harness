@@ -2200,9 +2200,21 @@ check "(no session was started)" '[ "$(grep -c "^-p " "$FAKE_LOG")" -eq 1 ]' "$(
 script "$ah" check-config.sh
 check "the config check says what the list holds" '[ "$code" = 0 ] && printf "%s" "$out" | grep -q "autonomy.hold: a build.s or commit.s change to a file matching one of these stops the driver.*project-spec.toml .claude/rules/\*\*"' "$out"
 # "autonomy.hold_review": "agent": the adversarial reviewer clears a hold, or leaves it for the owner.
+echo "-- a red run the plan schedules among its tasks"
+mr="$WORK/mr"; ns_project "$mr"
+ns_plan | awk '/^- \[ \] Refuse/ { held = $0; next } /^      fixes every red/ { print; print held; next } { print }' > "$mr/docs/plan.md"; commit "$mr" "Plan: first-gate, a red run mid-plan"
+script "$mr" next-step.sh
+check "when the first unticked task is a red run with tasks after it, the step is red, a partial run, not build" '[ "$code" = 0 ] && printf "%s" "$out" | grep -q "^step: red$" && printf "%s" "$out" | grep -q "^run: /serial-build:red a partial run, as the approved plan schedules it"' "$out"
+printf '\n## Red\n\nRed run: 2026-10-02, 0 findings.\n' >> "$mr/docs/plan.md"; commit "$mr" "a partial red run"
+script "$mr" next-step.sh
+check "once its run is recorded, the red task is ticked and committed, and the build goes on" 'printf "%s" "$out" | grep -q "^step: build$" && grep -q "^- \[x\] Run /serial-build:red" "$mr/docs/plan.md" && git -C "$mr" log -1 --format=%s | grep -q "red task is done" && [ -z "$(git -C "$mr" status --porcelain)" ]' "$out $(git -C "$mr" log -1 --format=%s)"
+fresh "$WORK/mr2"
+script "$WORK/mr2" next-step.sh
+check "a red task last in the plan is the red lane's as before: the build goes first" 'printf "%s" "$out" | grep -q "^step: build$"' "$out"
+
 ah4="$WORK/ah4"; ah_project "$ah4" ',"hold":["project-spec.toml",".claude/rules/**"],"hold_review":"agent"'
 export FAKE_MODE=spec; drive "$ah4" --max-steps 2; unset FAKE_MODE
-check "under hold_review a held change is put to the adversarial reviewer, which clears it, and the driver goes on" 'printf "%s" "$out" | grep -q "the hold is put to the adversarial reviewer" && printf "%s" "$out" | grep -q "the adversarial reviewer cleared the hold; the owner was not asked" && ! printf "%s" "$out" | grep -q "nothing more runs until they have read it" && grep -q "^-p Hold review for gate first-gate" "$FAKE_LOG" && [ "$(grep -c "^-p " "$FAKE_LOG")" -ge 3 ]' "$out"
+check "under hold_review a held change is put to the adversarial reviewer, which clears it, and the driver goes on" 'printf "%s" "$out" | grep -q "the hold is put to the adversarial reviewer" && printf "%s" "$out" | grep -q "the adversarial reviewer cleared the hold; the owner was not asked" && ! printf "%s" "$out" | grep -q "nothing more runs until they have read it" && ! printf "%s" "$out" | grep -q "held for the owner" && ! printf "%s" "$out" | grep -q "can.t open" && grep -q "^-p Hold review for gate first-gate" "$FAKE_LOG" && [ "$(grep -c "^-p " "$FAKE_LOG")" -ge 3 ]' "$out"
 check "(the clearing is listed, with its log)" 'printf "%s" "$out" | grep -q "every clearing is listed in .*hold-reviews.tsv"' "$out"
 ah6="$WORK/ah6"; ah_project "$ah6" ',"hold":["project-spec.toml"],"hold_review":"agent","owner_reasons":["owner privacy","a source'"'"'s own terms"]'
 export FAKE_MODE=spec; drive "$ah6" --max-steps 2; unset FAKE_MODE
