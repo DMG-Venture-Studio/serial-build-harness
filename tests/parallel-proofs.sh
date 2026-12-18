@@ -269,6 +269,17 @@ script "$p" run-proofs.sh
 expect "the run passes" 0 "pass: two-gate: sh tests/slot.sh s2"
 check "the proof proofs.local names ran here, the other through the runner" 'grep -q "slot.sh s1" "$WORK/runner.log" && ! grep -q "slot.sh s2" "$WORK/runner.log"' "$(cat "$WORK/runner.log")"
 
+echo "-- proofs.runner is not used in a lane on a fleet worker, nor when its command is missing"
+p="$WORK/onworker"; project "$p"
+printf '{"version":1,"owner":{"name":"Ada"},"red":{"test_paths":["tests/**"]},"proofs":{"runner":"sh %s/runner.sh --"}}\n' "$WORK" > "$p/.claude/serial-build.json"
+done_slots "$p" 2; reset_slots; PEERS=1; : > "$WORK/runner.log"
+export SB_ON_WORKER=1; script "$p" run-proofs.sh; unset SB_ON_WORKER
+expect "in a lane on a worker the proofs pass, run here" 0 "proofs.runner is not used in a lane on a fleet worker"
+check "and nothing was handed to the runner" '[ ! -s "$WORK/runner.log" ]' "$(cat "$WORK/runner.log")"
+printf '{"version":1,"owner":{"name":"Ada"},"red":{"test_paths":["tests/**"]},"proofs":{"runner":"no-such-fleet exec -q --"}}\n' > "$p/.claude/serial-build.json"
+reset_slots; script "$p" run-proofs.sh
+expect "a runner whose command is on no PATH: the proofs run here and pass, and the run says why" 0 "proofs.runner's command \"no-such-fleet\" is on no PATH here, so the proofs run here"
+
 echo "-- check-config"
 p="$WORK/auto"
 cfg "$p" '"auto"'; script "$p" check-config.sh

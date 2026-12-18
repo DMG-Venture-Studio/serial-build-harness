@@ -36,6 +36,7 @@ g=$1
 where=$(sh "$PLUGIN/scripts/lane.sh" --where "$g") || exit 1
 [ -d "$where/.git" ] || git clone -q "$(git remote get-url origin)" "$where" || exit 1
 cd "$where" || exit 1
+echo "on-worker ${SB_ON_WORKER:-unset}" >> "$LANE_LOG"
 if [ -f "work-$g.txt" ]; then echo "resumed $g" >> "$LANE_LOG"; else echo "fresh $g" >> "$LANE_LOG"; fi
 echo "step" >> "work-$g.txt"; git add -A && git -c user.name=t -c user.email=t@t commit -qm "lane work on $g"
 case "$LANE_END" in
@@ -68,6 +69,7 @@ echo "-- lane-remote.sh: the lane runs on a worker, from a clone of origin"
 p="$WORK/p"; project "$p"; : > "$LANE_LOG"; : > "$FLEET_LOG"
 LANE_END=stop script "$p" lane-remote.sh g1 -- --budget 5
 check "it is sent with fleet exec --remote-only, the config's threads, Docker and each secret it names" '[ "$code" = 2 ] && grep -q -- "-q --remote-only --cpus 6 --docker --secret RAILWAY_TOKEN --secret OTHER_KEY -- sh run.sh" "$FLEET_LOG"' "$out $(cat "$FLEET_LOG")"
+check "the lane is marked as on a worker, so its proofs run there and not through proofs.runner" 'grep -qx "on-worker 1" "$LANE_LOG"' "$(cat "$LANE_LOG")"
 check "a lane that stops keeps its commits on origin as serial-build/lane-g1" 'git -C "$p.git" rev-parse -q --verify refs/heads/serial-build/lane-g1 >/dev/null && printf "%s" "$out" | grep -q "kept there as serial-build/lane-g1" && grep -qx "fresh g1" "$LANE_LOG"' "$out"
 check "nothing of the lane is left in the worker's slot" '[ -z "$(find "$SLOTS" -name "sbl.*" 2>/dev/null)" ]' "$(find "$SLOTS" -maxdepth 3 2>/dev/null)"
 check "origin's main is untouched" '[ "$(git -C "$p.git" rev-parse main)" = "$(git -C "$p" rev-parse HEAD)" ]' ""

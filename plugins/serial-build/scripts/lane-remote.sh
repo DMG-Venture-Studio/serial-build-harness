@@ -72,6 +72,8 @@ branch="serial-build/lane-$GATE"
 work=$(mktemp -d "${TMPDIR:-/tmp}/sbl.XXXXXX" 2>/dev/null) && [ -n "$work" ] && [ -d "$work" ] \
   || { echo "lane-remote: the worker could make no temporary folder"; work=; exit 1; }
 export SB_LANES="$work/lanes"
+# A lane on a worker: run-proofs.sh runs its proofs here, never through proofs.runner (no fleet).
+export SB_ON_WORKER=1
 # A worker logged in to GitHub through gh has https access and may have no ssh key: an ssh origin
 # that will not clone is tried as https (and is then the origin the lane pushes to).
 if ! git clone -q "$ORIGIN" "$work/src" 2>"$work/clone.err"; then
