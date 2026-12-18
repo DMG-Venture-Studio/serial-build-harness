@@ -194,21 +194,25 @@ refuse_tmp() {
 }
 memo=$(mktemp -d "${TMPDIR:-/tmp}/sb-proofs-memo.XXXXXX" 2>/dev/null) && [ -n "$memo" ] && [ -d "$memo" ] \
   || refuse_tmp "no temporary folder could be made under ${TMPDIR:-/tmp}"
-proof_tmp="$memo/tmp"
-mkdir "$proof_tmp" 2>/dev/null && (: > "$proof_tmp/.sb-write") 2>/dev/null && rm -f "$proof_tmp/.sb-write" \
-  || { rm -rf "$memo"; refuse_tmp "the temporary folder $memo cannot be written"; }
+# The proofs' TMPDIR is short (/tmp/sbp.XXXXXX): a unix socket made under it (tmux, an ssh
+# ControlPath, a database's socket) must fit macOS's 104-byte limit, which a folder under the
+# user's own temporary folder can pass. Where /tmp cannot take it, a folder in the run's own.
+proof_tmp=$(mktemp -d /tmp/sbp.XXXXXX 2>/dev/null) && [ -n "$proof_tmp" ] && [ -d "$proof_tmp" ] || proof_tmp=
+if [ -z "$proof_tmp" ]; then proof_tmp="$memo/tmp"; mkdir "$proof_tmp" 2>/dev/null || proof_tmp=; fi
+[ -n "$proof_tmp" ] && (: > "$proof_tmp/.sb-write") 2>/dev/null && rm -f "$proof_tmp/.sb-write" \
+  || { rm -rf "$memo"; case "$proof_tmp" in /tmp/sbp.*) rm -rf "$proof_tmp" ;; esac; refuse_tmp "no temporary folder for the proofs could be written (/tmp, nor $memo)"; }
 # What a proof itself calls: a bare `mktemp -d` (on macOS it makes its folder in the user's own
 # temporary folder whatever TMPDIR says).
 _probe=$(TMPDIR=$proof_tmp mktemp -d 2>/dev/null) && [ -n "$_probe" ] && [ -d "$_probe" ] && rmdir "$_probe" 2>/dev/null \
-  || { rm -rf "$memo"; refuse_tmp "a proof's \`mktemp -d\` fails here"; }
+  || { rm -rf "$memo"; case "$proof_tmp" in /tmp/sbp.*) rm -rf "$proof_tmp" ;; esac; refuse_tmp "a proof's \`mktemp -d\` fails here"; }
 _cache=${XDG_CACHE_HOME:-${HOME:-}/.cache}
 if [ "${SB_PROOF_CACHE_CHECK:-1}" != 0 ] && [ -n "$_cache" ] && [ -d "$_cache" ]; then
   (: > "$_cache/.sb-write.$$" && rm -f "$_cache/.sb-write.$$") 2>/dev/null \
-    || { rm -rf "$memo"; refuse_tmp "the cache folder $_cache cannot be written here"; }
+    || { rm -rf "$memo"; case "$proof_tmp" in /tmp/sbp.*) rm -rf "$proof_tmp" ;; esac; refuse_tmp "the cache folder $_cache cannot be written here"; }
 fi
 wpids=
 # The workers of a run of several at once are stopped, and waited for, before the marker goes.
-trap '[ -z "$wpids" ] || { kill $wpids 2>/dev/null; wait $wpids 2>/dev/null; }; sb_proof_release; rm -rf "$memo"' EXIT
+trap '[ -z "$wpids" ] || { kill $wpids 2>/dev/null; wait $wpids 2>/dev/null; }; sb_proof_release; rm -rf "$memo"; case "$proof_tmp" in /tmp/sbp.*) rm -rf "$proof_tmp" ;; esac' EXIT
 trap 'exit 130' INT TERM HUP
 
 # tree: the uncommitted files and their checksums, to see what a proof left.
