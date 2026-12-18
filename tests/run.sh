@@ -2219,6 +2219,11 @@ check "(the clearing is listed, with its log)" 'printf "%s" "$out" | grep -q "ev
 ah6="$WORK/ah6"; ah_project "$ah6" ',"hold":["project-spec.toml"],"hold_review":"agent","owner_reasons":["owner privacy","a source'"'"'s own terms"]'
 export FAKE_MODE=spec; drive "$ah6" --max-steps 2; unset FAKE_MODE
 check "the hold review is told to return a loosened rule serving one of the project's owner reasons, and any rule limiting what the product may say" 'grep -q "loosens a rule, check or list that limits what the product may do, say or collect" "$FAKE_LOG" && grep -q "(1) owner privacy; (2) a source.s own terms" "$FAKE_LOG"' "$(grep -i "loosen" "$FAKE_LOG")"
+ah7="$WORK/ah7"; ah_project "$ah7" ',"hold":["project-spec.toml"],"hold_review":"agent","floor_changes":"agent","owner_reasons":["owner privacy"]'
+: > "$FAKE_LOG"; export FAKE_MODE=spec; drive "$ah7" --max-steps 2; unset FAKE_MODE
+check "under floor_changes agent the hold review settles a floor change itself: a scoped exception or a test update that weakens nothing, and returns only an owner reason" 'grep -q "A change to a floor is yours to settle" "$FAKE_LOG" && grep -q "weakens no assertion" "$FAKE_LOG" && grep -q "(1) owner privacy" "$FAKE_LOG" && ! grep -q "touches a floor (a hard rule of the project)" "$FAKE_LOG"' "$(grep -i "floor" "$FAKE_LOG")"
+script "$ah7" check-config.sh
+check "the config check describes floor_changes" 'printf "%s" "$out" | grep -q "autonomy.floor_changes: a change that touches a floor is settled by the agent"' "$out"
 script "$ah6" check-config.sh
 check "the config check reads autonomy.owner_reasons" 'printf "%s" "$out" | grep -q "autonomy.owner_reasons: a change that loosens a rule, check or list serving one of these 2 reason"' "$out"
 ah5="$WORK/ah5"; ah_project "$ah5" ',"hold":["project-spec.toml"],"hold_review":"agent"'
@@ -2250,7 +2255,7 @@ check "with no such list the same build is not held, as before" '! printf "%s" "
 # the plan of another gate, so a draft that split the spend off into its own gate is approved.
 # It holds as before when the gate it names is this one, no gate of the roadmap, or shipped.
 os_try() {
-  os_n=$((${os_n:-0} + 1)); os="$WORK/os$os_n"; au_project "$os" '"plans":"reviewed"'
+  os_n=$((${os_n:-0} + 1)); os="$WORK/os$os_n"; au_project "$os" "${2:-\"plans\":\"reviewed\"}"
   printf '\n### hosted-gate\n\nBuilds: the hosted greeting.\n\n### old-gate\n\nBuilds: an old greeting.\n' >> "$os/docs/roadmap.md"
   printf '# Done\n\n## old-gate\n\nAccepted: "yes"\n' > "$os/docs/done.md"
   commit "$os" "two more gates, one shipped"; : > "$FAKE_LOG"
@@ -2269,6 +2274,16 @@ expect "a marker that names a gate that has shipped holds: nothing is left to st
 os_try 'Owner only (spend), gate hosted-gate: it bills each month. Owner only (destructive): it also drops the table.'
 expect "a second marker in the same question, with no gate, still holds" 2 "stopped for the owner at gate"
 check "(no plan was approved)" '[ ! -f "$os/docs/plan.md" ]'
+# "autonomy": {"floor_changes": "agent"}: a question marked Owner only for a floor is taken on its
+# recommendation; one for an owner reason, spend or something destroyed still holds.
+os_try 'Owner only (floor): it narrows a hard rule of CLAUDE.md.'
+expect "without floor_changes, a floor question holds the plan" 2 "stopped for the owner at gate"
+os_try 'Owner only (floor): it narrows a hard rule of CLAUDE.md.' '"plans":"reviewed","floor_changes":"agent"'
+check "under floor_changes agent, a floor question is taken on its recommendation" '[ -f "$os/docs/plan.md" ] && grep -q "^Taken: host-spend: \"keep it out of this gate.\"" "$os/docs/plan.md"' "$out"
+os_try 'Owner only (owner reason): it loosens the privacy rule.' '"plans":"reviewed","floor_changes":"agent"'
+expect "under floor_changes agent, a question that loosens an owner reason still holds" 2 "stopped for the owner at gate"
+os_try 'Owner only (floor): a hard rule. Owner only (destructive): it drops the table.' '"plans":"reviewed","floor_changes":"agent"'
+expect "under floor_changes agent, a floor question that also destroys something still holds" 2 "stopped for the owner at gate"
 au3="$WORK/au3"; au_project "$au3" '"plans":"reviewed"'
 export FAKE_PLAN="$order_plan"
 drive "$au3"
