@@ -225,6 +225,16 @@ check "a merge that conflicts stops the lane, names the file, is undone, and run
 (cd "$SB_LANES/captures" && git reset -q --hard HEAD~1 && echo dirty >> src/mine.py)
 script "$l" lane.sh captures
 check "nothing is merged into a tree that holds uncommitted work" 'printf "%s" "$out" | grep -q "holds uncommitted work, so nothing is merged yet" && [ "$(cat "$SB_LANES/captures/src/app.py")" = "x = 1" ]' "$out"
+(cd "$SB_LANES/captures" && git checkout -q -- src/mine.py)
+printf '#!/bin/sh\necho "tools are not installed here. Run: make setup" >&2\nexit 1\n' > "$SB_LANES/captures/.git/hooks/pre-merge-commit"; chmod +x "$SB_LANES/captures/.git/hooks/pre-merge-commit"
+: > "$FAKE_LOG"
+script "$l" lane.sh captures
+check "a merge with no conflict that a hook refuses says so, with the hook's words, not conflicts: unknown" '[ "$code" = 1 ] && printf "%s" "$out" | grep -q "merges into the lane of captures with no conflict, but a hook refused the merge commit" && printf "%s" "$out" | grep -q "Run: make setup" && ! printf "%s" "$out" | grep -q "conflicts: unknown" && [ -z "$(git -C "$SB_LANES/captures" status --porcelain)" ] && [ ! -s "$FAKE_LOG" ]' "$out"
+rm -f "$SB_LANES/captures/.git/hooks/pre-merge-commit"
+(cd "$SB_LANES/captures" && git merge -q --no-edit '@{upstream}' && echo 'w = 4' > src/worker.py && git add -A && git commit -qm "the lane's work on a worker" \
+  && git push -q origin HEAD:refs/heads/serial-build/lane-captures && git reset -q --hard HEAD~1) >/dev/null 2>&1
+script "$l" lane.sh captures
+check "a lane whose work went on on a fleet worker moves up to serial-build/lane-<gate> on origin" 'printf "%s" "$out" | grep -q "lane captures: moved up to serial-build/lane-captures" && [ -f "$SB_LANES/captures/src/worker.py" ]' "$out"
 
 echo "-- lane.sh: how a lane ends"
 e="$WORK/e"; project "$e"

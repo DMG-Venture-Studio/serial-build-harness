@@ -81,6 +81,17 @@ check "when no worker can take it, the lane ends 4 (to be started again) and say
 (cd "$p" && SB_FLEET="$WORK/no-such-fleet" "$SHELL_UNDER_TEST" "$S/lane-remote.sh" g1) > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out")
 check "with no fleet command, it refuses" '[ "$code" = 1 ] && printf "%s" "$out" | grep -q "no fleet command here"' "$out"
 
+echo "-- lane-remote.sh: a lane built here is handed over through origin, not started again"
+h="$WORK/h"; project "$h"; : > "$LANE_LOG"
+hw=$(cd "$h" && "$SHELL_UNDER_TEST" "$S/lane.sh" --where g1); git clone -q "$h.git" "$hw"
+(cd "$hw" && echo "step" > work-g1.txt && git add -A && git -c user.name=t -c user.email=t@t commit -qm "built here")
+echo dirty >> "$hw/work-g1.txt"
+LANE_END=stop script "$h" lane-remote.sh g1
+check "a lane built here with uncommitted work is refused, and nothing is sent" '[ "$code" = 1 ] && printf "%s" "$out" | grep -q "holds uncommitted work beside its 1 commit" && ! grep -q "fresh g1\|resumed g1" "$LANE_LOG"' "$out"
+(cd "$hw" && git checkout -q -- work-g1.txt)
+LANE_END=stop script "$h" lane-remote.sh g1
+check "its commits are pushed as serial-build/lane-g1, and the worker goes on from them" 'printf "%s" "$out" | grep -q "the lane of g1 built here holds 1 commit(s) not on origin; pushed as serial-build/lane-g1" && grep -qx "resumed g1" "$LANE_LOG"' "$out $(cat "$LANE_LOG")"
+
 echo "-- lanes.sh: a fleet project's lanes are sized from the workers"
 W1='{"name":"i9a","online":true,"lanes_free":12,"ram_free_gb":50,"tools":["claude","docker","git"]}'
 q="$WORK/q"; project "$q"

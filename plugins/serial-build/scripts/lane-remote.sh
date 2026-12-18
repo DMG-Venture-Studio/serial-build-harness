@@ -48,6 +48,31 @@ host=$(sb_get "$SB_CFG" lanes.fleet.host 2>/dev/null) || host=
 # has them all.
 secrets=$(_k=0; _n=$(sb_count "$SB_CFG" lanes.fleet.secrets 2>/dev/null || echo 0); while [ "$_k" -lt "${_n:-0}" ]; do sb_get "$SB_CFG" "lanes.fleet.secrets.$_k"; _k=$((_k + 1)); done)
 
+# A lane of this gate built here (lane.sh, the runner local) holds its work in its clone: hand it
+# over through origin as serial-build/lane-<gate>, which the worker goes on from, rather than let
+# the worker start the gate again. Refused when the clone has uncommitted work, or when the branch
+# on origin holds commits the clone does not.
+where=$(sh "$SB_PLUGIN/scripts/lane.sh" --where "$gate" 2>/dev/null) || where=
+lroot=$where; [ -z "$prefix" ] || lroot=${where%/"$prefix"}
+if [ -n "$where" ] && [ -d "$lroot/.git" ]; then
+  git -C "$lroot" fetch -q origin 2>/dev/null
+  _lup=$(git -C "$lroot" rev-parse -q --verify '@{upstream}' 2>/dev/null) || _lup=
+  _lhave=0; [ -z "$_lup" ] || _lhave=$(git -C "$lroot" rev-list --count "$_lup..HEAD" 2>/dev/null || echo 0)
+  if [ "${_lhave:-0}" -gt 0 ]; then
+    [ -z "$(git -C "$lroot" status --porcelain --untracked-files=no 2>/dev/null)" ] \
+      || refuse "the lane of $gate built here, in $lroot, holds uncommitted work beside its $_lhave commit(s): commit or settle it there first, so the worker can go on from it"
+    _lrb=$(git -C "$lroot" rev-parse -q --verify "refs/remotes/origin/serial-build/lane-$gate" 2>/dev/null) || _lrb=
+    if [ -n "$_lrb" ] && ! git -C "$lroot" merge-base --is-ancestor "$_lrb" HEAD 2>/dev/null; then
+      git -C "$lroot" merge-base --is-ancestor HEAD "$_lrb" 2>/dev/null \
+        || refuse "the lane of $gate built here, in $lroot, and serial-build/lane-$gate on origin have each gone their own way: settle which goes on before it runs on a worker"
+    else
+      git -C "$lroot" push -q origin "HEAD:refs/heads/serial-build/lane-$gate" 2>/dev/null \
+        || refuse "the $_lhave commit(s) of the lane of $gate built here, in $lroot, could not be pushed to origin as serial-build/lane-$gate"
+      printf 'lane-remote: the lane of %s built here holds %s commit(s) not on origin; pushed as serial-build/lane-%s, which the worker goes on from\n' "$gate" "$_lhave" "$gate"
+    fi
+  fi
+fi
+
 # The folder sent: the plugin and the script, as a repository of one commit (fleet sends a
 # working tree). Made and checked before anything is sent.
 stage=$(mktemp -d "${TMPDIR:-/tmp}/sb-remote-lane.XXXXXX" 2>/dev/null) && [ -n "$stage" ] && [ -d "$stage" ] \
