@@ -232,6 +232,20 @@ else
 fi
 chmod 700 "$WORK/ro-cache"
 
+echo "-- proofs.runner: each proof is handed to a command (a fleet worker), and auto sizes from the fleet"
+p="$WORK/runner"; project "$p"
+printf '{"version":1,"owner":{"name":"Ada"},"red":{"test_paths":["tests/**"]},"proofs":{"jobs":"auto","runner":"sh %s/runner.sh --"}}\n' "$WORK" > "$p/.claude/serial-build.json"
+# The runner: logs what it was handed, then runs it, as fleet exec runs the command after "--".
+printf 'shift; echo "handed: $*" >> "%s/runner.log"; exec "$@"\n' "$WORK" > "$WORK/runner.sh"
+printf '#!/bin/sh\necho "{\\"totals\\": {\\"lanes_free\\": 3}}"\n' > "$WORK/bin/free3"; chmod +x "$WORK/bin/free3"
+done_slots "$p" 4; reset_slots; PEERS=3; : > "$WORK/runner.log"
+SB_FLEET="$WORK/bin/free3" script "$p" run-proofs.sh
+expect "the run passes, through the runner" 0 "pass: two-gate: sh tests/slot.sh s4"
+check "every proof was handed to the runner as sh -c and its command" '[ "$(grep -c "^handed: sh -c sh tests/slot.sh s" "$WORK/runner.log")" = 4 ]' "$(cat "$WORK/runner.log")"
+check "auto runs as many at once as the fleet has lanes free, not this Mac's idle cores" 'printf "%s" "$out" | grep -q "proofs.jobs is auto, through proofs.runner (3: the fleet.s free lanes)" && [ "$(peak)" = 3 ]' "$out $(cat "$SLOT_LOG")"
+script "$p" check-config.sh
+check "check-config names the runner" 'printf "%s" "$out" | grep -q "proofs.runner: each proof command runs as: sh $WORK/runner.sh -- sh -c"' "$out"
+
 echo "-- check-config"
 p="$WORK/auto"
 cfg "$p" '"auto"'; script "$p" check-config.sh
@@ -243,6 +257,6 @@ for bad in 0 '"fast"' -2 1.5 '"03"'; do
   expect "proofs.jobs $bad is refused" 1 "\"proofs.jobs\" is "
 done
 printf '{"version":1,"owner":{"name":"Ada"},"proofs":{"jobs":2,"speed":"max"}}\n' > "$p/.claude/serial-build.json"; script "$p" check-config.sh
-expect "an unknown key under proofs is refused" 1 "\"proofs\" has an unknown key \"speed\" (jobs, alone)"
+expect "an unknown key under proofs is refused" 1 "\"proofs\" has an unknown key \"speed\" (jobs, alone, runner)"
 
 finish

@@ -358,8 +358,11 @@ fi
 # How many proof commands run-proofs.sh runs at once: "proofs.jobs", "auto" or a whole number.
 if printf '%s\n' "$cfg" | grep -q '^proofs'; then
   for k in $(printf '%s\n' "$cfg" | sed -n 's/^proofs\.\([A-Za-z_]*\).*/\1/p' | sort -u); do
-    case "$k" in jobs|alone) ;; *) err "\"proofs\" has an unknown key \"$k\" (jobs, alone)" ;; esac
+    case "$k" in jobs|alone|runner) ;; *) err "\"proofs\" has an unknown key \"$k\" (jobs, alone, runner)" ;; esac
   done
+  _prn=$(sb_get "$cfg" proofs.runner 2>/dev/null) || _prn=
+  if printf '%s\n' "$cfg" | grep -q '^proofs\.runner' && [ -z "$_prn" ]; then err "\"proofs.runner\" is empty: a command each proof is handed to, such as \"fleet exec -q --\""; fi
+  [ -z "$_prn" ] || say "proofs.runner: each proof command runs as: $_prn sh -c '<the proof>'$(case "$_prn" in *fleet*) echo ", on a mac-fleet worker, against this tree as it is" ;; esac)"
   _pj=$(sb_get "$cfg" proofs.jobs 2>/dev/null) || _pj=
   _pal=$(_k=0; _n=$(sb_count "$cfg" proofs.alone); while [ "$_k" -lt "$_n" ]; do sb_get "$cfg" "proofs.alone.$_k"; _k=$((_k + 1)); done)
   if printf '%s\n' "$cfg" | grep -q '^proofs\.alone' && [ -z "$_pal" ]; then err "\"proofs.alone\" is a list of patterns (a substring or a shell glob of a proof command), such as [\"make plants\", \"docker run*\"]"; fi
@@ -373,8 +376,10 @@ if printf '%s\n' "$cfg" | grep -q '^proofs'; then
         [ -n "$_cov" ] || say "warning: proofs.jobs runs several proofs at once, and \`$_pc\` looks like one that plants violations into the tree, which fails whatever runs beside it; name it in proofs.alone"
       done ;;
   esac
+  [ -n "$_pj" ] || printf '%s\n' "$cfg" | grep -q '^proofs\.jobs' || _pj=-
   case "$_pj" in
-    auto) say "proofs.jobs: run-proofs.sh (and --plan) runs several distinct proof commands at once, as many as this machine's idle cores and free memory allow when it starts (one per idle core, one per free GiB, at least 1; one at a time when the fleet says safe_to_start is false), and reports them in the usual order. Only for proofs that share no database, stack or tree change" ;;
+    -) ;;
+    auto) [ -n "$_prn" ] && say "proofs.jobs: run-proofs.sh (and --plan) hands several proof commands to proofs.runner at once, as many as the fleet has lanes free (else 4), and reports them in the usual order" || say "proofs.jobs: run-proofs.sh (and --plan) runs several distinct proof commands at once, as many as this machine's idle cores and free memory allow when it starts (one per idle core, one per free GiB, at least 1; one at a time when the fleet says safe_to_start is false), and reports them in the usual order. Only for proofs that share no database, stack or tree change" ;;
     ''|*[!0-9]*|0*) err "\"proofs.jobs\" is \"$_pj\": \"auto\" (sized from this machine's idle cores and free memory) or a whole number of 1 or more; leave it out to run proofs one at a time" ;;
     1) say "proofs.jobs: 1, so run-proofs.sh runs one proof command at a time, as without the key" ;;
     *) say "proofs.jobs: run-proofs.sh (and --plan) runs up to $_pj distinct proof commands at once, and reports them in the usual order. Only for proofs that share no database, stack or tree change" ;;
