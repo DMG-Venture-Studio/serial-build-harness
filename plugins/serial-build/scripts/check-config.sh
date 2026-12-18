@@ -353,7 +353,7 @@ if printf '%s\n' "$cfg" | grep -q '^proofs'; then
   # A proof that plants violations, beside others, fails them.
   case "$_pj" in ''|1) ;; *)
     _dv=$(sb_done_view 2>/dev/null)
-    [ -n "$_dv" ] && [ -f "$_dv" ] && awk '/^Proof:/ { on = 1; next } on && /^    / { print substr($0, 5); next } on && NF { on = 0 }' "$_dv" | awk 'tolower($0) ~ /plant/ && !seen[$0]++' |
+    [ -n "$_dv" ] && [ -f "$_dv" ] && awk '/^Proof:/ { on = 1; next } on && /^    / { print substr($0, 5); next } on && NF { on = 0 }' "$_dv" | awk '{ c = $0; gsub(/\047[^\047]*\047/, "", c); gsub(/"[^"]*"/, "", c) } tolower(c) ~ /plant/ && !seen[$0]++' |
       while IFS= read -r _pc; do
         _cov=; printf '%s\n' "$_pal" | { while IFS= read -r _ap; do [ -n "$_ap" ] || continue; case "$_pc" in *"$_ap"*|$_ap) exit 0 ;; esac; done; exit 1; } && _cov=1
         [ -n "$_cov" ] || say "warning: proofs.jobs runs several proofs at once, and \`$_pc\` looks like one that plants violations into the tree, which fails whatever runs beside it; name it in proofs.alone"

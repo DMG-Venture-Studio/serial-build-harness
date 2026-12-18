@@ -81,6 +81,12 @@ script "$p" run-proofs.sh
 check "a command holding \"plant\" that proofs.alone does not cover is warned about" 'printf "%s" "$out" | grep -q "looks like a proof that plants violations, and runs beside others; name it in proofs.alone"' "$out"
 script "$p" check-config.sh
 check "and so does the config check" 'printf "%s" "$out" | grep -q "looks like one that plants violations into the tree"' "$out"
+q="$WORK/quoted"; project "$q" 2
+printf '# Done\n\n## read-ci\n\nDate: 2026-12-01\n\nProof:\n\n    echo "CI plants run: 4" | grep -E '"'"'CI plants run: [0-9]+'"'"'\n    sh tests/slot.sh s1\n\nAccepted: "ok"\n' > "$q/docs/done.md"; commit "$q" done; reset_slots
+script "$q" run-proofs.sh
+check "\"plant\" inside quotes (a grep for a CI line) plants nothing, and is not warned about" '[ "$code" = 0 ] && ! printf "%s" "$out" | grep -q "plants violations"' "$out"
+script "$q" check-config.sh
+check "nor by the config check" '! printf "%s" "$out" | grep -q "plants violations into the tree"' "$out"
 printf '{"version":1,"owner":{"name":"Ada"},"red":{"test_paths":["tests/**"]},"proofs":{"jobs":2,"alone":["plants"]}}\n' > "$p/.claude/serial-build.json"; commit "$p" alone
 script "$p" check-config.sh
 check "once a pattern covers it, no warning, and the check names the patterns" '! printf "%s" "$out" | grep -q "plants violations into the tree" && printf "%s" "$out" | grep -q "proofs.alone: a proof command holding or matching one of these runs by itself after the others: \"plants\""' "$out"

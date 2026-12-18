@@ -216,7 +216,7 @@ if [ "$jobs" -gt 1 ]; then
   }
   : > "$memo/queue-alone"
   # A planted-violation proof beside others fails them: say so where proofs.alone does not cover it.
-  printf '%s\n' "$rows" | awk -F "$TAB" '$2 != "MANUAL" && $2 != "NONE" && tolower($2) ~ /plant/ && !seen[$2]++ { print $2 }' |
+  printf '%s\n' "$rows" | awk -F "$TAB" '$2 != "MANUAL" && $2 != "NONE" { c = $2; gsub(/\047[^\047]*\047/, "", c); gsub(/"[^"]*"/, "", c); if (tolower(c) ~ /plant/ && !seen[$2]++) print $2 }' |
     while IFS= read -r _pc; do
       { [ -n "$alone" ] && alone_cmd "$_pc"; } || echo "run-proofs: warning: \`$_pc\` looks like a proof that plants violations, and runs beside others; name it in proofs.alone so it runs by itself"
     done
