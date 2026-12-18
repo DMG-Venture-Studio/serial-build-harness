@@ -1021,8 +1021,14 @@ sb_plan_questions() {
     function owners(s,   l, i, n, r) {
       l = tolower(s); gsub(/[ \t\n]+/, " ", l)
       if (l ~ /new (noun|adapter|surface|external)/) return 1
-      n = split(ENVIRON["SB_PQ_REASONS"], r, "\n")
-      for (i = 1; i <= n; i++) { r[i] = tolower(r[i]); gsub(/[ \t]+/, " ", r[i]); if (r[i] != "" && index(l, r[i])) return 1 }
+      # A reason is named by any of its telling words, read by their first seven letters
+      # ("overclaiming" is named by "overclaim", "owner privacy" by "privacy"): a floor mark is
+      # let through only when it names none, so a near miss holds rather than passes.
+      n = split(tolower(ENVIRON["SB_PQ_REASONS"]), r, /[^a-z]+/)
+      for (i = 1; i <= n; i++) {
+        if (length(r[i]) < 7 || r[i] ~ /^(include|without|whether|because|another|through)/) continue
+        if (index(l, substr(r[i], 1, 7))) return 1
+      }
       return 0
     }
     function held(s,   t, g) {

@@ -2284,6 +2284,8 @@ script "$os" check-config.sh
 check "under floor_changes agent, check-config warns where an Owner only (floor) mark stands, to be marked by kind" 'printf "%s" "$out" | grep -q "warning: autonomy.floor_changes is agent, and \"Owner only (floor)\" marks stand in"' "$out"
 os_try 'Owner only (floor): it loosens the Owner Privacy rule.' '"plans":"reviewed","floor_changes":"agent","owner_reasons":["owner privacy"]'
 expect "under floor_changes agent, a floor mark whose question names an owner reason still holds" 2 "stopped for the owner at gate"
+os_try 'Owner only (floor): it words the cards, and a wording that says too much would overclaim.' '"plans":"reviewed","floor_changes":"agent","owner_reasons":["no overclaiming in a verdict, report or caption"]'
+expect "under floor_changes agent, a floor mark that names an owner reason by one of its words (overclaim) still holds" 2 "stopped for the owner at gate"
 os_try 'Owner only (floor): it adds a new adapter for billing.' '"plans":"reviewed","floor_changes":"agent"'
 expect "under floor_changes agent, a floor mark on a new adapter still holds" 2 "stopped for the owner at gate"
 os_try 'Owner only (owner reason): it loosens the privacy rule.' '"plans":"reviewed","floor_changes":"agent"'
