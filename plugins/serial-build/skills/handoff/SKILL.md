@@ -43,7 +43,14 @@ Never run the proofs one by one instead: the script holds a marker
 while it runs, so the end-of-turn stop check does not test a tree a proof has half-changed on
 purpose (a planted-violation proof undoes its change only at its end). If it may outlast the
 tool's timeout, run it in the background and wait for it; it exits 3 while another proof run is
-live. A proof it says left the tree changed is a broken proof: undo what it left and file the fix
+live. Under `"proofs": {"rerun": "affected"}` it re-runs a shipped gate's proof only when the gate
+in flight changed what that proof exercises, and reports the others as `not affected, not
+re-run`; the project's weekly full run covers them, so they are not a gap to fill here. A proof
+reported `not run` exited 77 (it, or `proofs.runner`, skipped it): it neither passed nor failed,
+so it moves nothing back, and a proof of the plan not run leaves no recorded pass. A shipped proof that
+fails where it says the gate in flight changed what that proof exercises is most likely broken by
+that change: fix it in the gate in flight, and regress the shipped gate only when its own code is
+what is wrong. A proof it says left the tree changed is a broken proof: undo what it left and file the fix
 through `/serial-build:intake`. A proof that fails moves its gate back to the top of the roadmap as
 a regression gate. `docs/done.md`
 is never hand-edited (a hook refuses it); run

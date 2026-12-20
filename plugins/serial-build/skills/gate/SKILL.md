@@ -162,6 +162,10 @@ Proof (the commands done will re-run; each must pass before the gate ships):
 
     <one command per QA line, run from the project root>
 
+Covers: <the paths and globs these proofs exercise beyond the files their commands name, such as
+src/billing/**; only under proofs.rerun affected, and only for a proof whose command names no
+file, or a shell script, that should not re-run at every later gate's handoff> (optional)
+
 Tried to break (the red lane attempts at least these):
 - <attack from the gate's Tried to break section>
 - <attack the tasks made newly possible: malformed and boundary inputs, a broken neighbour beside
