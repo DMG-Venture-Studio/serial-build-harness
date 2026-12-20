@@ -11,8 +11,9 @@
 #      listed for /serial-build:intake and never filed as findings.
 #   2. red-guard.sh verify: where the project stands against the commit the run
 #      was cut from. Nothing here voids the run. Tracked files of the project,
-#      outside docs/ and the test paths, that differ from that commit are code
-#      the run did not attack: the run line names them, and a first run is then
+#      outside docs/ and the test paths, that the gate's own changes moved since
+#      that commit (its first-parent commits and uncommitted edits; never what a
+#      catch-up merge brought in from other gates) are code the run did not attack: the run line names them, and a first run is then
 #      filed as a partial run, so by the rule partial runs already follow it
 #      meets the plan's list only together with the run after it, which is
 #      briefed to attack everything changed since. A delta run stays a delta
@@ -363,7 +364,7 @@ if [ -n "$intake" ]; then
   printf '\nred-file: these are for /serial-build:intake, not findings, and were not filed in the plan (how a failure is worded for the operator, a setup outside the threat model, or outside this gate):\n%s\n' "$intake"
 fi
 if [ "$nmoved" -gt 0 ]; then
-  printf '\nred-file: the project moved while the run was out; the run is kept, as a verdict on %s, the commit it attacked%s. These tracked files differ from that commit and were not attacked as they are now:\n%s\nThe run after it (red-brief.sh --delta) is briefed to attack them; a finding above that fails only because of one of these changes is not a finding.\n' "$cut" "$([ "$runkind" = " Partial run." ] && printf ', and is filed as a partial run, which meets the plan'"'"'s list only with the run after it')" "$(printf '%s\n' "$moved" | sed 's/^ */  /')"
+  printf '\nred-file: the project moved while the run was out; the run is kept, as a verdict on %s, the commit it attacked%s. The gate'"'"'s own changes since that commit moved these tracked files, which were not attacked as they are now:\n%s\nThe run after it (red-brief.sh --delta) is briefed to attack them; a finding above that fails only because of one of these changes is not a finding.\n' "$cut" "$([ "$runkind" = " Partial run." ] && printf ', and is filed as a partial run, which meets the plan'"'"'s list only with the run after it')" "$(printf '%s\n' "$moved" | sed 's/^ */  /')"
 fi
 if [ -n "$runkind" ] && [ "$runkind" = " Delta run." ] && [ "$nf" -gt 0 ]; then
   # The run before handoff after a partial run is marked a delta run but is not

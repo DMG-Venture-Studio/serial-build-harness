@@ -133,6 +133,70 @@ skip "$p" delta; expect "and a delta run is due" 3 "a delta run is due (/serial-
 p2="$WORK/dl2"; project "$p2" "$cfg_off"
 skip "$p2" delta; expect "with no red.delta_paths, the delta rule is as before" 3 "no red.delta_paths"
 
+echo "-- a red run is scoped to the gate's own code: a catch-up merge of other gates' work moves nothing"
+# other P: a branch off the scope commit (origin/main, as other gates shipped to it) that changes
+# product code of other gates, the shared kernel included.
+other() {
+  git -C "$1" branch -q main-other "$(git -C "$1" rev-list --max-parents=0 HEAD)"
+  git -C "$1" checkout -q main-other
+  echo 'w = 9' > "$1/src/web/w.py"; echo 'k = 9' > "$1/src/core/kernel/k.py"; commit "$1" "another gate shipped"
+  git -C "$1" checkout -q -
+}
+catchup() { git -C "$1" merge -q --no-ff -m "Merge origin/main into the lane" main-other >/dev/null 2>&1; }
+p="$WORK/ow"; project "$p" "$cfg_on"
+git -C "$p" checkout -q -b claude/thin-gate
+echo 'c = 2' > "$p/src/core/c.py"; commit "$p" "build"
+other "$p"
+script "$p" red-guard.sh snapshot
+script "$p" red-brief.sh --out "$WORK/owb"
+catchup "$p"
+check "the merge brought other gates' product code into the lane" '[ "$(cat "$p/src/web/w.py")" = "w = 9" ]' "$(git -C "$p" log --oneline -3)"
+script "$p" red-guard.sh verify
+check "red-guard verify: a catch-up merge of other gates' files moves nothing the run attacked" '[ "$code" = 0 ] && ! printf "%s" "$out" | grep -q "^moved:" && printf "%s" "$out" | grep -q "own changes since that commit move no tracked file.*so the run attacked the code that is here"' "$out"
+printf '## Findings\nFindings: none\n\n## Attempts that found nothing\n- [T1] an empty name: refused.\n' > "$WORK/ow-run.md"
+script "$p" red-file.sh --output "$WORK/ow-run.md"
+check "so the run is filed whole: not partial, no code moved" '[ "$code" = 0 ] && grep -q "^Red run: $today, 1 attempts, 0 findings" "$p/docs/plan.md" && ! grep "^Red run:" "$p/docs/plan.md" | grep -q "Partial run\|Code moved"' "$out"
+commit "$p" "Red: thin-gate, 0 findings"
+script "$p" red-status.sh --fresh; expect "and the record is clear" 0 "1 credible red run(s), no findings"
+script "$p" red-skip.sh clean-run; expect "with no own change since, no further run is due" 0 "applies: Red skipped: the last run"
+other2() { git -C "$1" checkout -q main-other; echo 'w = 10' > "$1/src/web/w.py"; commit "$1" "a third gate shipped"; git -C "$1" checkout -q -; }
+other2 "$p"; catchup "$p"
+script "$p" red-status.sh --fresh; expect "a second catch-up merge after filing keeps the record clear" 0 "1 credible red run(s), no findings"
+script "$p" red-skip.sh clean-run; expect "and still no run is due" 0 "applies: Red skipped: the last run"
+script "$p" next-step.sh
+check "next-step goes on past the red lane after the merge" 'printf "%s" "$out" | grep -q "^step: accept"' "$out"
+echo 'c = 3' > "$p/src/core/c.py"; commit "$p" "the gate's own change after the run"
+script "$p" red-skip.sh clean-run; expect "the gate's own product change after the run makes a delta run due, naming only its own file" 3 "src/core/c.py; a delta run on what moved is due"
+check "and not the files the merges brought in" '! printf "%s" "$out" | grep -q "src/web/w.py\|kernel"' "$out"
+script "$p" red-pack.sh
+check "the context pack lists only the gate's own files, and counts the merged ones" 'printf "%s" "$out" | grep -q "^- src/core/c.py" && ! printf "%s" "$out" | grep -q "^- src/web/w.py" && printf "%s" "$out" | grep -q "2 more file(s) differ only through what a merge brought in"' "$out"
+
+echo "-- a clean run the project moved under: only the gate's own moves count"
+p="$WORK/ow2"; project "$p" "$cfg_on"
+echo 'c = 2' > "$p/src/core/c.py"; commit "$p" "build"
+cut=$(git -C "$p" rev-parse --short HEAD)
+printf '\n## Red\n\nRed run: %s, 1 attempts, 0 findings. Source: `red-thin-gate-%s`. Partial run. Cut from `%s`. Code moved while it ran: 1 file(s) not attacked as they now are (docs/x.md). Cost: 30 min.\n\nAttempts that found nothing:\n- [T1] an empty name: refused\n' "$today" "$today" "$cut" >> "$p/docs/plan.md"
+commit "$p" "Red: thin-gate, 0 findings"
+other "$p"; catchup "$p"
+skip "$p" clean-run; expect "a catch-up merge since the clean run's cut leaves no delta run due" 0 "applies: Red skipped: the last run, cut from \`$cut\`"
+echo 'c = 3' > "$p/src/core/c.py"
+skip "$p" clean-run; expect "an uncommitted own change still counts" 3 "src/core/c.py; a delta run on what moved is due"
+git -C "$p" checkout -q -- src/core/c.py
+
+echo "-- the delta_paths rule reads only the gate's own fixes"
+p="$WORK/ow3"; project "$p" "$cfg_on"
+echo 'w = 2' > "$p/src/web/w.py"; printf 'grep -q fixed src/web/w.py\n' > "$p/tests/red_w.sh"; commit "$p" "build, and the red test"
+blob=$(git -C "$p" hash-object tests/red_w.sh)
+printf '\n## Red\n\nRed run: %s, 1 attempts, 1 findings. Source: `red-thin-gate-%s`. Cut from `%s`.\n\n- red-w: it is not fixed. Test: `tests/red_w.sh@%s`. Reproduce: `sh tests/red_w.sh`.\n\nAttempts that found nothing:\n- none\n' "$today" "$today" "$(git -C "$p" rev-parse --short HEAD)" "$blob" >> "$p/docs/plan.md"
+commit "$p" "Red: thin-gate, 1 findings"
+echo 'fixed = 1' >> "$p/src/web/w.py"; commit "$p" "the fix, outside the shared paths"
+git -C "$p" branch -q main-other "$(git -C "$p" rev-list --max-parents=0 HEAD)"; git -C "$p" checkout -q main-other
+echo 'k = 9' > "$p/src/core/kernel/k.py"; commit "$p" "another gate changed the kernel"; git -C "$p" checkout -q -
+catchup "$p"
+skip "$p" delta; expect "another gate's kernel change a merge brought in makes no delta run due" 0 "applies: Red skipped: no delta run"
+echo 'k = 3' > "$p/src/core/kernel/k.py"; commit "$p" "the gate's own kernel change"
+skip "$p" delta; expect "the gate's own kernel change does" 3 "src/core/kernel/k.py; a delta run is due"
+
 echo "-- a lane the gate does not touch is skipped"
 p="$WORK/ln"; project "$p" "$cfg_on"
 echo 'c = 2' > "$p/src/core/c.py"; commit "$p" "core only"

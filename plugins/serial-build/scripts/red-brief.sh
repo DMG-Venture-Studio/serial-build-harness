@@ -254,14 +254,17 @@ form=$(awk '/^## Output/ { on = 1; next } on && /^```/ { fence = !fence } on && 
       # A run the project moved under names the commit it attacked; what differs from it is still unattacked.
       cutc=$(awk '/^Red run:/ { last = $0 } END { if (last ~ / Code moved while it ran/ && match(last, /Cut from `[0-9a-f]+`/)) print substr(last, RSTART + 10, RLENGTH - 11) }' "$planv")
       if [ -n "$cutc" ] && git cat-file -e "$cutc^{commit}" 2>/dev/null; then
-        unatt=$(sb_tracked_changes "$cutc" | grep -v '^docs/' | head -n 60)
+        # Only what the gate's own changes moved: another gate's files a catch-up merge brought in
+        # were attacked in that gate's lane (lib.sh, sb_own_tracked).
+        unatt=$(sb_own_tracked "$cutc" | grep -v '^docs/' | head -n 60)
         if [ -n "$unatt" ]; then
-          printf 'The project moved while the last run was out: it attacked commit %s. These tracked files differ from that commit now, and no run has attacked them as they are; they are yours, in full:\n\n%s\n\n' "$cutc" "$(printf '%s\n' "$unatt" | sed 's/^/- /')"
+          printf 'The gate moved while the last run was out: it attacked commit %s. The gate'"'"'s own changes since then moved these tracked files, and no run has attacked them as they are; they are yours, in full:\n\n%s\n\n' "$cutc" "$(printf '%s\n' "$unatt" | sed 's/^/- /')"
         fi
       fi
-      if [ -n "$redc" ] && [ -n "$(git log --format=%h "$redc..HEAD" -- . | head -n 1)" ]; then
-        printf 'The commits since the last Red commit (%s):\n\n' "$(git rev-parse --short "$redc")"
-        git log --format='- %h %s' "$redc..HEAD" -- . | head -n 40
+      # The gate's own commits only (first parent): a catch-up merge's other gates' commits are not fixes.
+      if [ -n "$redc" ] && [ -n "$(git log --first-parent --format=%h "$redc..HEAD" -- . | head -n 1)" ]; then
+        printf 'The gate'"'"'s own commits since the last Red commit (%s):\n\n' "$(git rev-parse --short "$redc")"
+        git log --first-parent --format='- %h %s' "$redc..HEAD" -- . | head -n 40
         echo
       fi
       found=$(LC_ALL=C awk -f "$SB_SCRIPTS/red-record.awk" "$planv" | awk -F '\t' -v r="$lastrun" '$1 == "FIND" && $2 == r { print $6 }')
@@ -292,7 +295,7 @@ form=$(awk '/^## Output/ { on = 1; next } on && /^```/ { fence = !fence } on && 
   echo
   echo "## Context"
   echo
-  printf 'Read %s first: the files changed since the plan, the changed source in full, and the test fixtures you can reuse. You may still read anything.\n\n' "$pack"
+  printf 'Read %s first: the files the gate itself changed since its plan (not what a merge of another branch brought in), that changed source in full, and the test fixtures you can reuse. Those files are your target; you may still read anything, and follow a bug wherever it leads.\n\n' "$pack"
   echo "## Report"
   echo
   echo "Return exactly the form below; red-file.sh reads it mechanically, and refuses a report it cannot read."
