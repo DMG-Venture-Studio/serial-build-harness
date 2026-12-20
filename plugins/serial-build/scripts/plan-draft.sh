@@ -12,14 +12,31 @@
 #                         ignored files a .worktreeinclude names and links the folders
 #                         worktree.symlinkDirectories names, as the red lane's clones
 #                         get them, and prints the command that launches the draft
-#                         session there
+#                         session there. A draft stopped unsaved (status 4) is resumed
+#                         instead: its branch and what it kept stay, its worktree is
+#                         made again from the branch when it is gone, and the command
+#                         printed launches a session that goes on from the kept draft.
 #   save <gate> [file]    commits the draft (default: docs/plan.md in the draft
 #                         worktree) on the branch, recording the commit it was
 #                         reviewed against. Refuses a draft that says "Demo by:
 #                         agent" with no command in its Proof block: such a gate
 #                         is accepted on its proofs alone
+#   keep <gate>           commits what the draft worktree holds of the draft so far (the
+#                         gate's plan file and the other files under docs/ the draft
+#                         session wrote) on the branch, as work in progress: the draft
+#                         session runs it after each of its steps, so a session that is
+#                         killed (a usage limit, a timeout) loses at most the step it
+#                         was on. The draft is still "in progress" (status 2).
+#   stop <gate>           the same, for a draft whose session has ended without saving:
+#                         its work so far is committed and the draft is marked stopped
+#                         (status 4), so the next start resumes it rather than drafting
+#                         from nothing. The driver runs it when a draft session ends
+#                         unsaved (advance.sh, draft-ahead.sh land); a person may too,
+#                         once no session is writing the draft.
 #   status <gate>         exit 0 and the base commit when a draft is saved; 1 when
-#                         there is none; 2 when one is started but not saved
+#                         there is none; 2 when one is started but not saved (a session
+#                         is writing it, or died with nobody running stop); 4 when one
+#                         was stopped unsaved and its work is kept for start to resume
 #   delta <gate>          what changed in the project since the draft's base that
 #                         the draft depends on: the gate's own roadmap section, the
 #                         files the draft names, and the standing docs, open
@@ -27,15 +44,18 @@
 #                         did; 3, with the list and a diff summary, when something
 #                         did and the draft needs one review pass on the change
 #   take <gate>           prints the saved draft
-#   drop <gate>           removes the worktree and the branch
+#   drop <gate>           removes the worktree and the branch. Only when the draft is
+#                         taken (the plan is written), its gate ships or leaves the
+#                         roadmap, or the owner asks to start over: a draft stopped
+#                         unsaved is kept for start to resume, never dropped for that.
 #
-# Usage: plan-draft.sh start|save|status|delta|take|drop <gate> [file]   (from the project root)
+# Usage: plan-draft.sh start|save|keep|stop|status|delta|take|drop <gate> [file]   (from the project root)
 set -u
 SB_PLUGIN=$(cd "$(dirname "$0")/.." && pwd)
 . "$SB_PLUGIN/scripts/lib.sh"
 refuse() { printf 'plan-draft: %s\n' "$1" >&2; exit 1; }
 mode=${1:-} gate=${2:-}
-case "$mode" in start|save|status|delta|take|drop) ;; *) refuse "usage: plan-draft.sh start|save|status|delta|take|drop <gate> [file]" ;; esac
+case "$mode" in start|save|keep|stop|status|delta|take|drop) ;; *) refuse "usage: plan-draft.sh start|save|keep|stop|status|delta|take|drop <gate> [file]" ;; esac
 [ -n "$gate" ] || refuse "usage: plan-draft.sh $mode <gate>"
 case "$gate" in *[!a-z0-9-]*) refuse "a gate slug is lowercase letters, digits, and hyphens: $gate" ;; esac
 SB_ROOT=$(sb_project_root)
@@ -70,6 +90,30 @@ wt="$(sb_state_dir)/draft-$gate"
 draftpath="${prefix}$(sb_plan_file "$gate")"
 has_branch() { git show-ref -q --verify "refs/heads/$branch"; }
 base_of() { git log -1 --format=%B "$branch" 2>/dev/null | sed -n 's/^Draft-base: //p' | head -n 1; }
+# The commit the draft was cut at, which keep and stop carry forward on each commit of work in
+# progress ("Draft-cut:"); the branch's own commit before the first of them.
+cut_of() {
+  _c=$(git log -1 --format=%B "$branch" 2>/dev/null | sed -n 's/^Draft-cut: //p' | head -n 1)
+  [ -n "$_c" ] || _c=$(git rev-parse -q --verify "$branch^{commit}" 2>/dev/null)
+  printf '%s\n' "$_c"
+}
+# wip_of: "live" or "stopped" when the branch's last commit is work in progress kept by keep or
+# stop; nothing otherwise.
+wip_of() { git log -1 --format=%B "$branch" 2>/dev/null | sed -n 's/^Draft-wip: //p' | head -n 1; }
+# The draft's own files in its worktree: the gate's plan and the files under docs/ (the plan's
+# parts, review notes), never the rest of the checkout.
+draftdocs="${prefix}docs"
+# kept_commit KIND: commits what the worktree holds of the draft as work in progress of KIND
+# (live or stopped), an empty commit when nothing changed, so the last commit always says which.
+kept_commit() {
+  [ -d "$wt" ] || return 1
+  _cut=$(cut_of)
+  git -C "$wt" add -A -- "$draftdocs" 2>/dev/null
+  git -C "$wt" commit -q --allow-empty -m "Draft in progress: $gate
+
+Draft-wip: $1
+Draft-cut: $_cut" >/dev/null 2>&1
+}
 
 case "$mode" in
   start)
@@ -77,6 +121,19 @@ case "$mode" in
     [ -f "$roadmapv" ] && grep -qx "### $gate" "$roadmapv" || refuse "$(sb_roadmap_file) has no written-out gate \"### $gate\"; write it out through /serial-build:intake first"
     sb_roadmap_at HEAD "$gate" | grep -qx "### $gate" || refuse "the gate $gate is written out in $gatefile but not committed; the draft is cut from the last commit, so commit the roadmap first"
     [ "$(sb_active_gate)" = "$gate" ] && refuse "$gate is the active plan already"
+    if has_branch && [ -z "$(base_of)" ] && [ "$(wip_of)" = stopped ]; then
+      # A draft stopped unsaved: go on from what it kept, in its own worktree, made again from
+      # the branch when it is gone.
+      git worktree prune 2>/dev/null
+      if [ ! -d "$wt" ]; then git worktree add -q "$wt" "$branch" 2>/dev/null || refuse "could not make the draft worktree again from $branch"; fi
+      mkdir -p "${from%/*}" && pwd -P > "$from"
+      there="$wt/${prefix%/}"; there=${there%/}
+      sb_seed_checkout "$(git rev-parse --show-toplevel)" "$wt" "$there"
+      # Marked live again, so a second start does not resume it beside this one.
+      kept_commit live || refuse "could not mark the draft of $gate as resumed"
+      printf 'plan-draft: resuming the draft of %s, stopped before it was saved: what it kept is in %s, on the branch %s, cut at %s.\nLaunch the draft session there; it goes on from the draft it finds:\n  cd "%s" && claude --bg --name "draft plan: %s" "/serial-build:gate --draft %s"\n' "$gate" "$there" "$branch" "$(git rev-parse --short "$(cut_of)")" "$there" "$gate" "$gate"
+      exit 0
+    fi
     has_branch && refuse "a draft of $gate already exists (plan-draft.sh status $gate); drop it first to start over"
     git worktree prune 2>/dev/null
     git worktree add -q -b "$branch" "$wt" HEAD || refuse "could not make the draft worktree"
@@ -96,16 +153,34 @@ case "$mode" in
     if [ "$(sb_demo_by < "$file")" = agent ] && [ -z "$(sb_plan_proofs < "$file")" ]; then
       refuse "$file says Demo by: agent, and its Proof block holds no command; such a gate has no demo and is accepted on its proofs, so put the commands that show its acceptance sentence on the running product in the Proof block, or make it Demo by: owner"
     fi
-    base=$(base_of); [ -n "$base" ] || base=$(git rev-parse "$branch")
+    base=$(base_of); [ -n "$base" ] || base=$(cut_of)
     [ "$file" = "$wt/$draftpath" ] || { mkdir -p "$(dirname "$wt/$draftpath")" && cp "$file" "$wt/$draftpath"; } || refuse "could not copy $file into the draft worktree"
     git -C "$wt" add -- "$draftpath" && git -C "$wt" commit -q -m "Draft plan: $gate
 
 Draft-base: $base" -- "$draftpath" || refuse "could not commit the draft"
     echo "plan-draft: the draft of $gate is saved on $branch, reviewed against $(git rev-parse --short "$base"). /serial-build:gate takes it once $gate is next."
     ;;
+  keep|stop)
+    has_branch || refuse "no draft of $gate was started (plan-draft.sh start $gate)"
+    [ -z "$(base_of)" ] || { echo "plan-draft: the draft of $gate is saved already; nothing to keep"; exit 0; }
+    # A worktree that is gone (removed by hand, a reboot's cleanup) keeps what the branch holds.
+    if [ -d "$wt" ]; then kept_commit "$([ "$mode" = keep ] && echo live || echo stopped)" || refuse "could not commit the draft of $gate"
+    elif [ "$mode" = stop ]; then
+      git worktree prune 2>/dev/null
+      _tmp=$(git commit-tree -p "$branch" -m "Draft in progress: $gate
+
+Draft-wip: stopped
+Draft-cut: $(cut_of)" "$branch^{tree}") && git update-ref "refs/heads/$branch" "$_tmp" || refuse "could not mark the draft of $gate stopped"
+    else refuse "the draft worktree of $gate ($wt) is gone"; fi
+    if [ "$mode" = keep ]; then echo "plan-draft: the draft of $gate so far is kept on $branch"
+    else echo "plan-draft: the draft of $gate stopped before it was saved; what it wrote is kept on $branch, and plan-draft.sh start $gate resumes it"; fi
+    ;;
   status)
     has_branch || { echo "plan-draft: no draft of $gate"; exit 1; }
     base=$(base_of)
+    if [ -z "$base" ] && [ "$(wip_of)" = stopped ]; then
+      echo "plan-draft: a draft of $gate stopped before it was saved; its work is kept on $branch, and plan-draft.sh start $gate resumes it"; exit 4
+    fi
     [ -n "$base" ] || { echo "plan-draft: a draft of $gate is in progress in $wt, not yet saved"; exit 2; }
     echo "plan-draft: a draft of $gate is saved, reviewed against $(git rev-parse --short "$base")"
     ;;

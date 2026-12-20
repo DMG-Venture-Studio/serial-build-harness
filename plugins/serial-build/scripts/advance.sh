@@ -1024,9 +1024,12 @@ $proofs_note}")
       notify "A release is ready to propose: $ver, with $gates. /serial-build:release shows it; nothing is tagged without your yes."
     fi
   fi
+  # What an unsaved draft wrote is kept on its branch (plan-draft.sh stop), never dropped: the next
+  # draft step resumes it.
   if [ -z "$SB_NEXT" ] && [ "$step" = draft ] && ! sh "$SB_PLUGIN/scripts/plan-draft.sh" status "$gate" >/dev/null 2>&1; then
-    printf 'advance: stopped: the draft session for %s ended without saving a plan. Its output is in %s\nDrop the unsaved draft before drafting again: sh "%s/scripts/plan-draft.sh" drop %s\n' "$gate" "$log" "$SB_PLUGIN" "$gate"
-    notify "The draft session for $gate ended without saving a plan."; exit 1
+    [ -n "$dry" ] || sh "$SB_PLUGIN/scripts/plan-draft.sh" stop "$gate" >/dev/null 2>&1
+    printf 'advance: stopped: the draft session for %s ended without saving a plan. Its output is in %s\nWhat it wrote is kept on its draft branch, and the next run resumes it (plan-draft.sh start %s); to start over instead: sh "%s/scripts/plan-draft.sh" drop %s\n' "$gate" "$log" "$gate" "$SB_PLUGIN" "$gate"
+    notify "The draft session for $gate ended without saving a plan; what it wrote is kept, and the next run resumes it."; exit 1
   fi
   # A session that moved the work (a new commit, a task ticked) may be followed by another of
   # the same step, as a big build needs; one that moved nothing is not paid for again.

@@ -4,7 +4,8 @@
 # many as the measured capacity allows under an optional ceiling, and writes one-line Later gates
 # out ahead one at a time when no gate is left to draft. These tests cover the capacity it
 # measures (cores, load, the fleet's main.safe_to_start, driver.draft_ahead), which gates it
-# takes and in what order (lanes: dependencies met soonest), that a draft made ahead is never
+# takes and in what order (lanes: only gates whose dependencies have shipped), that a draft made
+# ahead and stopped unsaved is kept and resumed, never dropped, that a draft made ahead is never
 # approved here, that a draft cut before the active gate changed what it names still costs one
 # review pass and that a gate whose dependency has not shipped still waits, how a write-out ahead
 # comes into the project (or does not), and the driver around it.
@@ -42,7 +43,12 @@ while [ $# -gt 0 ]; do [ "$1" = -p ] && prompt=${2:-}; shift; done
 case "$prompt" in
   "/serial-build:gate --draft "*)
     g=$(printf '%s\n' "$prompt" | sed -n '1s/^\/serial-build:gate --draft \([a-z0-9-]*\).*/\1/p')
+    [ "$(sed -n 1p docs/plan.md 2>/dev/null)" != "# $g" ] || echo "found-draft|$g|$(sed -n 3p docs/plan.md)" >> "$FAKE_LOG"
     [ "${FAKE_DRAFT:-}" != nosave ] || exit 0
+    # partial: the draft is written and kept part way, and the session is stopped before saving.
+    if [ "${FAKE_DRAFT:-}" = partial ]; then
+      printf '# %s\n\nhalf a draft\n' "$g" > docs/plan.md; sh "$FAKE_S/plan-draft.sh" keep "$g" >/dev/null; exit 0
+    fi
     printf '# %s\n\nAcceptance: Ada can say %s works.\n\n- [ ] Change `src/app.py`.\n' "$g" "$g" > "$TMPDIR/draft-$g.md"
     sh "$FAKE_S/plan-draft.sh" save "$g" "$TMPDIR/draft-$g.md" ;;
   "/serial-build:intake "*)
@@ -190,7 +196,7 @@ check "and its worktree and branch are gone, the project clean" '[ -z "$(cd "$p"
 da "$p" next
 check "the gate written out is the next to draft" '[ "$out" = "draft fifth-gate" ]' "$out"
 
-echo "-- a write-out ahead that does not land, and a draft that is not saved"
+echo "-- a write-out ahead that does not land, and a draft that is not saved (kept, and resumed)"
 q="$WORK/q"; project "$q"
 for g in second-gate third-gate fourth-gate; do script "$q" plan-draft.sh start "$g"; printf '# %s\n\nAcceptance: it works.\n' "$g" > "$WORK/d.md"; script "$q" plan-draft.sh save "$g" "$WORK/d.md"; done
 da "$q" FAKE_INTAKE=none launch; settle "$q" fifth-gate; da "$q" land
@@ -208,13 +214,25 @@ da "$c" FAKE_SLEEP=2 launch
 sed 's/^- fifth-gate: a bow\./- fifth-gate: a deep bow./' "$c/docs/roadmap.md" > "$WORK/r" && cp "$WORK/r" "$c/docs/roadmap.md"; commit "$c" "Intake: a deeper bow"
 settle "$c" fifth-gate; da "$c" land
 check "one that conflicts with what the project committed meanwhile is dropped, and the project is left as it was" 'printf "%s" "$out" | grep -q "does not apply to the project.s ledger as it is now" && [ -z "$(cd "$c" && git status --porcelain)" ] && grep -q "^- fifth-gate: a deep bow\.$" "$c/docs/roadmap.md" && [ "$(cd "$c" && git log -1 --format=%s)" = "Intake: a deeper bow" ]' "$out$(cd "$c" && git status)"
-u="$WORK/u"; project "$u"
-da "$u" FAKE_DRAFT=nosave SB_DRAFT_AHEAD=1 launch; settle "$u" second-gate; da "$u" land
-check "a draft session that ended without saving is dropped, not left to stop the driver later" 'printf "%s" "$out" | grep -q "the session drafting second-gate ahead ended without saving a plan, so its draft is dropped" && ! (cd "$u" && git show-ref -q --verify refs/heads/serial-build/draft-second-gate)' "$out"
+u="$WORK/u"; project "$u"; cut=$(git -C "$u" rev-parse HEAD)
+da "$u" FAKE_DRAFT=partial SB_DRAFT_AHEAD=1 launch; settle "$u" second-gate; da "$u" land
+check "a draft session that ended without saving (a usage limit, say) has what it wrote kept on its branch, not dropped" 'printf "%s" "$out" | grep -q "the session drafting second-gate ahead ended without saving a plan; what it wrote is kept on its draft branch, and the next launch resumes it" && [ "$(git -C "$u" show serial-build/draft-second-gate:docs/plan.md | sed -n 3p)" = "half a draft" ]' "$out"
+script "$u" plan-draft.sh status second-gate
+expect "its status says it stopped unsaved and is kept, with 4" 4 "stopped before it was saved; its work is kept"
 da "$u" next
-check "and it is not drafted ahead again" '! printf "%s" "$out" | grep -q second-gate' "$out"
+check "it is next to draft again, to be resumed" '[ "$(printf "%s\n" "$out" | head -n 1)" = "draft second-gate" ]' "$out"
+wt=$(git -C "$u" worktree list --porcelain | sed -n 's/^worktree \(.*draft-second-gate\)$/\1/p'); [ -n "$wt" ] && rm -rf "$wt"
+: > "$FAKE_LOG"; da "$u" SB_DRAFT_AHEAD=1 launch; settle "$u" second-gate
+check "the next launch resumes it, its worktree made again from the branch, and the session finds the kept draft" 'printf "%s" "$out" | grep -q "resuming the kept, unsaved draft of the plan of second-gate ahead" && grep -qx "found-draft|second-gate|half a draft" "$FAKE_LOG" && [ "$(grep -c "gate --draft second-gate" "$FAKE_LOG")" = 1 ]' "$out$(cat "$FAKE_LOG")"
+da "$u" land
+check "then saved, it is reported as saved, reviewed against the commit the draft was first cut at" 'printf "%s" "$out" | grep -q "the plan of second-gate, drafted ahead, is saved" && [ "$(git -C "$u" log -1 --format=%B serial-build/draft-second-gate | sed -n "s/^Draft-base: //p")" = "$cut" ]' "$out $(git -C "$u" log --format=%B -3 serial-build/draft-second-gate)"
+u2="$WORK/u2"; project "$u2"
+for i in 1 2 3; do da "$u2" FAKE_DRAFT=nosave SB_DRAFT_AHEAD=1 launch; settle "$u2" second-gate; da "$u2" land; done
+check "after three sessions that each ended unsaved, it is not drafted ahead again, and its draft is still kept" 'printf "%s" "$out" | grep -q "as 3 in a row have; what it wrote is kept on its draft branch, and second-gate is not drafted ahead again" && (cd "$u2" && git show-ref -q --verify refs/heads/serial-build/draft-second-gate)' "$out"
+da "$u2" next
+check "(next leaves it out)" '! printf "%s" "$out" | grep -q second-gate' "$out"
 
-echo "-- several gates in flight: the gates whose dependencies will be met soonest come first"
+echo "-- several gates in flight: only gates whose dependencies have shipped are drafted ahead"
 entry() {
   _t=$(printf '## %s\n\nDate: 2026-10-01\n\nStage: one\n\nSummary: it shipped.\n\nAccepted: "Yes."\nAccepted by: Ada\n' "$1")
   printf '%s\n<!-- ship-gate %s -->\n' "$_t" "$(printf '%s\n' "$_t" | cksum | awk '{print $1 "-" $2}')"
@@ -234,14 +252,18 @@ gate_file captures 'none.' > "$l/docs/roadmap/captures.md"
 echo 'x = 1' > "$l/src/app.py"; printf 'exit 0\n' > "$l/tests/check.sh"
 commit "$l" scope
 da "$l" next
-check "ready gates first in roadmap order, then those one gate away, then two" '[ "$out" = "draft reads
-draft captures
-draft aerials
-draft lookup" ]' "$out"
-da "$l" SB_DRAFT_AHEAD=3 launch; settle "$l" reads captures aerials; da "$l" land
-check "with room for three, the three nearest are drafted, the farthest is not" 'printf "%s" "$out" | grep -q "plan of aerials, drafted ahead, is saved" && ! printf "%s" "$out" | grep -q lookup' "$out"
+check "only the gates whose dependencies have all shipped are drafted, in roadmap order" '[ "$out" = "draft reads
+draft captures" ]' "$out"
+da "$l" SB_DRAFT_AHEAD=3 launch
+check "with room for three, the two ready gates are drafted, and those that wait on a gate not shipped are named and not drafted" '[ "$(printf "%s\n" "$out" | grep -c "^draft-ahead: drafting the plan of")" = 2 ] && printf "%s" "$out" | grep -q "^draft-ahead: aerials is not drafted ahead: it depends on reads, not shipped yet" && printf "%s" "$out" | grep -q "^draft-ahead: lookup is not drafted ahead: it depends on aerials, not shipped yet"' "$out"
+settle "$l" reads captures; da "$l" land
+da "$l" SB_DRAFT_AHEAD=3 launch
+check "(said once, not at every launch)" '! printf "%s" "$out" | grep -q "not drafted ahead"' "$out"
+check "a gate in flight (planned, not shipped) does not count as shipped for what depends on it" '! printf "%s" "$out" | grep -q aerials' "$out"
+# A draft of a gate that waits, made by hand: it is never put up for approval before its dependency ships.
+script "$l" plan-draft.sh start aerials; printf '# aerials\n\nAcceptance: it works.\n' > "$WORK/d.md"; script "$l" plan-draft.sh save aerials "$WORK/d.md"
 (cd "$l" && SB_GATE=aerials "$SHELL_UNDER_TEST" "$S/next-step.sh") > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out")
-check "a gate drafted ahead whose dependency has not shipped still waits: its draft is not put up for approval" '[ "$code" = 3 ] && [ "$(field step)" = waits ] && field why | grep -q "the reviewed draft of its plan is saved, and is approved once they have"' "$out"
+check "a gate drafted whose dependency has not shipped still waits: its draft is not put up for approval" '[ "$code" = 3 ] && [ "$(field step)" = waits ] && field why | grep -q "the reviewed draft of its plan is saved, and is approved once they have"' "$out"
 : > "$FAKE_LOG"
 (cd "$l" && SB_GATE=lookup SB_CLAUDE="$WORK/fakeclaude" SB_AHEAD_CORES=8 SB_AHEAD_LOAD=0 "$SHELL_UNDER_TEST" "$S/draft-ahead.sh" launch) > "$WORK/out" 2>&1; out=$(cat "$WORK/out")
 check "a lane works on its own gate, and drafts nothing ahead" '[ -z "$out" ] && [ ! -s "$FAKE_LOG" ]' "$out"
@@ -259,7 +281,7 @@ check "they are not steps: the step limit counts only the build" '[ "$code" = 1 
 check "what finished ahead is reported by the run that finds it" 'printf "%s\n%s" "$v1" "$out" | grep -q "the plan of second-gate, drafted ahead, is saved"' "$v1$out"
 : > "$FAKE_LOG"
 w="$WORK/w"; project "$w"; rm "$w/docs/plan.md"; commit "$w" "first-gate is not planned yet"
-da "$w" FAKE_SLEEP=3 SB_DRAFT_AHEAD=1 launch
+da "$w" FAKE_SLEEP=10 SB_DRAFT_AHEAD=1 launch
 check "(with no gate in flight, the first gate's plan is drafted ahead too)" 'printf "%s" "$out" | grep -q "plan of first-gate ahead"' "$out"
 (cd "$w" && SB_DRAFT_AHEAD=0 SB_CLAUDE="$WORK/fakeclaude" "$SHELL_UNDER_TEST" "$S/advance.sh") > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out")
 check "the driver waits for the draft it needs rather than stopping on it, then stops for the owner's approval" '[ "$code" = 2 ] && printf "%s" "$out" | grep -q "waiting for the session started ahead to draft the plan of first-gate" && printf "%s" "$out" | grep -q "stopped for the owner at gate (first-gate)"' "$out"

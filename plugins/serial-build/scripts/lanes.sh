@@ -29,6 +29,13 @@
 # Mac, so the measure sees the last one's load before another starts; the first lane always
 # starts. Several projects at once are best one run, --all, which shares one measure and ceiling. Where nothing can be measured, at most 3 run.
 # "lanes.max" in the config is a ceiling on that, and --max sets the number outright, as before.
+# Both count every lane of the repository running on this Mac, not only this run's: each lane a
+# lanes.sh starts is registered, by its pid, under the repository's origin in this user's temp
+# folder, so a second lanes.sh (another project's, --all beside a single project, another
+# checkout of the same origin) sees the first one's lanes against --max, "lanes.max" and the
+# three-lane fallback. A lane whose process has ended counts for nothing and its entry goes. A
+# gate another run's lane is on is not started a second time; a run whose ready gates wait only
+# because other runs' lanes fill the ceiling waits for those to end rather than ending.
 # With --all the measure and the ceiling are shared by the projects, each of which may still name
 # a smaller "lanes.max" of its own.
 #
@@ -223,10 +230,38 @@ set_state() {
   { awk -F '\t' -v p="$1" -v g="$2" '!($1 == p && $2 == g)' "$record" 2>/dev/null; printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$_log"; } > "$record.sb-tmp" && mv "$record.sb-tmp" "$record"
 }
 state_of() { awk -F '\t' -v p="$1" -v g="$2" '$1 == p && $2 == g { print $3 }' "$record" 2>/dev/null; }
-running() { awk -F '\t' -v p="${1:-}" '$3 == "running" && (p == "" || $1 == p) { n++ } END { print n + 0 }' "$record" 2>/dev/null; }
+# mine: the lanes this run started that are still running, by its record.
+mine() { awk -F '\t' '$3 == "running" { n++ } END { print n + 0 }' "$record" 2>/dev/null; }
+# The lanes of this repository running on this Mac, whatever lanes.sh started them: one file per
+# lane, "<lane pid> <lanes.sh pid> <project> <gate>", under the origin's checksum.
+# live_lanes: "<lanes.sh pid> <project> <gate>" for each live lane; an entry whose lane has ended
+# (its pid gone, or no longer a lanes.sh where ps can tell) is removed.
+live_lanes() {
+  for _lf in "$live_dir"/*; do
+    [ -f "$_lf" ] || continue
+    read -r _lp _lr _lpj _lg < "$_lf" 2>/dev/null || { rm -f "$_lf"; continue; }
+    case "$_lp" in ''|*[!0-9]*) rm -f "$_lf"; continue ;; esac
+    if ! kill -0 "$_lp" 2>/dev/null; then rm -f "$_lf"; continue; fi
+    _la=$(ps -p "$_lp" -o args= 2>/dev/null) || _la=
+    case "$_la" in ''|*lanes.sh*) ;; *) rm -f "$_lf"; continue ;; esac
+    printf '%s %s %s\n' "$_lr" "$_lpj" "$_lg"
+  done
+}
+# running [PROJECT]: the lanes of the repository (of PROJECT) running: this run's by its record (a
+# lane counts until it is reaped, as always), and every other run's live lanes.
+running() {
+  _rm=$(awk -F '\t' -v p="${1:-}" '$3 == "running" && (p == "" || $1 == p) { n++ } END { print n + 0 }' "$record" 2>/dev/null)
+  echo $(( ${_rm:-0} + $(others "${1:-}") ))
+}
+# others [PROJECT]: the live lanes of the repository (of PROJECT) that other runs started.
+others() { live_lanes | awk -v me="$$" -v p="${1:-}" '$1 != me && (p == "" || $2 == p) { n++ } END { print n + 0 }'; }
+# elsewhere_live PROJECT GATE: another run's lane is on GATE now.
+elsewhere_live() { live_lanes | awk -v me="$$" -v p="$1" -v g="$2" '$1 != me && $2 == p && $3 == g { f = 1 } END { exit !f }'; }
 key() { printf '%s' "$(name "$1" "$2")" | tr / _; }
 
 refresh || refuse "origin ($origin) could not be fetched into $ledger"
+live_dir="${TMPDIR:-/tmp}/serial-build-$(id -u)/lanes-live/$(printf '%s' "$origin" | sb_hash)"
+mkdir -p "$live_dir" 2>/dev/null || true
 # sized: no --max, so the number of lanes follows the measure; "lanes.max" is then a ceiling.
 sized=
 [ -n "$max" ] || sized=1
@@ -287,13 +322,15 @@ room() {
 
 mkdir -p "$state" || refuse "could not make $state"
 if [ -n "$dry" ]; then
-  left=$max
+  # Other runs' live lanes take their places first.
+  left=$((max - $(others))); [ "$left" -ge 0 ] || left=0
   for p in $projects; do
-    pm=$(most "$p"); pm=${pm:-$max}; pn=0
+    pm=$(most "$p"); pm=${pm:-$max}; pn=$(others "$p")
     pending "$p" > "$state/dry"
     while IFS="$TAB" read -r g what; do
       case "$what" in
         ready) why=$(elsewhere "$p" "$g")
+               ! elsewhere_live "$p" "$g" || why="running in another lanes.sh's lane"
                if [ -n "$why" ]; then printf 'lanes: %s is %s\n' "$(name "$p" "$g")" "$why"
                elif [ "$(runner_of "$p")" = fleet ] && [ "$left" -gt 0 ] && [ "$pn" -lt "$pm" ]; then printf 'lanes: would start %s on a fleet worker, if one has room then (%s)\n' "$(name "$p" "$g")" "$(fleet_room "$p")"; left=$((left - 1)); pn=$((pn + 1))
                elif [ -n "$sized" ] && [ "$left" -lt "$max" ] && [ "$pn" -lt "$pm" ]; then printf 'lanes: %s is ready, and starts once this Mac has room for another lane (measured before each start: %s)\n' "$(name "$p" "$g")" "$(room)"
@@ -322,7 +359,8 @@ start() {
    if [ -n "${SB_LANE_CMD:-}" ]; then sh -c "$SB_LANE_CMD"' "$@"' lane "$_g" -- "$@"
    elif [ "$(runner_of "$_p")" = fleet ]; then sh "$SB_PLUGIN/scripts/lane-remote.sh" "$_g" -- "$@"
    else sh "$SB_PLUGIN/scripts/lane.sh" "$_g" -- "$@"; fi > "$_log" 2>&1 < /dev/null
-   echo $? > "$state/$_k.rc.sb-tmp"; mv "$state/$_k.rc.sb-tmp" "$state/$_k.rc") &
+   echo $? > "$state/$_k.rc.sb-tmp"; mv "$state/$_k.rc.sb-tmp" "$state/$_k.rc"; rm -f "$live_dir/$$-$_k") &
+  printf '%s %s %s %s\n' "$!" "$$" "$_p" "$_g" > "$live_dir/$$-$_k" 2>/dev/null
   printf 'lanes: started %s (log: %s)\n' "$(name "$_p" "$_g")" "$_log"
 }
 # reap: every running lane whose status file is there has ended.
@@ -363,13 +401,19 @@ mkdir -p "${shared_last%/*}" 2>/dev/null || true
 while :; do
   reap
   refresh || printf 'lanes: origin could not be fetched this round; working on what it last held\n'
-  started=0
+  started=0 capped=
   for p in $projects; do
     pm=$(most "$p"); pm=${pm:-$max}
     for g in $(pending "$p" | awk -F '\t' '$2 == "ready" { print $1 }'); do
-      [ "$(running)" -lt "$max" ] || break 2
-      [ "$(running "$p")" -lt "$pm" ] || break
       may_start "$p" "$g" || continue
+      # Another run's lane is on it: not a second one.
+      if elsewhere_live "$p" "$g"; then
+        case " $told " in *" $p/$g "*) ;; *) told="$told $p/$g"; printf 'lanes: %s is running in another lanes.sh'"'"'s lane, so no second is started\n' "$(name "$p" "$g")" ;; esac
+        continue
+      fi
+      # The ceilings count every lane of the repository, this run's and the others'.
+      [ "$(running)" -lt "$max" ] || { capped=1; break 2; }
+      [ "$(running "$p")" -lt "$pm" ] || { capped=1; break; }
       why=$(elsewhere "$p" "$g")
       if [ -n "$why" ]; then
         case " $told " in *" $p/$g "*) ;; *) told="$told $p/$g"; printf 'lanes: %s is %s\n' "$(name "$p" "$g")" "$why" ;; esac
@@ -408,7 +452,12 @@ while :; do
       [ -z "$sized" ] || break 2
     done
   done
-  [ "$(running)" -gt 0 ] || [ "$started" -gt 0 ] || break
+  # Go on while a lane of this run runs or one started, and while ready gates wait only for
+  # other runs' lanes to leave room.
+  [ "$(mine)" -gt 0 ] || [ "$started" -gt 0 ] || { [ -n "$capped" ] && [ "$(others)" -gt 0 ]; } || break
+  if [ -n "$capped" ] && [ "$(mine)" -eq 0 ] && [ "$started" -eq 0 ] && [ "$saidroom" != capped ]; then
+    saidroom=capped; printf 'lanes: ready gates wait for a free lane: %s lane(s) of this repository are running, from other runs of lanes.sh\n' "$(others)"
+  fi
   sleep "$poll"
 done
 
