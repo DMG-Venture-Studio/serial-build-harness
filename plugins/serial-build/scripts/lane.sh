@@ -29,9 +29,12 @@
 # 4. Before the driver runs, the clone takes what origin has gained since (another lane's ship):
 #    a merge, never a rebase, since the plan's marks name commits. Nothing is merged into a tree
 #    with uncommitted work; a merge that conflicts is undone and stops the lane (exit 1), for a
-#    person or a session to settle in the clone. What the merge changed outside docs/ makes the
-#    demo marks and the recorded pass of the proofs stale, and the red verdict is recomputed, by
-#    the rules that already hold, so a lane that lands second is checked again on what it lands on.
+#    person or a session to settle in the clone, unless every conflicted file is one the config
+#    lists under "generated": those are taken as the lane had them, rebuilt with their entries'
+#    "regenerate" commands, and the merge is committed (a failing command stops it as before).
+#    What the merge changed outside docs/ makes the demo marks and the recorded pass of the
+#    proofs stale, and the red verdict is recomputed, by the rules that already hold, so a lane
+#    that lands second is checked again on what it lands on.
 # 5. The driver runs there with SB_GATE set to the gate (next-step.sh then works on that gate,
 #    whether or not it is the roadmap's first), with the arguments after "--". Without --until or
 #    --max-steps among them it is given --max-steps 200. Its sessions are given this plugin with
@@ -163,6 +166,50 @@ if [ ! -f "$marker" ]; then
 fi
 
 # 4. What origin has gained since: merged in, when the tree holds nothing uncommitted.
+# regen_merge: the merge in the clone stopped on conflicts. When every conflicted file is one the
+# config lists under "generated" (every ship rewrites the same index, so every lane's catch-up
+# merge conflicts in it), each is taken as this lane had it, the "regenerate" command of each
+# entry they match is run once in the clone's project folder (in the order listed), every tracked
+# file then changed is staged, and the merge is committed. Status 1, with a line saying why, when
+# a conflicted file is not a generated one, a regenerate command fails, or the commit is refused;
+# the caller then undoes the merge as before.
+regen_merge() {
+  _rm_all=$(git -C "$folder" diff --name-only --diff-filter=U 2>/dev/null)
+  _rm_files= _rm_cmds= _rm_i=0 _rm_n=$(sb_count "$SB_CFG" generated 2>/dev/null) || _rm_n=0
+  [ "${_rm_n:-0}" -gt 0 ] || return 1
+  for _rm_f in $_rm_all; do
+    case "$_rm_f" in "${prefix:+$prefix/}"*) _rm_p=${_rm_f#"${prefix:+$prefix/}"} ;; *) return 1 ;; esac
+    sb_generated "$_rm_p" || return 1
+    _rm_files="$_rm_files $_rm_p"
+  done
+  while [ "$_rm_i" -lt "$_rm_n" ]; do
+    _rm_g=$(sb_get "$SB_CFG" "generated.$_rm_i.path" 2>/dev/null) || _rm_g=
+    _rm_r=$(sb_get "$SB_CFG" "generated.$_rm_i.regenerate" 2>/dev/null) || _rm_r=
+    _rm_i=$((_rm_i + 1))
+    [ -n "$_rm_g" ] || continue
+    _rm_hit=
+    for _rm_p in $_rm_files; do sb_match "$_rm_p" "$_rm_g" && _rm_hit=1; done
+    [ -n "$_rm_hit" ] || continue
+    [ -n "$_rm_r" ] || { printf 'lane %s: the merge conflicts only in generated files, but "%s" has no "regenerate" command to rebuild it with\n' "$gate" "$_rm_g"; return 1; }
+    printf '%s\n' "$_rm_cmds" | grep -qxF -- "$_rm_r" || _rm_cmds="$_rm_cmds$_rm_r
+"
+  done
+  # shellcheck disable=SC2086
+  (cd "$inside" && git checkout -q --ours -- $_rm_files && git add -- $_rm_files) >/dev/null 2>&1 || return 1
+  _rm_bad=$(printf '%s' "$_rm_cmds" | while IFS= read -r _rm_r; do
+    [ -n "$_rm_r" ] || continue
+    (cd "$inside" && unset SB_PROJECT SB_AT SB_GATE $drop && sh -c "$_rm_r") >/dev/null 2>&1 < /dev/null || { printf '%s\n' "$_rm_r"; exit 0; }
+  done)
+  if [ -n "$_rm_bad" ]; then
+    printf 'lane %s: the merge conflicts only in generated files (%s), but their regenerate command failed: %s\n' "$gate" "${_rm_files# }" "$_rm_bad"; return 1
+  fi
+  (cd "$inside" && git add -u -- .) >/dev/null 2>&1 || return 1
+  [ -z "$(git -C "$folder" diff --name-only --diff-filter=U 2>/dev/null)" ] || return 1
+  if ! _rm_o=$(git -C "$folder" commit -q --no-edit 2>&1); then
+    printf 'lane %s: the generated files were rebuilt, but the merge commit was refused: %s\n' "$gate" "$(printf '%s\n' "$_rm_o" | grep -v '^[[:space:]]*$' | tail -n 3 | tr '\n' ' ' | sed 's/ $//')"; return 1
+  fi
+  printf 'lane %s: the merge conflicted only in generated files (%s): each was taken as the lane had it and rebuilt (%s), and the merge committed\n' "$gate" "${_rm_files# }" "$(printf '%s' "$_rm_cmds" | sed '/^$/d' | tr '\n' ';' | sed 's/;$//; s/;/; /g')"
+}
 take_origin() {
   git -C "$folder" fetch -q origin 2>/dev/null || { printf 'lane %s: origin could not be fetched; the clone goes on as it is\n' "$gate"; return 0; }
   _up=$(git -C "$folder" rev-parse -q --verify '@{upstream}' 2>/dev/null) || return 0
@@ -182,8 +229,17 @@ take_origin() {
     printf 'lane %s: merged what origin gained (%s); the checks that name a commit are made again on it\n' "$gate" "$(git -C "$folder" rev-parse --short "$_up")"
     return 0
   fi
-  _c=$(git -C "$folder" diff --name-only --diff-filter=U 2>/dev/null | tr '\n' ' ' | sed 's/ $//')
+  _c=$(git -C "$folder" diff --name-only --diff-filter=U 2>/dev/null | tr '\n' ' ' | sed 's/ $//') _gw=
+  if [ -n "$_c" ] && _gw=$(regen_merge); then
+    printf '%s\n' "$_gw"
+    printf 'lane %s: merged what origin gained (%s); the checks that name a commit are made again on it\n' "$gate" "$(git -C "$folder" rev-parse --short "$_up")"
+    return 0
+  fi
+  [ -z "${_gw:-}" ] || printf '%s\n' "$_gw"
   git -C "$folder" merge --abort >/dev/null 2>&1
+  # A regenerate command may have changed tracked files the merge did not touch; the tree held
+  # no uncommitted tracked work before the merge (checked above), so it goes back to the commit.
+  git -C "$folder" reset -q --hard HEAD >/dev/null 2>&1
   # No conflicted file, yet no merge: a hook (pre-merge-commit, commit-msg) refused its commit.
   if [ -z "$_c" ]; then
     refuse "what origin gained merges into the lane of $gate with no conflict, but a hook refused the merge commit, so the merge is undone. The hook said: $(printf '%s\n' "$_mo" | grep -v '^[[:space:]]*$' | tail -n 6 | tr '\n' ' ' | sed 's/ $//'). A hook of another project folder in the repository needs that folder set up in the clone too: \"lanes.setup\" may set up every folder whose hooks run on a commit. Then run the lane again"

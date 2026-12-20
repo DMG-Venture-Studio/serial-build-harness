@@ -434,6 +434,19 @@ expect "with no gate named, the next step is refused, never guessed" 1 "several 
 check "SB_GATE names the gate this checkout works on" '[ "$code" = 0 ] && printf "%s" "$out" | grep -qx "gate: second-gate" && printf "%s" "$out" | grep -qx "step: build"' "$out"
 (cd "$tw" && SB_GATE=first-gate "$SHELL_UNDER_TEST" "$S/next-step.sh") > "$WORK/out" 2>&1; code=$? out=$(cat "$WORK/out")
 check "and each gate has its own step" 'printf "%s" "$out" | grep -qx "gate: first-gate" && printf "%s" "$out" | grep -qx "step: red"' "$out"
+script "$tw" next-step.sh answer "Yes."
+check "answer with no gate named and no question parked says which gates are in flight, not that docs/plan/<gate>.md has none" '[ "$code" = 1 ] && printf "%s" "$out" | grep -q "no gate in flight has a parked question" && printf "%s" "$out" | grep -q "first-gate, second-gate" && ! printf "%s" "$out" | grep -q "<gate>"' "$out"
+script "$tw" next-step.sh mark-brief
+check "a mark with no gate named names the gates in flight and how to name one" '[ "$code" = 1 ] && printf "%s" "$out" | grep -q "several gates are in flight (first-gate, second-gate), so say which one: SB_GATE=<gate> sh .*next-step.sh\" mark-brief"' "$out"
+(cd "$tw" && SB_GATE=second-gate "$SHELL_UNDER_TEST" "$S/next-step.sh" park "Greet a guest?") > "$WORK/out" 2>&1
+script "$tw" next-step.sh answer "Yes, greet a guest."
+check "answer with no gate named takes the only gate in flight with a parked question" '[ "$code" = 0 ] && printf "%s" "$out" | grep -q "second-gate is the only gate in flight with a parked question" && grep -q "^Answered: Greet a guest? The owner said: \"Yes, greet a guest.\"$" "$tw/docs/plan/second-gate.md" && ! grep -q "^Answered" "$tw/docs/plan/first-gate.md"' "$out"
+(cd "$tw" && SB_GATE=second-gate "$SHELL_UNDER_TEST" "$S/next-step.sh" park "Greet loudly?" && SB_GATE=first-gate "$SHELL_UNDER_TEST" "$S/next-step.sh" park "Greet twice?") > "$WORK/out" 2>&1
+script "$tw" next-step.sh answer "No."
+check "with a question parked in two gates, answer names both and how to say whose" '[ "$code" = 1 ] && printf "%s" "$out" | grep -q "several gates in flight have a parked question (first-gate, second-gate), so say whose answer this is: SB_GATE=<gate>"' "$out"
+(cd "$tw" && SB_GATE=nope "$SHELL_UNDER_TEST" "$S/next-step.sh" answer "No.") > "$WORK/out" 2>&1; code=$? out=$(cat "$WORK/out")
+check "SB_GATE naming no gate in flight is said so" '[ "$code" = 1 ] && printf "%s" "$out" | grep -q "SB_GATE names nope, which is not in flight here"' "$out"
+(cd "$tw" && SB_GATE=first-gate "$SHELL_UNDER_TEST" "$S/next-step.sh" answer "No." && SB_GATE=second-gate "$SHELL_UNDER_TEST" "$S/next-step.sh" answer "No.") > /dev/null 2>&1
 LIBDIR="$tw"
 check "the gate in flight is ambiguous (status 2) until one is named" 'lib sb_active_gate >/dev/null; [ $? = 2 ] && [ "$(SB_GATE=second-gate lib sb_active_gate)" = second-gate ] && [ "$(lib sb_plans | tr "\n" " ")" = "first-gate second-gate " ]' "$(lib sb_plans)"
 script "$tw" check-canon.sh

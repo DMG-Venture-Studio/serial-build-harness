@@ -1579,6 +1579,15 @@ case "${FAKE_MODE:-}:$prompt" in
     awk '!d && /^- \[ \]/ && !/serial-build:red/ { sub(/\[ \]/, "[x]"); d = 1 } { print }' docs/plan.md > p.tmp && mv p.tmp docs/plan.md
     echo 'nouns = ["greeting", "guest"]' > project-spec.toml; echo "A guest may be greeted." >> .claude/rules/words.md
     git add -A && git commit -qm "one task, and a new noun"; exit 0 ;;
+  fillrecord:*"unticked tasks"*)
+    # A build filling in the figure a task asked for, in a decision record that was there.
+    awk '!d && /^- \[ \]/ && !/serial-build:red/ { sub(/\[ \]/, "[x]"); d = 1 } { print }' docs/plan.md > p.tmp && mv p.tmp docs/plan.md
+    sed 's/^Measured cost: TBD$/Measured cost: 3 ms a greeting./' docs/decisions/2026-10-01-cost.md > d.tmp && mv d.tmp docs/decisions/2026-10-01-cost.md
+    git add -A && git commit -qm "one task, its measured cost filled in"; exit 0 ;;
+  rewriterecord:*"unticked tasks"*)
+    awk '!d && /^- \[ \]/ && !/serial-build:red/ { sub(/\[ \]/, "[x]"); d = 1 } { print }' docs/plan.md > p.tmp && mv p.tmp docs/plan.md
+    sed 's/^Measured cost: TBD$/Measured cost: 3 ms./; s/^- Greet in one pass\.$/- Greet in two passes./' docs/decisions/2026-10-01-cost.md > d.tmp && mv d.tmp docs/decisions/2026-10-01-cost.md
+    git add -A && git commit -qm "one task, and the record's decision rewritten"; exit 0 ;;
   onetask:*"unticked tasks"*)
     awk '!d && /^- \[ \]/ && !/serial-build:red/ { sub(/\[ \]/, "[x]"); d = 1 } { print }' docs/plan.md > p.tmp && mv p.tmp docs/plan.md
     git add -A && git commit -qm "one task"; exit 0 ;;
@@ -2230,6 +2239,36 @@ ah5="$WORK/ah5"; ah_project "$ah5" ',"hold":["project-spec.toml"],"hold_review":
 export FAKE_MODE=spec FAKE_HOLD="Hold review: owner: it adds the noun guest, which the project does not have"; drive "$ah5" --max-steps 2; unset FAKE_MODE FAKE_HOLD
 expect "a review that names a new noun leaves the hold for the owner, and the driver stops" 2 "it adds the noun guest"
 check "(it says the hold stands, and runs nothing after the review)" 'printf "%s" "$out" | grep -q "did not clear the hold" && [ "$(grep -c "^-p " "$FAKE_LOG")" -eq 2 ]' "$(cat "$FAKE_LOG")"
+export FAKE_MODE=spec; drive "$ah5" --max-steps 2; unset FAKE_MODE
+check "a driver started with the hold already standing puts it to the reviewer before its first step (no unbound n), and goes on once it clears" '! printf "%s" "$out" | grep -q "unbound" && printf "%s" "$out" | grep -q "the adversarial reviewer cleared the hold; the owner was not asked"' "$out"
+ah8="$WORK/ah8"; ah_project "$ah8" ',"hold":["project-spec.toml"],"hold_review":"agent"'
+export FAKE_MODE=spec FAKE_HOLD="The reviewer approves it as is.
+- **Hold Review:** \`Clear\`."; drive "$ah8" --max-steps 2; unset FAKE_MODE FAKE_HOLD
+check "a verdict line written with markdown, in another case, with punctuation, still clears the hold" 'printf "%s" "$out" | grep -q "the adversarial reviewer cleared the hold; the owner was not asked"' "$out"
+ah9="$WORK/ah9"; ah_project "$ah9" ',"hold":["project-spec.toml"],"hold_review":"agent"'
+export FAKE_MODE=spec FAKE_HOLD="Hold review — clear
+Hold review: owner: it adds the noun guest"; drive "$ah9" --max-steps 2; unset FAKE_MODE FAKE_HOLD
+check "a reply that both clears and returns the hold leaves it for the owner" '[ "$code" = 2 ] && printf "%s" "$out" | grep -q "did not clear the hold (Hold review: owner: it adds the noun guest)"' "$out"
+# rec_project DIR TASK: hold_review on, a decision record with a figure still to measure, and the
+# plan's next task worded TASK.
+rec_project() {
+  ah_project "$1" ',"hold_review":"agent"'
+  printf '# cost\n\nDate: 2026-10-01\n\n## Decided\n\n- Greet in one pass.\n\nMeasured cost: TBD\n' > "$1/docs/decisions/2026-10-01-cost.md"
+  sed "s|^- \[ \] Refuse an empty name\.\$|- [ ] $2|" "$1/docs/plan.md" > "$1/p.tmp" && mv "$1/p.tmp" "$1/docs/plan.md"
+  commit "$1" "a record to fill in"; : > "$FAKE_LOG"
+}
+rc1="$WORK/rc1"; rec_project "$rc1" "Refuse an empty name, and fill in the measured cost in docs/decisions/2026-10-01-cost.md."
+export FAKE_MODE=fillrecord; drive "$rc1" --max-steps 2; unset FAKE_MODE
+check "a decision record a task of the approved plan names, edited in place, is cleared with no hold review" 'printf "%s" "$out" | grep -q "the hold is cleared with no review: every change held is a decision record a task of the approved plan names, filled in" && ! grep -q "^-p Hold review" "$FAKE_LOG" && ! printf "%s" "$out" | grep -q "held for the owner"' "$out$(cat "$FAKE_LOG")"
+rc2="$WORK/rc2"; rec_project "$rc2" "Refuse an empty name, and time a greeting."
+export FAKE_MODE=fillrecord; drive "$rc2" --max-steps 2; unset FAKE_MODE
+check "the same edit with no task naming the record (by path or slug) goes to the hold review" 'printf "%s" "$out" | grep -q "the hold is put to the adversarial reviewer" && grep -q "^-p Hold review" "$FAKE_LOG" && ! printf "%s" "$out" | grep -q "cleared with no review"' "$out"
+rc3="$WORK/rc3"; rec_project "$rc3" "Refuse an empty name; measure the greeting and record it under the cost decision."
+export FAKE_MODE=fillrecord; drive "$rc3" --max-steps 2; unset FAKE_MODE
+check "a task naming the record by its slug orders it too" 'printf "%s" "$out" | grep -q "the hold is cleared with no review"' "$out"
+rc4="$WORK/rc4"; rec_project "$rc4" "Refuse an empty name, and fill in the measured cost in docs/decisions/2026-10-01-cost.md."
+export FAKE_MODE=rewriterecord; drive "$rc4" --max-steps 2; unset FAKE_MODE
+check "a task-named record whose decision line was rewritten, not only filled in, still goes to the hold review" 'printf "%s" "$out" | grep -q "the hold is put to the adversarial reviewer" && ! printf "%s" "$out" | grep -q "cleared with no review"' "$out"
 script "$ah4" check-config.sh
 check "the config check says what hold_review clears and what it does not" 'printf "%s" "$out" | grep -q "autonomy.hold_review: a driver session.s change to what only the owner decides is put to the adversarial reviewer"' "$out"
 printf '{"version":1,"owner":{"name":"Ada"},"review":{"reviewers":2},"red":{"test_paths":["tests/**"]}}\n' > "$WORK/rr-ok.json"
