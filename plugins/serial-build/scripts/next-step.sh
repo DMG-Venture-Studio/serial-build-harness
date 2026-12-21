@@ -750,7 +750,8 @@ if [ -n "$first" ]; then
          say gate yes "a reviewed draft of the plan for $first is saved; only the owner approves a plan" "/serial-build:gate$garg" \
            "Approve the plan for $first: /serial-build:gate shows the reviewed draft." ;;
       2) say wait no "a draft of the plan for $first was started and is not saved: a session is still writing it, or one died before saving" \
-           "wait for it, or drop it so it can be drafted again: sh \"$SB_PLUGIN/scripts/plan-draft.sh\" drop $first" ;;
+           "wait for it; once no session is writing it, keep what it wrote for the next draft step to resume: sh \"$SB_PLUGIN/scripts/plan-draft.sh\" stop $first (or drop it to start over: plan-draft.sh drop $first)" ;;
+      4) say draft no "a draft of the plan for $first stopped before it was saved; what it wrote is kept on its draft branch, and is resumed" "/serial-build:gate --draft $first, in the worktree that plan-draft.sh start $first names (it resumes the kept draft)" ;;
       *) say draft no "the next roadmap gate, $first, has no plan and no draft" "/serial-build:gate --draft $first, in the worktree that plan-draft.sh start $first names" ;;
     esac
   fi

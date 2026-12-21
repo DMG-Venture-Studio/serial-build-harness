@@ -206,8 +206,8 @@ owner, each in a fresh headless session, and stops when it needs them. Other plu
 name this one in full, `/serial-build:handoff`, when telling the owner what to run.
 
 When a gate shipped and the next written-out roadmap gate has no draft
-(`sh "${CLAUDE_PLUGIN_ROOT}/scripts/plan-draft.sh" status <next-gate>` exits 1), start drafting it
-now, without asking:
+(`sh "${CLAUDE_PLUGIN_ROOT}/scripts/plan-draft.sh" status <next-gate>` exits 1), or has one that
+was stopped before it was saved (exit 4: `start` resumes it), start drafting it now, without asking:
 
 ```
 sh "${CLAUDE_PLUGIN_ROOT}/scripts/plan-draft.sh" start <next-gate>

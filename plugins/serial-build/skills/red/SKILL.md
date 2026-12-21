@@ -85,7 +85,8 @@ and tell the owner: "next: `/clear`, then `/serial-build:red`".
   `permissions.additionalDirectories` in the settings.
 
 Planning the next gate need not wait for this one to ship. If the next written-out roadmap gate
-after this one has no draft (`plan-draft.sh status <next-gate>` exits 1), start one now:
+after this one has no draft (`plan-draft.sh status <next-gate>` exits 1, or 4 for a draft stopped
+unsaved, which `start` resumes), start one now:
 `sh "${CLAUDE_PLUGIN_ROOT}/scripts/plan-draft.sh" start <next-gate>`, then run the launch command
 it prints. Nothing done in the repository while the breaker works can void its run: not a new
 branch, worktree or upstream, not another session's commit, not a test run's caches.

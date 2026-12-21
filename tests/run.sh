@@ -2110,10 +2110,11 @@ export FAKE_MODE=nested; drive "$WORK/dv10" --max-steps 1; unset FAKE_MODE
 expect "ticking a nested task, or leaving a trailing space, is not a change to the plan" 1 "limit of 1 steps"
 ns_project "$WORK/dv11"; : > "$FAKE_LOG"
 export FAKE_MODE=nodraft; drive "$WORK/dv11"; unset FAKE_MODE
-expect "a draft session that ends without saving stops the driver, naming the way out" 1 "ended without saving a plan"
+expect "a draft session that ends without saving (a usage limit, say) stops the driver, its work kept on the draft branch, not dropped" 1 "What it wrote is kept on its draft branch, and the next run resumes it"
+script "$WORK/dv11" plan-draft.sh status first-gate
+expect "(the draft is stopped and kept, for the next run to resume)" 4 "plan-draft.sh start first-gate resumes it"
 : > "$FAKE_LOG"; drive "$WORK/dv11"
-expect "the next run says the draft is unsaved and names the way out; a draft it did not start is not a failure" 0 "drop first-gate"
-check "nor pay for another session" '[ ! -s "$FAKE_LOG" ]' "$(cat "$FAKE_LOG")"
+check "the next run resumes the kept draft with one draft session, in the same worktree, and then stops for the owner's approval" '[ "$code" = 2 ] && printf "%s" "$out" | grep -q "stopped before it was saved; what it wrote is kept on its draft branch, and is resumed" && [ "$(grep -c "gate --draft first-gate" "$FAKE_LOG")" = 1 ]' "$out $(cat "$FAKE_LOG")"
 script "$WORK/dv11" plan-draft.sh drop first-gate
 ln -s "$dv2" "$WORK/dv2link"; : > "$FAKE_LOG"
 drive "$WORK/dv2link"
