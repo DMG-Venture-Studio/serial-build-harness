@@ -43,12 +43,14 @@
 #                         questions, and decision records. Exit 0 when nothing
 #                         did; 3, with the list and a diff summary, when something
 #                         did and the draft needs one review pass on the change.
-#                         With "reviews": {"sized": true} in the config it watches
+#                         With "review": {"sized": true} in the config it watches
 #                         only the gate's own roadmap section and each gate its
 #                         "Depends on:" names (that gate's done entry once it has
-#                         shipped, its roadmap section before): a draft whose own
-#                         section and dependencies read as they did when it was
-#                         reviewed goes to the owner with no review pass, whatever
+#                         shipped, its roadmap section before), and every decision
+#                         record added or changed since whose text names the gate:
+#                         a draft whose own section and dependencies read as they
+#                         did when it was reviewed, and that no such record
+#                         touches, goes to the owner with no review pass, whatever
 #                         else moved in the project
 #   take <gate>           prints the saved draft
 #   drop <gate>           removes the worktree and the branch. Only when the draft is
@@ -200,8 +202,8 @@ Draft-cut: $(cut_of)" "$branch^{tree}") && git update-ref "refs/heads/$branch" "
 "
     fi
     sb_load_config 2>/dev/null || SB_CFG=
-    if [ "$(sb_get "$SB_CFG" reviews.sized 2>/dev/null)" = true ]; then
-      # reviews.sized: only the gate's own section and its dependencies count. A dependency is
+    if [ "$(sb_get "$SB_CFG" review.sized 2>/dev/null)" = true ]; then
+      # review.sized: only the gate's own section and its dependencies count. A dependency is
       # read as its done entry once shipped, else its roadmap section, at the draft's base and now.
       entry() { awk -v h="## $1" '$0 == h { on = 1; print; next } on && /^## / { exit } on'; }
       dep_at() {
@@ -225,11 +227,21 @@ Draft-cut: $(cut_of)" "$branch^{tree}") && git update-ref "refs/heads/$branch" "
 " ;;
         esac
       done
+      # A decision record added or changed since the base (committed or not) that names the gate
+      # constrains it, whatever else review.sized lets go by.
+      for f in $( { git diff --name-only --relative "$base" -- docs/decisions; git ls-files --others --exclude-standard -- docs/decisions; } 2>/dev/null |
+          grep -v '^docs/decisions/sources/' | grep '\.md$' | LC_ALL=C sort -u); do
+        [ -f "$f" ] || continue
+        G=$gate awk 'BEGIN { g = ENVIRON["G"] } $0 ~ ("(^|[^a-z0-9-])" g "([^a-z0-9-]|$)") { f = 1; exit } END { exit !f }' "$f" || continue
+        if git cat-file -e "$base:./$f" 2>/dev/null; then _how=changed; else _how=added; fi
+        problems="$problems$f, a decision record that names $gate, $_how since the draft was reviewed
+"
+      done
       if [ -z "$problems" ]; then
-        echo "plan-draft: reviews.sized: the $gate section and the gates it depends on read as they did at $(git rev-parse --short "$base"), when the draft was reviewed; it goes to the owner as reviewed, with no review pass."
+        echo "plan-draft: review.sized: the $gate section and the gates it depends on read as they did at $(git rev-parse --short "$base"), when the draft was reviewed; it goes to the owner as reviewed, with no review pass."
         exit 0
       fi
-      printf 'plan-draft: reviews.sized: since %s these changed, so the draft of %s needs one review pass on the change:\n%s' "$(git rev-parse --short "$base")" "$gate" "$problems"
+      printf 'plan-draft: review.sized: since %s these changed, so the draft of %s needs one review pass on the change:\n%s' "$(git rev-parse --short "$base")" "$gate" "$problems"
       exit 3
     fi
     named=$(git show "$branch:$draftpath" | grep -o '`[^` ]*[/.][^` ]*`' | tr -d '`' | sed 's/[:#].*//' | LC_ALL=C sort -u)

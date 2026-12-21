@@ -184,7 +184,7 @@ Never show a diff. Write the files, then:
    source-review mode: give it the source's path and the list of files written, and ask what the
    source says that the files miss, contradict, or weaken. Fold in what it finds and rerun the
    checks.
-   Where the config has `"reviews": {"sized": true}`, skip this review when the source is one
+   Where the config has `"review": {"sized": true}`, skip this review when the source is one
    sentence of the owner's, quoted verbatim. All of these must hold:
    - it is a single sentence;
    - it is attributed to the owner (`owner.name`) by name;

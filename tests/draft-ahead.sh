@@ -265,14 +265,21 @@ script "$l" plan-draft.sh start aerials; printf '# aerials\n\nAcceptance: it wor
 (cd "$l" && SB_GATE=aerials "$SHELL_UNDER_TEST" "$S/next-step.sh") > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out")
 check "a gate drafted whose dependency has not shipped still waits: its draft is not put up for approval" '[ "$code" = 3 ] && [ "$(field step)" = waits ] && field why | grep -q "the reviewed draft of its plan is saved, and is approved once they have"' "$out"
 
-echo "-- reviews.sized: a saved draft is reviewed again only when its own section or a gate it depends on changed"
+echo "-- review.sized: a saved draft is reviewed again only when its own section or a gate it depends on changed"
 cp "$l/.claude/serial-build.json" "$WORK/l.cfg"
 printf 'Plain prose, changed.\n' > "$l/docs/design.md"; commit "$l" "design: a later word"
 script "$l" plan-draft.sh delta aerials
 check "(without the key, other changes still cost a review pass)" '[ "$code" = 3 ] && printf "%s" "$out" | grep -q "docs/design.md"' "$out"
-sed 's/^{/{"reviews":{"sized":true},/' "$WORK/l.cfg" > "$l/.claude/serial-build.json"
+sed 's/^{/{"review":{"sized":true},/' "$WORK/l.cfg" > "$l/.claude/serial-build.json"
 script "$l" plan-draft.sh delta aerials
-expect "with reviews.sized, changes outside its section and its dependencies leave the draft reviewed" 0 "reviews.sized: the aerials section and the gates it depends on read as they did"
+expect "with review.sized, changes outside its section and its dependencies leave the draft reviewed" 0 "review.sized: the aerials section and the gates it depends on read as they did"
+printf 'Date: 2026-12-21\n\n## Decided\n\n- Captures are dated.\n' > "$l/docs/decisions/2026-12-21-dated-captures.md"; commit "$l" "decision: dated captures"
+script "$l" plan-draft.sh delta aerials
+expect "(a decision record that does not name the gate leaves it reviewed too)" 0 "review.sized: the aerials section"
+printf 'Date: 2026-12-21\n\n## Decided\n\n- aerials are read at one scale.\n' > "$l/docs/decisions/2026-12-21-aerial-scale.md"
+script "$l" plan-draft.sh delta aerials
+expect "a decision record added since the review that names the gate costs one review pass, named" 3 "docs/decisions/2026-12-21-aerial-scale.md, a decision record that names aerials, added since the draft was reviewed"
+rm "$l/docs/decisions/2026-12-21-aerial-scale.md"
 entry reads > "$l/docs/done/reads.md"
 script "$l" plan-draft.sh delta aerials
 expect "a dependency that shipped since the review costs one review pass" 3 "reads, which aerials depends on, shipped since the draft was reviewed"

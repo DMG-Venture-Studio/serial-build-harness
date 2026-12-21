@@ -19,7 +19,7 @@ if ! cfg=$(sb_flatten < "$file" 2>&1); then
   exit 1
 fi
 
-known="version enabled hooks driver owner inbox generated checks red threat_model standing release ledger short_lane score lanes autonomy review reviews intake proofs"
+known="version enabled hooks driver owner inbox generated checks red threat_model standing release ledger short_lane score lanes autonomy review intake proofs"
 for key in $(printf '%s\n' "$cfg" | cut -f 1 | cut -d . -f 1 | sort -u); do
   case " $known " in *" $key "*) ;; *) warn "unknown key \"$key\" is ignored" ;; esac
 done
@@ -415,17 +415,14 @@ case "$_rr" in
   *) say "review.reviewers: a plan draft's first pass runs as $_rr reviewer(s) at once, each with its share of the attack questions (3 when unset); later passes review only what the fold changed" ;;
 esac
 for k in $(printf '%s\n' "$cfg" | sed -n 's/^review\.\([A-Za-z_]*\).*/\1/p' | sort -u); do
-  case "$k" in passes|reviewers) ;; *) err "\"review\" has an unknown key \"$k\" (passes, reviewers)" ;; esac
+  case "$k" in passes|reviewers|sized) ;; *) err "\"review\" has an unknown key \"$k\" (passes, reviewers, sized)" ;; esac
 done
-# Reviews sized to the change: "reviews.sized" (true, or leave it out).
-for k in $(printf '%s\n' "$cfg" | sed -n 's/^reviews\.\([A-Za-z_]*\).*/\1/p' | sort -u); do
-  case "$k" in sized) ;; *) err "\"reviews\" has an unknown key \"$k\" (sized)" ;; esac
-done
-_rs=$(sb_get "$cfg" reviews.sized 2>/dev/null) || _rs=
+# Reviews sized to the change: "review.sized" (true, or leave it out).
+_rs=$(sb_get "$cfg" review.sized 2>/dev/null) || _rs=
 case "$_rs" in
   ''|false) ;;
-  true) say "reviews.sized: a saved plan draft goes to the owner with no further review pass while its own roadmap section and the gates it depends on read as they did when it was reviewed (plan-draft.sh delta), and intake skips its source review when the source is one sentence of the owner's, quoted verbatim" ;;
-  *) err "\"reviews.sized\" is \"$_rs\": true, or leave it out" ;;
+  true) say "review.sized: a saved plan draft goes to the owner with no further review pass while its own roadmap section and the gates it depends on read as they did when it was reviewed and no decision record naming the gate was added or changed since (plan-draft.sh delta), and intake skips its source review when the source is one sentence of the owner's, quoted verbatim" ;;
+  *) err "\"review.sized\" is \"$_rs\": true, or leave it out" ;;
 esac
 # How intake records a decision that replaces another: "intake.records", "amend" (unset) or "supersede".
 for k in $(printf '%s\n' "$cfg" | sed -n 's/^intake\.\([A-Za-z_]*\).*/\1/p' | sort -u); do
