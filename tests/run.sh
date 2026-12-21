@@ -2781,6 +2781,25 @@ printf '{"version":1,"owner":{"name":"Ada"},"red":{"test_paths":["tests/**"],"te
 script "$proj" check-config.sh "$WORK/tc.json"
 expect "check-config warns when red.test_command has no {file} (issue 3)" 0 'has no {file}'
 
+echo "-- reviews.sized and intake.records"
+rs() { printf '{"version":1,"owner":{"name":"Ada"},%s,"red":{"test_paths":["tests/**"]}}' "$1" > "$WORK/rs.json"; script "$proj" check-config.sh "$WORK/rs.json"; }
+rs '"reviews":{"sized":true}'
+expect "check-config explains reviews.sized" 0 "reviews.sized: a saved plan draft goes to the owner with no further review pass"
+case "$out" in *unknown*) no "reviews is a known key" "$out" ;; *) ok "reviews is a known key" ;; esac
+rs '"reviews":{"sized":"yes"}'; expect "reviews.sized is true or absent" 1 '"reviews.sized" is "yes"'
+rs '"reviews":{"size":true}'; expect "an unknown reviews key is named" 1 '"reviews" has an unknown key "size" (sized)'
+rs '"intake":{"records":"supersede"}'
+expect "check-config explains intake.records supersede" 0 "intake.records: supersede: a decision that replaces another is one new record"
+rs '"intake":{"records":"replace"}'; expect "intake.records is supersede or amend" 1 '"intake.records" is "replace"'
+check "intake under supersede writes one record naming what it replaces and edits no older one" 'grep -q "Supersedes:" "$P/skills/intake/SKILL.md" && grep -q "No older record is edited" "$P/skills/intake/SKILL.md" && grep -q "^Supersedes: owner-floor, test-scope" "$P/skills/intake/references/formats.md"'
+check "intake under reviews.sized skips the source review for one verbatim sentence of the owner's, and says so" 'grep -q "skip this review when the source is one" "$P/skills/intake/SKILL.md" && grep -q "Say in the summary that the source review was skipped" "$P/skills/intake/SKILL.md"'
+printf 'Date: 2026-12-21\nSupersedes: `no-such-record`\n\n## Decided\n\n- x.\n\n## Rejected\n\n- y.\n\n## Reopens if\n\n- z.\n' > "$proj/docs/decisions/2026-12-21-later-word.md"
+script "$proj" check-canon.sh
+expect "a Supersedes: line naming no decision record is reported" 1 "Supersedes: no-such-record names no decision record"
+rm "$proj/docs/decisions/2026-12-21-later-word.md"
+script "$proj" check-canon.sh
+check "with no Supersedes: line anywhere, the canon check says nothing of it" '! printf "%s" "$out" | grep -q Supersedes' "$out"
+
 echo "-- the threat model: the section saying which setups the checks defend against"
 printf '# Enforcement\n\n## Threat model\n\nWho counts: Ada.\n\n```\n# a comment, not a heading\n```\n\n### What does not count\n\n- hand-built git objects\n\n## Empty\n\n## After\n\nmore\n' > "$proj/docs/tech/enforcement.md"
 tm() { printf '{"version":1,"owner":{"name":"Ada"},"threat_model":%s,"red":{"test_paths":["tests/**"]}}' "$1" > "$WORK/tm.json"; script "$proj" check-config.sh "$WORK/tm.json"; }

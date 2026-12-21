@@ -48,6 +48,13 @@ drafting and its review passes are done; check what moved since with
   change only (step 4's brief, given the draft and the delta's list), fold what it finds, then go
   to step 5.
 
+With `"reviews": {"sized": true}` in the config, delta watches less, so the review pass is
+skipped more often. It watches only the gate's own roadmap section and each gate its `Depends on:`
+names: that gate's done entry once it has shipped, else its roadmap section. While those read as
+they did when the draft was reviewed, it exits 0 and says so, and the draft goes to step 5
+without another review, whatever else moved. A dependency that shipped since the review, or a
+change to either kind of section, still exits 3.
+
 After step 5 writes `docs/plan.md`, run `plan-draft.sh drop <gate-slug>`. A draft that status
 says is still in progress (exit 2) is a draft session that has not finished; say so and wait. A
 draft status says was stopped before it was saved (exit 4) keeps what its session wrote:

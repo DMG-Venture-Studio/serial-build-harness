@@ -117,5 +117,8 @@ check "(it holds the draft, the gate's section, the record and question it names
 check "(and nothing it does not name)" '! grep -q "Unrelated\|Not this gate\|a farewell\|^### src/gone.py" "$pk"' "$(cat "$pk")"
 script "$rp" review-pack.sh "$WORK/draft.md" --out "$rp/pack.md"
 expect "it refuses to write into the project" 1 "outside the project"
+printf 'Date: 2026-12-21\nSupersedes: `plain-greetings`\n\n## Decided\n\n- Greetings name the place.\n' > "$rp/docs/decisions/2026-12-21-place-greetings.md"
+script "$rp" review-pack.sh "$WORK/draft.md" --out "$WORK/packs/g1b.md"
+check "a record the draft names comes with the newer record that supersedes it (intake.records supersede)" 'grep -q "Greetings are plain" "$WORK/packs/g1b.md" && grep -q "^Superseded by .place-greetings.:" "$WORK/packs/g1b.md" && grep -q "Greetings name the place" "$WORK/packs/g1b.md"' "$(cat "$WORK/packs/g1b.md")"
 
 finish
