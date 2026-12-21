@@ -126,6 +126,12 @@ c. **It contradicts the docs**: this is a decision, not intake. Draft the dated 
    `docs/decisions/<YYYY-MM-DD>-<slug>.md` (Date line; Decided, each point consequence first;
    Rejected, with why; Reopens if) plus the smallest current-state edits to the affected standing
    docs. Do not soften the contradiction into a gate.
+   Where the config has `"intake": {"records": "supersede"}`, a decision that replaces or amends
+   earlier ones is this one new record. It names each record it replaces on a `Supersedes:` line,
+   by slug. No older record is edited: write no "Amended by" or "Superseded by" line into one,
+   however many records the decision reaches. check-canon.sh checks that each slug it names is a
+   record. The plan reviewer's pack reads forward from these lines, so a record a draft cites
+   arrives with what supersedes it. Without the key, update older records as you always have.
 d. **A regression** (a proof in `docs/done.md` no longer passes): move that gate back to the top
    of the roadmap with
    `sh "${CLAUDE_PLUGIN_ROOT}/scripts/ship-gate.sh" --regress <gate-slug> --failed "<the failing output>"`.
@@ -178,6 +184,17 @@ Never show a diff. Write the files, then:
    source-review mode: give it the source's path and the list of files written, and ask what the
    source says that the files miss, contradict, or weaken. Fold in what it finds and rerun the
    checks.
+   Where the config has `"review": {"sized": true}`, skip this review when the source is one
+   sentence of the owner's, quoted verbatim. All of these must hold:
+   - it is a single sentence;
+   - it is attributed to the owner (`owner.name`) by name;
+   - it is reproduced word for word, in quotation marks;
+   - the source holds nothing else (no other person's text, no brief, no findings, no second
+     sentence).
+
+   The records then quote that sentence whole, so a reader checks them against it at a glance.
+   Say in the summary that the source review was skipped, and why. Any other source is reviewed
+   as above.
 3. Commit, per the project's commit policy, as "Intake: <what changed, in plain words>". Intake
    writes only to the docs, so the commit is one `git revert` from undone; waiting for approval
    first buys nothing the summary does not.

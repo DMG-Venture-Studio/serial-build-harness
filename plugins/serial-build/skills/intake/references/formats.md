@@ -67,6 +67,16 @@ that gate is a gate of the roadmap that has yet to ship.
 first; **Rejected**, each alternative with why; **Reopens if**, what would bring it back. When the
 owner decided it, quote their words verbatim with the date and say what they were answering.
 
+With `"intake": {"records": "supersede"}` in the config, a record that replaces or amends earlier
+ones names them, by slug, on one plain line under its `Date:` line:
+
+```
+Supersedes: owner-floor, test-scope
+```
+
+The records it names are left as they are: no "Amended by" or "Superseded by" line is added to
+them. A record is current when no later record's `Supersedes:` line names it.
+
 ## Filed as: the item a record came from
 
 A gate, a Later gate or an open question written from a GitHub issue or a Plane work item names

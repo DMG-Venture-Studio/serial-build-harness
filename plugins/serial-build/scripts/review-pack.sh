@@ -63,6 +63,13 @@ whole() {
       s=${f##*/}; s=$(printf '%s' "${s%.md}" | sed 's/^[0-9]\{4\}-[0-9]\{2\}-[0-9]\{2\}-//')
       names "$s" || continue
       any=1; whole "$f"
+      # A newer record that supersedes it is what holds now: it goes in beside the one named.
+      for n in $(SB_ROOT=. sb_superseded_by "$s"); do
+        for nf in docs/decisions/[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]-"$n".md; do
+          [ -f "$nf" ] || continue
+          printf 'Superseded by `%s`:\n\n' "$n"; whole "$nf"
+        done
+      done
     done
   fi
   [ -n "$any" ] || printf 'None.\n\n'
