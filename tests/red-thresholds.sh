@@ -87,6 +87,27 @@ p="$WORK/nc6"; project "$p" "$(printf '%s' "$cfg_on" | sed 's|"thresholds"|"prod
 echo 's = 1' > "$p/src/gen/schema.py"; commit "$p" "a generated schema"
 skip "$p" no-change; expect "and so is a generated file red.product_generated names" 3 "src/gen/schema.py"
 
+echo "-- red by risk: a gate whose changes lie outside every red lane's paths takes no red session"
+p="$WORK/rr"; project "$p" "$cfg_on"
+mkdir -p "$p/src/feature"; echo 'f = 1' > "$p/src/feature/f.py"; commit "$p" "a feature outside the lanes"
+skip "$p" no-change; expect "product code outside every lane's paths is no product change to the red lane" 0 "touch only docs, tests, generated files or code outside every red lane's paths"
+# The driver, with a stand-in for Claude Code that only notes each prompt it is given.
+cat > "$WORK/rr.claude" <<EOF
+#!/bin/sh
+printf '%s\n' "\$*" >> "$WORK/rr.claude.log"
+exit 0
+EOF
+chmod +x "$WORK/rr.claude"; : > "$WORK/rr.claude.log"
+(cd "$p" && SB_CLAUDE="$WORK/rr.claude" "$SHELL_UNDER_TEST" "$S/advance.sh" --max-steps 1) > "$WORK/out" 2>&1; out=$(cat "$WORK/out")
+check "the driver records the skip with no model, and no session it starts is a red one (no brief, no breaker)" 'grep -q "^Red skipped: no product change since " "$p/docs/plan.md" && ! grep -qi "serial-build:red\|red-brief\|red-breaker" "$WORK/rr.claude.log"' "$(cat "$WORK/rr.claude.log"; printf '%s' "$out")"
+check "and its first session is the step after the red lane: accept" 'printf "%s" "$out" | grep -q "^advance: step 1: accept for thin-gate (the red lane is clear" && grep -q "^-p /serial-build:handoff --by-proof" "$WORK/rr.claude.log"' "$out"
+p="$WORK/rr2"; project "$p" "$cfg_on"
+mkdir -p "$p/src/feature"; echo 'f = 1' > "$p/src/feature/f.py"; echo 'w = 2' > "$p/src/web/w.py"; commit "$p" "a feature, and a route"
+skip "$p" no-change; expect "a gate that also touches a lane's paths gets its red run" 3 "the gate changed product code since"
+p="$WORK/rr3"; project "$p" "$(printf '%s' "$cfg_on" | sed 's|{"name":"web","focus":"the routes","paths":\["src/web/\*\*"\]}|{"name":"web","focus":"the routes"}|')"
+mkdir -p "$p/src/feature"; echo 'f = 1' > "$p/src/feature/f.py"; commit "$p" "a feature"
+skip "$p" no-change; expect "a lane with no paths makes every file product code again" 3 "src/feature/f.py"
+
 echo "-- a clean run ends the loop"
 p="$WORK/cr"; project "$p" "$cfg_on"
 echo 'c = 2' > "$p/src/core/c.py"; commit "$p" "build"

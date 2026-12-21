@@ -19,7 +19,7 @@ if ! cfg=$(sb_flatten < "$file" 2>&1); then
   exit 1
 fi
 
-known="version enabled hooks driver owner inbox generated checks red threat_model standing release ledger short_lane score lanes autonomy review proofs"
+known="version enabled hooks driver owner inbox generated checks red threat_model standing release ledger short_lane score lanes autonomy review reviews proofs"
 for key in $(printf '%s\n' "$cfg" | cut -f 1 | cut -d . -f 1 | sort -u); do
   case " $known " in *" $key "*) ;; *) warn "unknown key \"$key\" is ignored" ;; esac
 done
@@ -231,7 +231,7 @@ for k in $(printf '%s\n' "$cfg" | sed -n 's/^red\.thresholds\.\([A-Za-z_]*\).*/\
     no_product_change|clean_run_ends|untouched_lanes)
       case "$(sb_get "$cfg" "red.thresholds.$k")" in
         true) case "$k" in
-            no_product_change) say "red threshold: a gate whose own commits touch no product code (only docs, tests or generated files) gets no red run" ;;
+            no_product_change) say "red threshold: a gate whose own commits touch no product code (only docs, tests or generated files$( _l=$(sb_count "$cfg" red.lanes); _i=0; _a=$([ "$_l" -gt 0 ] && echo 1); while [ "$_i" -lt "$_l" ]; do sb_get "$cfg" "red.lanes.$_i.paths.#" >/dev/null 2>&1 || _a=; _i=$((_i + 1)); done; [ -z "$_a" ] || echo ", or code outside every red lane's paths")) gets no red run, and no red session: next-step.sh records the skip itself" ;;
             clean_run_ends) say "red threshold: a run that found nothing ends the red lane while no product code changes after it; when some does, only a delta run on what moved" ;;
             untouched_lanes) say "red threshold: a lane of red.lanes, after the first, whose paths the gate does not touch is skipped" ;;
           esac ;;
@@ -417,6 +417,16 @@ esac
 for k in $(printf '%s\n' "$cfg" | sed -n 's/^review\.\([A-Za-z_]*\).*/\1/p' | sort -u); do
   case "$k" in passes|reviewers) ;; *) err "\"review\" has an unknown key \"$k\" (passes, reviewers)" ;; esac
 done
+# Reviews sized to the change: "reviews".
+for k in $(printf '%s\n' "$cfg" | sed -n 's/^reviews\.\([A-Za-z_]*\).*/\1/p' | sort -u); do
+  case "$k" in sized) ;; *) err "\"reviews\" has an unknown key \"$k\" (sized)" ;; esac
+done
+_rz=$(sb_get "$cfg" reviews.sized 2>/dev/null) || _rz=
+case "$_rz" in
+  ''|false) ;;
+  true) say "reviews.sized: a review is sized to the change: under autonomy.hold_review a build's change to its own plan that keeps the plan's structure (the acceptance, Demo by, each task's text, the proof, the attack list, Depends on, Decided, Covers, Lane and every recorded answer) is cleared with no hold review, listed in hold-reviews.tsv (without autonomy.hold_review the owner still reads it)" ;;
+  *) err "\"reviews.sized\" is \"$_rz\": true or false" ;;
+esac
 # What the owner settled for every gate: "autonomy".
 if printf '%s\n' "$cfg" | grep -q '^autonomy\.'; then
   for k in $(printf '%s\n' "$cfg" | sed -n 's/^autonomy\.\([A-Za-z_]*\).*/\1/p' | sort -u); do

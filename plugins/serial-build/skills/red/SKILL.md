@@ -185,7 +185,12 @@ runs still meets the whole "Tried to break" list. File the run with one
 lanes ran and why the others did not.
 
 **The project's thresholds.** A project may set `red.thresholds` and `red.delta_paths` in its
-config to spare runs that could find nothing (`red-skip.sh` applies them; each is off unless set):
+config to spare runs that could find nothing (`red-skip.sh` applies them; each is off unless set).
+`no_product_change` and `clean_run_ends` never reach this skill: `next-step.sh` records those
+skips itself, with no model. A project that runs red by risk names in each lane's `paths` only
+its shared code and the surfaces an outsider reaches. With `no_product_change` on, a gate whose
+own changes lie outside every lane then gets no red session at all.
+
 
 - `untouched_lanes`: before a full run, `sh "${CLAUDE_PLUGIN_ROOT}/scripts/red-skip.sh" lanes`
   prints each lane after the first whose paths the gate does not touch, as `<lane>: <why>`. Brief

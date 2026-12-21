@@ -160,7 +160,11 @@
 # the plan, and so is an existing decision record a task of the approved plan names, filled in
 # (lines added, placeholders such as TBD replaced: the measured figure the task asked for). That split only orders the
 # reading; both lists hold acceptance. Under "autonomy.hold_review": "agent" a hold made only of
-# such task-named records is cleared with no review session (listed in hold-reviews.tsv).
+# such task-named records is cleared with no review session (listed in hold-reviews.tsv). With
+# "reviews": {"sized": true} as well, so is a change to the plan's top block that leaves every
+# line of its structure as it was (plan_structure: the title, the acceptance, Demo by, each task's
+# text, the proof, the attack list, Depends on, Decided, Covers, Lane, and every recorded answer):
+# a record line, a figure or a note the build wrote in its own plan, held as "sized".
 # --reviewed says the owner has read the change. The hold is recorded in the
 # repository's shared .git folder (lib.sh sb_review_hold), keyed by
 # the project's physical path, so it survives a reboot and is the same whichever
@@ -336,8 +340,9 @@ statedir=$(sb_state_dir)
 logs="$statedir/advance"
 # The hold after an unreviewed change: one line per change, "planned<TAB>name" when the
 # approved plan ordered it, "task<TAB>name" when a task of the approved plan names the decision
-# record it edited (task_ordered), else "unplanned<TAB>name" (a bare name, as 0.16.0 wrote it, counts as
-# unplanned).
+# record it edited (task_ordered), "sized<TAB>name" for a change to the plan's top block that keeps
+# its structure under reviews.sized (plan_structure), else "unplanned<TAB>name" (a bare name, as
+# 0.16.0 wrote it, counts as unplanned).
 hold=$(sb_review_hold)
 stamp=$(date +%Y%m%d-%H%M%S)
 TAB=$(printf '\t')
@@ -369,6 +374,33 @@ plan_scope() {
     { s = tolower($0); gsub(/^[ \t*]+/, "", s); if (s ~ /^ask first([:*]|$)/) next }
     { if (match($0, re)) { box = substr($0, 1, RLENGTH); sub(/\[[ \txX]*\]$/, "[ ]", box); $0 = box substr($0, RLENGTH + 1) }
       sub(/[ \t]+$/, ""); print }' | sed '/^$/d'
+}
+# plan_structure: of a plan's top block (stdin, as plan_scope prints it), the lines that say what
+# the gate is and how it is proved: the title, each task line (ticks already evened out) with the
+# lines indented under it, the acceptance, Demo by, Depends on, Decided, Covers, Lane, Blocking
+# open questions, every recorded answer (Answered:, Taken:), the Proof block with its Manual:
+# lines, and the Tried to break list. What is left is the gate's record in its own plan (a
+# measured figure, a note, a cost line), which reviews.sized lets a build change with no review.
+plan_structure() {
+  SB_TASK_RE=$SB_TASK_RE awk 'BEGIN { re = ENVIRON["SB_TASK_RE"] }
+    { t = tolower($0); gsub(/^[ \t*]+/, "", t) }
+    /^# / { on = ""; print; next }
+    match($0, re) { on = "task"; print; next }
+    t ~ /^(acceptance|demo by|depends on|decided|covers|lane|blocking open questions|answered|taken)[ \t*]*(\([^)]*\))?[ \t*]*:/ { on = "line"; print; next }
+    t ~ /^proof/ { on = "proof"; print; next }
+    t ~ /^manual[ \t*]*:/ { on = "proof"; print; next }
+    t ~ /^tried to break/ { on = "try"; print; next }
+    on == "proof" && /^(    |\t)/ { print; next }
+    on == "try" && /^([-*+][ \t]|[ \t])/ { print; next }
+    (on == "task" || on == "line") && /^[ \t]+[^ \t]/ { print; next }
+    { on = "" }'
+}
+# plan_sized BEFORE AFTER: under "reviews": {"sized": true}, the change between two top blocks
+# (raw, as plan_top prints them) kept every line of plan_structure: only the gate's own record in
+# its plan moved, so the hold it raises needs no review.
+plan_sized() {
+  _sz=$(sb_flatten < "$SB_ROOT/.claude/serial-build.json" 2>/dev/null) && [ "$(sb_get "$_sz" reviews.sized 2>/dev/null)" = true ] || return 1
+  [ "$(printf '%s\n' "$1" | plan_scope | plan_structure)" = "$(printf '%s\n' "$2" | plan_scope | plan_structure)" ]
 }
 # owner_state: one "name<TAB>checksum" line per thing only the owner (or, for the
 # red record, only the red lane) changes, as it stands on disk now, committed or not.
@@ -467,7 +499,7 @@ hard_hold() {
 }
 # hold_lists: the held changes, those the approved plan did not order first.
 hold_lists() {
-  awk -F '\t' '{ if (NF > 1 && ($1 == "planned" || $1 == "task")) p = p $NF "\n"; else u = u $NF "\n" }
+  awk -F '\t' '{ if (NF > 1 && ($1 == "planned" || $1 == "task" || $1 == "sized")) p = p $NF "\n"; else u = u $NF "\n" }
     END { if (u != "") printf "Not in the approved plan (read these first):\n%s", u
           if (p != "") printf "Ordered by the approved plan:\n%s", p }' "$hold"
 }
@@ -745,17 +777,21 @@ hold_verdict() {
 # question, or adds a noun, adapter, surface or external the project does not have; the hold
 # then stands for the owner, as without the setting. A hold naming the red lane's record, a
 # recorded answer or a Taken line is never cleared this way. A hold whose every change is a
-# decision record a task of the approved plan names, filled in (task_ordered), is cleared
-# with no review session. The verdict is read tolerantly (hold_verdict). Status 0 when the hold
+# decision record a task of the approved plan names, filled in (task_ordered), or under
+# reviews.sized a change to the plan's own record that keeps its structure (plan_sized), is
+# cleared with no review session. The verdict is read tolerantly (hold_verdict). Status 0 when the hold
 # is cleared.
 agent_review() {
   [ -f "$hold" ] && [ -z "$dry" ] && [ -z "$SB_NEXT" ] || return 1
   [ "$(_sb_auto hold_review)" = agent ] || return 1
   # Every change held is one a task of the approved plan ordered (task_ordered): the owner approved
   # it with the plan, so no review runs, and the clearing is listed with why.
-  if awk -F '\t' 'NF && !(NF > 1 && $1 == "task") { exit 1 }' "$hold"; then
-    mkdir -p "$logs" && printf '%s\t%s\t%s\t%s\n' "$(sb_today)" "${gate:--}" "$(hold_line)" "no review: every change held is a decision record a task of the approved plan names, filled in" >> "$logs/hold-reviews.tsv"
-    printf 'advance: the hold is cleared with no review: every change held is a decision record a task of the approved plan names, filled in (listed in %s):\n%s\n' "$logs/hold-reviews.tsv" "$(hold_lists)"
+  if awk -F '\t' 'NF && !(NF > 1 && ($1 == "task" || $1 == "sized")) { exit 1 }' "$hold"; then
+    if awk -F '\t' '$1 == "sized" { f = 1 } END { exit !f }' "$hold"; then
+      _nr="no review: every change held is the gate's own record in its plan, its structure kept (reviews.sized), or a decision record a task of the approved plan names, filled in"
+    else _nr="no review: every change held is a decision record a task of the approved plan names, filled in"; fi
+    mkdir -p "$logs" && printf '%s\t%s\t%s\t%s\n' "$(sb_today)" "${gate:--}" "$(hold_line)" "$_nr" >> "$logs/hold-reviews.tsv"
+    printf 'advance: the hold is cleared with %s (listed in %s):\n%s\n' "$_nr" "$logs/hold-reviews.tsv" "$(hold_lists)"
     rm -f "$hold" "$hold.base"
     return 0
   fi
@@ -1017,9 +1053,10 @@ $proofs_note}")
     if [ -n "$held_only" ]; then decided=$(owner_changes "$before" "$(held_state)"); else decided=$(owner_changes "$before" "$(owner_state)"); fi
     if [ -n "$decided" ]; then
       mkdir -p "${hold%/*}" 2>/dev/null
-      # Each change is held as one of four kinds: hard (stops everything), unplanned, planned, or
+      # Each change is held as one of five kinds: hard (stops everything), unplanned, planned,
       # task (a decision record a task of the approved plan names, filled in; under
-      # hold_review it needs no review)
+      # hold_review it needs no review), or sized (the plan's own record changed, its structure
+      # kept, under reviews.sized; under hold_review it needs no review either)
       # (both hold only acceptance). A build's or commit's change to the plan's top block is judged
       # by what it did: only what plan_hard names is hard. Added to any hold already standing,
       # where the stronger kind of a change wins.
@@ -1031,13 +1068,15 @@ $proofs_note}")
         printf '%s\n' "$decided" | while IFS= read -r _n; do
           if [ "$_n" = "$PLAN_TOP" ] && [ -n "$plan_before" ] && [ -z "$SB_NEXT" ]; then
             _w=$(plan_hard "$plan_before" "$plan_after")
-            if [ -n "$_w" ]; then printf 'hard\t%s (%s)\n' "$(sb_plan_file)" "$_w"; else printf 'unplanned\t%s\n' "$PLAN_SOFT"; fi
+            if [ -n "$_w" ]; then printf 'hard\t%s (%s)\n' "$(sb_plan_file)" "$_w"
+            elif plan_sized "$plan_before" "$plan_after"; then printf 'sized\t%s\n' "$PLAN_SOFT"
+            else printf 'unplanned\t%s\n' "$PLAN_SOFT"; fi
           elif sb_auto_held "$_n"; then printf 'hard\t%s (the project'"'"'s "autonomy.hold" names it: only the owner changes it, and nothing runs or ships past a change to it)\n' "$_n"
           elif ordered "$_n"; then printf 'planned\t%s\n' "$_n"
           elif task_ordered "$_n"; then printf 'task\t%s\n' "$_n"
           else printf 'unplanned\t%s\n' "$_n"; fi
         done
-      } | awk -F '\t' 'function rank(k) { return k == "hard" ? 3 : k == "planned" ? 1 : k == "task" ? 0 : 2 }
+      } | awk -F '\t' 'function rank(k) { return k == "hard" ? 3 : k == "planned" ? 1 : (k == "task" || k == "sized") ? 0 : 2 }
           { k = NF > 1 ? $1 : "unplanned" }
           !($NF in kind) { at[++c] = $NF; kind[$NF] = k } rank(k) > rank(kind[$NF]) { kind[$NF] = k }
           END { for (i = 1; i <= c; i++) printf "%s\t%s\n", kind[at[i]], at[i] }' > "$hold.sb-tmp" && mv "$hold.sb-tmp" "$hold"
