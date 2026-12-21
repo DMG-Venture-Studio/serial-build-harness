@@ -15,6 +15,7 @@ cat > "$WORK/score.sh" <<EOF
 echo "\${SB_SCORE_GATE:-}" >> "$WORK/score.gates"
 echo "scoring 100 places..."
 [ -f "$WORK/score.fail" ] && { echo "the read service did not answer" >&2; exit 4; }
+[ -f "$WORK/score.skip" ] && { echo "railway ssh is not allowed on this Mac"; exit 77; }
 cat "$WORK/score"
 EOF
 gate_body() {
@@ -138,6 +139,25 @@ printf '%s\n' "$PLAIN" > "$p/.claude/serial-build.json"; commit "$p" "the score 
 ready "$p" g7; scores "1"; : > "$WORK/score.gates"
 ship "$p" g7
 check "with the command gone, the ship neither runs it, nor compares, nor writes a Score line" '[ "$code" = 0 ] && [ ! -s "$WORK/score.gates" ] && ! entry "$p/docs/done.md" g7 | grep -q "^Score"' "$out"
+
+echo "-- a score command that exits 77 was not run here: the ship goes on, and nothing compares with it"
+nr="$WORK/nr"; project "$nr" "$SCORED"
+ready "$nr" g1; scores "80 of 100"; ship "$nr" g1
+ready "$nr" g2; : > "$WORK/score.skip"
+ship "$nr" g2 --lower-score "Lower is fine."
+expect "exit 77 ships the gate, saying the score was not run and why" 0 "score: not run: railway ssh is not allowed on this Mac"
+check "the entry records it on a Score: line of its own" 'entry "$nr/docs/done.md" g2 | grep -qx "Score: not run (railway ssh is not allowed on this Mac)"' "$(entry "$nr/docs/done.md" g2 | grep '^Score')"
+check "words for a lower score are said to be unused, and not recorded" 'printf "%s" "$out" | grep -q "it was not run, so there is no lower score to allow" && ! grep -q "Lower is fine" "$nr/docs/done.md"' "$out"
+rm -f "$WORK/score.skip"
+ready "$nr" g3; scores "79 of 100"; ship "$nr" g3
+expect "the next scored ship is held to the newest number, passing over the not-run line" 1 "g3 would record a score of 79, lower than the 80 recorded when g1 shipped"
+scores "81 of 100"; ship "$nr" g3
+expect "(and ships on a score that is not lower than it)" 0 "score: 81 of 100; the last recorded was 80, when g1 shipped"
+script "$nr" check-canon.sh
+expect "an entry with a not-run score passes the canon check" 0 "PASS  every done entry is as ship-gate.sh wrote it"
+ready "$nr" g4; : > "$WORK/score.fail"; ship "$nr" g4
+expect "any other failing exit still refuses the ship" 1 "the score command fails, so g4 does not ship"
+rm -f "$WORK/score.fail"
 
 echo "-- the files layout: the last score is read from the entries' own files"
 fl="$WORK/fl"; project "$fl" "$SCORED"
