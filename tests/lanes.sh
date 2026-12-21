@@ -235,6 +235,31 @@ rm -f "$SB_LANES/captures/.git/hooks/pre-merge-commit"
   && git push -q origin HEAD:refs/heads/serial-build/lane-captures && git reset -q --hard HEAD~1) >/dev/null 2>&1
 script "$l" lane.sh captures
 check "a lane whose work went on on a fleet worker moves up to serial-build/lane-<gate> on origin" 'printf "%s" "$out" | grep -q "lane captures: moved up to serial-build/lane-captures" && [ -f "$SB_LANES/captures/src/worker.py" ]' "$out"
+# A file every ship rewrites (an index listed under "generated"): a catch-up merge that conflicts
+# only there takes the lane's side, runs its regenerate command, and commits the merge.
+(cd "$SB_LANES/captures" && SB_GATE=captures "$SHELL_UNDER_TEST" "$S/plan-draft.sh" drop captures) >/dev/null 2>&1
+mkdir -p "$l/tools"; printf 'ls src | sort > docs/tech/index.md\n' > "$l/tools/gen.sh"
+printf '%s\n' '{"version":1,"owner":{"name":"Ada"},"ledger":{"layout":"files"},"lanes":{},"red":{"test_paths":["tests/**"]},"generated":[{"path":"docs/tech/index.md","regenerate":"sh tools/gen.sh"}]}' > "$l/.claude/serial-build.json"
+(cd "$l" && sh tools/gen.sh); push "$l" "an index every ship rewrites"
+script "$l" lane.sh captures
+(cd "$SB_LANES/captures" && SB_GATE=captures "$SHELL_UNDER_TEST" "$S/plan-draft.sh" drop captures) >/dev/null 2>&1
+echo 'o = 5' > "$l/src/from_origin.py"; (cd "$l" && sh tools/gen.sh); push "$l" "origin ships, rewriting the index"
+(cd "$SB_LANES/captures" && echo 'l = 6' > src/from_lane.py && sh tools/gen.sh && git add -A && git commit -qm "the lane's work, rewriting the index")
+: > "$FAKE_LOG"
+script "$l" lane.sh captures
+check "a merge that conflicts only in a generated file takes the lane's side, rebuilds it and commits the merge" 'printf "%s" "$out" | grep -q "lane captures: the merge conflicted only in generated files (docs/tech/index.md): each was taken as the lane had it and rebuilt (sh tools/gen.sh), and the merge committed" && printf "%s" "$out" | grep -q "lane captures: merged what origin gained" && grep -qx from_origin.py "$SB_LANES/captures/docs/tech/index.md" && grep -qx from_lane.py "$SB_LANES/captures/docs/tech/index.md" && ! grep -q "<<<<<<<" "$SB_LANES/captures/docs/tech/index.md" && git -C "$SB_LANES/captures" rev-parse -q --verify "HEAD^2" >/dev/null' "$out$(cat "$SB_LANES/captures/docs/tech/index.md")"
+(cd "$SB_LANES/captures" && SB_GATE=captures "$SHELL_UNDER_TEST" "$S/plan-draft.sh" drop captures) >/dev/null 2>&1
+echo 'o = 7' > "$l/src/second.py"; echo 'x = origin2' > "$l/src/app.py"; (cd "$l" && sh tools/gen.sh); push "$l" "origin ships again, and changes a line"
+(cd "$SB_LANES/captures" && echo 'l = 8' > src/lane2.py && echo 'x = lane2' > src/app.py && sh tools/gen.sh && git add -A && git commit -qm "the lane changes the same line, and the index")
+lane_head=$(git -C "$SB_LANES/captures" rev-parse HEAD)
+: > "$FAKE_LOG"
+script "$l" lane.sh captures
+check "a conflict in a generated file and in another file stops the lane as before, naming both, undone" '[ "$code" = 1 ] && printf "%s" "$out" | grep -q "does not merge into the lane of captures (conflicts: .*docs/tech/index.md" && printf "%s" "$out" | grep -q "src/app.py" && [ -z "$(git -C "$SB_LANES/captures" status --porcelain --untracked-files=no)" ] && [ "$(git -C "$SB_LANES/captures" rev-parse HEAD)" = "$lane_head" ] && [ ! -s "$FAKE_LOG" ]' "$out"
+(cd "$SB_LANES/captures" && git reset -q --hard HEAD~1 && echo 'l = 9' > src/lane3.py && printf 'exit 1\n' > tools/gen.sh && ls src | sort > docs/tech/index.md && git add -A && git commit -qm "the lane breaks its generator, and rewrites the index")
+lane_head=$(git -C "$SB_LANES/captures" rev-parse HEAD)
+script "$l" lane.sh captures
+check "a regenerate command that fails stops the lane, naming it, and the merge is undone" '[ "$code" = 1 ] && printf "%s" "$out" | grep -q "their regenerate command failed: sh tools/gen.sh" && printf "%s" "$out" | grep -q "conflicts: docs/tech/index.md" && [ -z "$(git -C "$SB_LANES/captures" status --porcelain --untracked-files=no)" ] && [ "$(git -C "$SB_LANES/captures" rev-parse HEAD)" = "$lane_head" ]' "$out"
+(cd "$SB_LANES/captures" && git reset -q --hard HEAD~1)
 
 echo "-- lane.sh: how a lane ends"
 e="$WORK/e"; project "$e"

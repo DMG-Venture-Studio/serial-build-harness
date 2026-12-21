@@ -157,7 +157,10 @@
 # The owner reads first the changes the approved plan did not order: a new decision
 # record whose slug the plan's top block names, and open questions removed whole
 # from docs/open.md that the plan's top block names, are listed apart as ordered by
-# the plan. That split only orders the reading; both lists hold acceptance.
+# the plan, and so is an existing decision record a task of the approved plan names, filled in
+# (lines added, placeholders such as TBD replaced: the measured figure the task asked for). That split only orders the
+# reading; both lists hold acceptance. Under "autonomy.hold_review": "agent" a hold made only of
+# such task-named records is cleared with no review session (listed in hold-reviews.tsv).
 # --reviewed says the owner has read the change. The hold is recorded in the
 # repository's shared .git folder (lib.sh sb_review_hold), keyed by
 # the project's physical path, so it survives a reboot and is the same whichever
@@ -332,12 +335,15 @@ claude=${SB_CLAUDE:-claude}
 statedir=$(sb_state_dir)
 logs="$statedir/advance"
 # The hold after an unreviewed change: one line per change, "planned<TAB>name" when the
-# approved plan ordered it, else "unplanned<TAB>name" (a bare name, as 0.16.0 wrote it,
-# counts as unplanned).
+# approved plan ordered it, "task<TAB>name" when a task of the approved plan names the decision
+# record it edited (task_ordered), else "unplanned<TAB>name" (a bare name, as 0.16.0 wrote it, counts as
+# unplanned).
 hold=$(sb_review_hold)
 stamp=$(date +%Y%m%d-%H%M%S)
 TAB=$(printf '\t')
-gate=- step=- log=
+# n counts the steps this run took; a hold review the run starts with, before its first step, is
+# step 0 (its log is named with it).
+gate=- step=- log= n=0
 field() { printf '%s\n' "$state" | sed -n "s/^$1: //p" | head -n 1; }
 # notify: tells the owner, where SB_NOTIFY says how; a failure there never stops the driver.
 notify() {
@@ -461,7 +467,7 @@ hard_hold() {
 }
 # hold_lists: the held changes, those the approved plan did not order first.
 hold_lists() {
-  awk -F '\t' '{ if (NF > 1 && $1 == "planned") p = p $NF "\n"; else u = u $NF "\n" }
+  awk -F '\t' '{ if (NF > 1 && ($1 == "planned" || $1 == "task")) p = p $NF "\n"; else u = u $NF "\n" }
     END { if (u != "") printf "Not in the approved plan (read these first):\n%s", u
           if (p != "") printf "Ordered by the approved plan:\n%s", p }' "$hold"
 }
@@ -503,6 +509,43 @@ ordered() {
     *) _q=$(sb_open_slug "$1") || return 1
       [ ! -e "$1" ] && printf '%s\n' "$before" | grep -q "^$1$TAB" && names_slug "$_top" "$_q" ;;
   esac
+}
+# task_ordered NAME: a task of the plan as approved (its top block before the step: plan_before)
+# names this decision record, which the step filled in: a record (docs/decisions/*.md, not in a
+# subfolder) that was there before the step, in the commit the step started from (head_before),
+# and is still there, with every line it had then kept as it was, but a line holding a
+# placeholder (TBD, TODO, pending, to be measured, <...>), which may be replaced. A rewrite of what
+# the record decided is never such an edit: the plan orders a new record, not an edit. A task names it by its path
+# or by its slug (its file name less the date in front), as a whole word, on the task's line or
+# the lines indented under it. Filling in a figure or a line the plan asked for in a record is
+# such an edit; the owner approved it with the plan, so under "autonomy.hold_review" it is
+# cleared without a review (agent_review). Without that setting it holds acceptance for the
+# owner to read, listed with what the plan ordered.
+task_ordered() {
+  [ -n "${plan_before:-}" ] && [ -f "$1" ] || return 1
+  case "$1" in docs/decisions/*/*) return 1 ;; docs/decisions/*.md) ;; *) return 1 ;; esac
+  printf '%s\n' "$before" | grep -q "^$1$TAB" || return 1
+  printf '%s\n' "$before" | grep -q "^$1${TAB}gone$" && return 1
+  _was=$(git show "$head_before:./$1" 2>/dev/null) || return 1
+  # Only added lines and filled placeholders: every line the record had is still there as it was,
+  # but one that held a placeholder (TBD, TODO, pending, to be measured, unmeasured, <...>).
+  _lost=$(printf '%s\n' "$_was" | awk 'NF { sub(/[ \t]+$/, ""); print }' | while IFS= read -r _h; do
+    awk -v h="$_h" '{ sub(/[ \t]+$/, "") } $0 == h { f = 1; exit } END { exit !f }' "$1" && continue
+    printf '%s\n' "$_h" | grep -qiE 'TBD|TODO|pending|to be (measured|filled|recorded)|unmeasured|<[^>]+>' || printf '%s\n' "$_h"
+  done)
+  [ -z "$_lost" ] || return 1
+  _tasks=$(printf '%s\n' "$plan_before" | SB_TASK_RE=$SB_TASK_RE awk '
+    match($0, ENVIRON["SB_TASK_RE"]) { on = 1; print; next }
+    on && /^[ \t]+[^ \t]/ && $0 !~ /^[ \t]*([-*+]|[0-9]+[.)])[ \t]/ { print; next }
+    { on = 0 }')
+  [ -n "$_tasks" ] || return 1
+  if T=$_tasks P=$1 awk 'BEGIN { t = ENVIRON["T"]; p = ENVIRON["P"]
+      while ((i = index(t, p)) > 0) { a = substr(t, i - 1, 1); b = substr(t, i + length(p), 1)
+        if ((i == 1 || a !~ /[A-Za-z0-9._\/-]/) && b !~ /[A-Za-z0-9_\/-]/) exit 0
+        t = substr(t, i + length(p)) }
+      exit 1 }'; then return 0; fi
+  _s=${1##*/}; _s=$(printf '%s' "${_s%.md}" | sed 's/^[0-9]\{4\}-[0-9]\{2\}-[0-9]\{2\}-//')
+  names_slug "$_tasks" "$_s"
 }
 # progress: the commit checked out, the plan's open tasks, and the new files left untracked by
 # rule (a commit session that only left files moved the work: the ledger no longer waits on
@@ -673,6 +716,27 @@ with_standing() {
   fi
 }
 
+# hold_verdict LOG: the hold reviewer's verdict in its log, read tolerantly: a line saying "Hold
+# review" then ":" or a dash, then "clear" (or "cleared") or "owner" (or "held", "hold", "stands"),
+# in any case, with markdown emphasis, code marks, a bullet or a quote mark around it and
+# punctuation after it, anywhere in the reply. Prints "Hold review: clear" when every such line
+# clears; "Hold review: owner: <why>" when any line returns it to the owner (a reply that says both
+# is not a clearing); nothing when there is no verdict line.
+hold_verdict() {
+  [ -f "$1" ] || return 0
+  LC_ALL=C awk '
+    function judge(l,   t, r, w, why) {
+      gsub(/[*_`>"]/, "", l); gsub("\342\200\224", "-", l); gsub("\342\200\223", "-", l)
+      t = tolower(l)
+      if (!match(t, /hold[ \t]+review[ \t]*(:|-+)[ \t]*/)) return
+      r = substr(l, RSTART + RLENGTH); w = tolower(r)
+      if (w ~ /^clear(ed)?([^a-z]|$)/) { c++; return }
+      if (w ~ /^(owner|held|hold|stands)([^a-z]|$)/) { why = r; sub(/^[A-Za-z]+[ \t]*[:-]*[ \t]*/, "", why); sub(/[ \t]+$/, "", why); last = why; o++ }
+    }
+    # A reply left as one JSON line keeps its line breaks as \n: each part is a line of its own.
+    { n = split($0, part, /\\n/); for (i = 1; i <= n; i++) judge(part[i]) }
+    END { if (o) printf "Hold review: owner: %s\n", (last == "" ? "(no reason given)" : last); else if (c) print "Hold review: clear" }' "$1"
+}
 # agent_review: under "autonomy": {"hold_review": "agent"}, the hold is cleared without the owner
 # when a session that runs the adversarial-reviewer agent on the held change ends "Hold review:
 # clear" (its verdict Approve as is, or Fold and approve with the fold committed). It ends "Hold
@@ -680,10 +744,21 @@ with_standing() {
 # standing approvals, destroys what cannot be put back, touches a floor or an Owner only
 # question, or adds a noun, adapter, surface or external the project does not have; the hold
 # then stands for the owner, as without the setting. A hold naming the red lane's record, a
-# recorded answer or a Taken line is never cleared this way. Status 0 when the hold is cleared.
+# recorded answer or a Taken line is never cleared this way. A hold whose every change is a
+# decision record a task of the approved plan names, filled in (task_ordered), is cleared
+# with no review session. The verdict is read tolerantly (hold_verdict). Status 0 when the hold
+# is cleared.
 agent_review() {
   [ -f "$hold" ] && [ -z "$dry" ] && [ -z "$SB_NEXT" ] || return 1
   [ "$(_sb_auto hold_review)" = agent ] || return 1
+  # Every change held is one a task of the approved plan ordered (task_ordered): the owner approved
+  # it with the plan, so no review runs, and the clearing is listed with why.
+  if awk -F '\t' 'NF && !(NF > 1 && $1 == "task") { exit 1 }' "$hold"; then
+    mkdir -p "$logs" && printf '%s\t%s\t%s\t%s\n' "$(sb_today)" "${gate:--}" "$(hold_line)" "no review: every change held is a decision record a task of the approved plan names, filled in" >> "$logs/hold-reviews.tsv"
+    printf 'advance: the hold is cleared with no review: every change held is a decision record a task of the approved plan names, filled in (listed in %s):\n%s\n' "$logs/hold-reviews.tsv" "$(hold_lists)"
+    rm -f "$hold" "$hold.base"
+    return 0
+  fi
   if grep -q "red lane\|recorded answer\|Taken line" "$hold"; then
     printf 'advance: the hold names the red lane'"'"'s record or a recorded answer, which only the owner clears, so autonomy.hold_review does not apply.\n'; return 1
   fi
@@ -705,12 +780,12 @@ agent_review() {
   [ -z "$_rs" ] || _reasons=" Also return it to the owner when the change loosens, weakens, narrows or removes any rule, check, list or test that serves one of the reasons this project names as the owner's alone: $(printf '%s\n' "$_rs" | awk 'NF { printf "%s(%d) %s", (n++ ? "; " : ""), n, $0 }'). Loosening one of these is the owner's call even where the rule is no floor."
   run_step "$SB_ROOT" "Hold review for gate $gate. A driver session changed what only the owner decides, and this project lets an adversarial review clear it instead of the owner (\"autonomy\": {\"hold_review\": \"agent\"}). The changes held:
 $(hold_lists)
-See them with: git diff $_base -- $_paths (and git diff for what is uncommitted). Run the serial-build adversarial-reviewer agent on that change, as a plan reviewer would, against the approved plan and the project's CLAUDE.md and rules, asking it for its Verdict line. If the verdict is Fold and approve, make the fold and commit it. Then end your reply with exactly one line, the last: 'Hold review: clear' when the verdict is Approve as is, or Fold and approve with the fold committed; or 'Hold review: owner: <why>' when the verdict is Fold and review again, or when the change spends beyond the standing approvals, deletes or overwrites something that cannot be put back, $_floor.$_reasons"; _rc=$?
-  _said=$(grep -o "Hold review: [a-z]*[^\"]*" "$log" 2>/dev/null | tail -n 1) _rlog=$log
+See them with: git diff $_base -- $_paths (and git diff for what is uncommitted). Run the serial-build adversarial-reviewer agent on that change, as a plan reviewer would, against the approved plan and the project's CLAUDE.md and rules, asking it for its Verdict line. If the verdict is Fold and approve, make the fold and commit it. Then end your reply with exactly one line, the last, written plainly with no markdown around it: 'Hold review: clear' when the verdict is Approve as is, or Fold and approve with the fold committed; or 'Hold review: owner: <why>' when the verdict is Fold and review again, or when the change spends beyond the standing approvals, deletes or overwrites something that cannot be put back, $_floor.$_reasons"; _rc=$?
+  _said=$(hold_verdict "$log") _rlog=$log
   [ -z "$timed_out" ] || _rc=1
   step=$_step gate=$_gate log=$_log timed_out=$_to
   case "$_rc:$_said" in
-    "0:Hold review: clear"*)
+    "0:Hold review: clear")
       mkdir -p "$logs" && printf '%s\t%s\t%s\t%s\n' "$(sb_today)" "${gate:--}" "$(hold_line)" "$_rlog" >> "$logs/hold-reviews.tsv"
       rm -f "$hold" "$hold.base"
       printf 'advance: the adversarial reviewer cleared the hold; the owner was not asked (its log: %s; every clearing is listed in %s).\n' "$_rlog" "$logs/hold-reviews.tsv"
@@ -942,7 +1017,9 @@ $proofs_note}")
     if [ -n "$held_only" ]; then decided=$(owner_changes "$before" "$(held_state)"); else decided=$(owner_changes "$before" "$(owner_state)"); fi
     if [ -n "$decided" ]; then
       mkdir -p "${hold%/*}" 2>/dev/null
-      # Each change is held as one of three kinds: hard (stops everything), unplanned, or planned
+      # Each change is held as one of four kinds: hard (stops everything), unplanned, planned, or
+      # task (a decision record a task of the approved plan names, filled in; under
+      # hold_review it needs no review)
       # (both hold only acceptance). A build's or commit's change to the plan's top block is judged
       # by what it did: only what plan_hard names is hard. Added to any hold already standing,
       # where the stronger kind of a change wins.
@@ -957,9 +1034,10 @@ $proofs_note}")
             if [ -n "$_w" ]; then printf 'hard\t%s (%s)\n' "$(sb_plan_file)" "$_w"; else printf 'unplanned\t%s\n' "$PLAN_SOFT"; fi
           elif sb_auto_held "$_n"; then printf 'hard\t%s (the project'"'"'s "autonomy.hold" names it: only the owner changes it, and nothing runs or ships past a change to it)\n' "$_n"
           elif ordered "$_n"; then printf 'planned\t%s\n' "$_n"
+          elif task_ordered "$_n"; then printf 'task\t%s\n' "$_n"
           else printf 'unplanned\t%s\n' "$_n"; fi
         done
-      } | awk -F '\t' 'function rank(k) { return k == "hard" ? 3 : k == "planned" ? 1 : 2 }
+      } | awk -F '\t' 'function rank(k) { return k == "hard" ? 3 : k == "planned" ? 1 : k == "task" ? 0 : 2 }
           { k = NF > 1 ? $1 : "unplanned" }
           !($NF in kind) { at[++c] = $NF; kind[$NF] = k } rank(k) > rank(kind[$NF]) { kind[$NF] = k }
           END { for (i = 1; i <= c; i++) printf "%s\t%s\n", kind[at[i]], at[i] }' > "$hold.sb-tmp" && mv "$hold.sb-tmp" "$hold"
