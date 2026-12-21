@@ -191,7 +191,7 @@ case "$mode" in park|answer|mark-brief|mark-agent-demo|drift)
       _which="$(printf '%s\n' "${_asked:-$_inflight}" | sed '/^$/d' | tr '\n' ' ' | sed 's/ $//; s/ /, /g')"
       _how="SB_GATE=<gate> sh \"$SB_PLUGIN/scripts/next-step.sh\" $mode"
       if [ -n "${SB_GATE:-}" ]; then
-        printf 'next-step: SB_GATE names %s, which is not in flight here (no docs/plan/%s.md); the gates in flight are: %s. Name one: %s\n' "$SB_GATE" "$SB_GATE" "$_which" "$_how" >&2
+        printf 'next-step: SB_GATE names %s, which is not in flight here (no %s); the gates in flight are: %s. Name one: %s\n' "$SB_GATE" "$(sb_plan_file "$SB_GATE")" "$_which" "$_how" >&2
       elif [ -n "$_asked" ]; then
         printf 'next-step: several gates in flight have a parked question (%s), so say whose answer this is: %s\n' "$_which" "$_how" >&2
       elif [ "$mode" = answer ]; then
