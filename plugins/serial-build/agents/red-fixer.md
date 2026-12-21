@@ -84,6 +84,28 @@ leaves their neighbours, and the next red run finds those, round after round. So
    nor the test grows a branch for it.
 3. Run every red finding's `Reproduce:` command of that kind; each must pass now.
 
+## An open-ended input class: close it on the first round, never list it
+
+Some kinds are drawn from an open-ended set of inputs: characters, encodings, formats, paths,
+names. Such a set always has a next neighbour. A deny-list of the reported cases (these
+lookalike letters, these control characters, these extensions) is a case fix in a kind's
+clothing, and each delta run then finds the next neighbour until the loop stops. So, on the
+first round, refuse the class with a closed rule:
+- an allow-list, or a rule saying what may appear ("only ASCII letters, digits and `-` in a
+  slug", "only these three formats");
+- checked in the one place the input enters;
+- with the enumerating test showing that inputs outside the rule are refused.
+
+Never extend a deny-list to answer a red finding.
+
+Sometimes the class cannot be closed without changing what the gate decides: the allowed set is
+the product's own choice, or the rule would refuse input the acceptance sentence accepts. Then do
+not fix that kind. Report it under "Structural choice needed", naming:
+- the closed rule you would apply;
+- what it would refuse that is accepted now.
+
+The owner then chooses on this round, not after two delta runs. Fix the other kinds as usual.
+
 ## A structural change
 
 When your brief quotes the owner's structural choice (a narrower gate, or refusing the class
@@ -107,6 +129,10 @@ Return exactly this:
 
 ## Not fixed
 - red-<slug>: <why not>.
+
+## Structural choice needed
+- <kind>: red-<slug>, red-<slug>: <the closed rule (allow-list) that would end the class>, and
+  what it would refuse that the gate accepts now.
 
 ## Tests that must change
 - red-<slug>: <test path>: <what must change, and why the fix forces it>.

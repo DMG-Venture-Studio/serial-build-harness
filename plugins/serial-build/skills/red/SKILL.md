@@ -66,6 +66,11 @@ and tell the owner: "next: `/clear`, then `/serial-build:red`".
   something a user depends on fail or hang. How a failure is worded for whoever operates the
   product, a traceback where a one-line refusal was meant included, is listed for intake and is
   never a finding. The project's threat model adds to that rule or narrows it.
+- A failure that needs the project's own authors to disguise something on purpose is listed for
+  intake, never a finding, unless the threat model names it in scope. Examples are a lookalike
+  letter or an invisible or control character, written into the project's own source or text to
+  slip past a check. The same holds with no threat model. A lookalike in input the product is
+  given from outside still counts.
 - `docs/plan.md` exists and names the gate. The red lane attacks the active gate only.
 - The gate's work is committed. The breaker works in a clone cut from the last commit, so
   uncommitted work would go unattacked; the snapshot below refuses until it is committed.
@@ -354,7 +359,12 @@ holding only file paths and verdicts, never the code, and every agent it launche
    be handled, with one table-driven test that enumerates the class (for a write that can be cut
    short: every step it can stop after, times every entry point that starts it), not one patch
    and one test per reported case. It does not fix how a failure is worded: that was never a
-   finding. Point fixes are what kept a measured gate looping for three rounds; the class fix
+   finding. A kind drawn from an open-ended input set (characters, encodings, formats, paths) is
+   closed on this first round with an allow-list or a closed rule, never a longer deny-list. When
+   it cannot be closed without changing what the gate decides, the fixer leaves that kind and
+   reports it under "Structural choice needed".
+   Before the change, a deny-list of lookalike letters met a new script at each delta run until
+   the STOP. Point fixes are what kept a measured gate looping for three rounds; the class fix
    took fourteen minutes and closed five findings.
 2. **Read its report.** "Looks wrong" items go to the owner (below); one it marks "wording only"
    is demoted on the owner's word and filed through `/serial-build:intake`. "Tests that must
@@ -362,6 +372,9 @@ holding only file paths and verdicts, never the code, and every agent it launche
    owner: a shipped gate's red test is an ordinary test, and the fixer's commit already carries
    the change; name each in the report. "Shipped tests that must change" (a proof a done entry
    still lists that the fix cannot keep passing) go to the owner as the shipped-gate case (below).
+   "Structural choice needed" goes to the owner now, as the one-line choice of step 4 (the
+   closed rule it names, as a structural change, or accepting the risk), without waiting for the
+   STOP. On their structural choice, step 5 applies to that kind.
    Then run `red-status.sh`: every finding it reports fixed must read RESOLVED.
 3. **Delta run.** Back to step 2, briefed with `red-brief.sh --delta` and filed with
    `red-file.sh --delta`. It is regressions only: what the fixes made newly possible, and cases

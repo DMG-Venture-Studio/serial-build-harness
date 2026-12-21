@@ -79,6 +79,17 @@ that skipped the hooks), is not a finding either. Write no test for it, list it 
 intake, not findings" naming the setup it needs, and move on: it is never filed as a red finding,
 and a test for it would be refused at filing.
 
+Deception by the project's own authors is not a finding either, unless the threat model names it
+in scope. This covers a failure that needs someone writing the project's own source, config or
+text to disguise something on purpose, such as:
+- a lookalike letter from another script;
+- an invisible character or a control character, chosen to slip past a check.
+
+With no threat model declared, the same holds. Write no test for it, and list it under "For
+intake, not findings", naming the disguise it needs. Input the product is given from outside
+(from a user, a source it reads, an upload) is not this case: a lookalike there counts as any
+other wrong answer does.
+
 ## How to attack
 
 Work through the "Tried to break" list you were given first, then go beyond it:
@@ -140,7 +151,7 @@ words for every case of one kind, so the builder fixes each kind once.
   Seen: <the failing output's key line>.
 
 ## For intake, not findings
-- <how a failure is worded for the operator (a traceback where a refusal was meant, an unhelpful message), a failure that needs a setup outside the threat model (name the setup), or anything outside this gate>.
+- <how a failure is worded for the operator (a traceback where a refusal was meant, an unhelpful message), a failure that needs a setup outside the threat model (name the setup), a disguise only the project's own authors could write (name it), or anything outside this gate>.
 
 ## Attempts that found nothing
 - [T<n>] <attack>: <what you ran>, <what happened>.

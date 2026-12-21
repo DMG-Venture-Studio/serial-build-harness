@@ -15,7 +15,8 @@
 # next run does not repair, a failing or hanging read someone depends on, and
 # never how a failure is worded; then the project's threat model, the
 # "threat_model" section copied in, which adds to or narrows it, or, with none
-# declared, the setups any reviewer would call contrived); the attack order
+# declared, the setups any reviewer would call contrived; and, either way, a disguise only the
+# project's own authors could write, unless the threat model names it); the attack order
 # (the surface the demo and acceptance sentence depend on first, the plan's
 # Supporting items after); the "Tried to break" minimum; the run's mode (full,
 # delta, or partial) and lane; the test paths and single-file test command; the
@@ -169,6 +170,8 @@ form=$(awk '/^## Output/ { on = 1; next } on && /^```/ { fence = !fence } on && 
   else
     echo "This project declares no threat model. A failure that needs a setup you would yourself call contrived (non-default git config, hand-built git objects, a filesystem nobody here uses, an interpreter build missing standard modules, a commit that skipped the hooks) is not a finding: write no test for it, and list it under \"## For intake, not findings\" with the setup it needs. It is never filed as a red finding."
   fi
+  echo
+  echo "Deception by the project's own authors is not a finding$([ -z "$tmt" ] || echo ", unless the threat model above names it in scope"): a failure that needs someone writing the project's own source, config or text to disguise something on purpose (a lookalike letter from another script, an invisible or control character chosen to slip past a check). Write no test for it, and list it under \"## For intake, not findings\" naming the disguise it needs. Input the product is given from outside (a user's, a source it reads, an upload) is not this case: a lookalike there counts as any other wrong answer does."
   echo
   echo "## Attack order"
   echo
