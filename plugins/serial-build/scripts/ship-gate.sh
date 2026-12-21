@@ -63,7 +63,11 @@
 #     number is lower than the one in the newest done entry that carries a score, the
 #     ship is refused and nothing is written, unless --lower-score gives the owner's
 #     own words allowing this lower score, which the entry then quotes. A command
-#     that fails, or prints no number, refuses the ship too. With no command
+#     that fails, or prints no number, refuses the ship too. A command that exits 77
+#     did not run the score here (the service it reaches cannot be reached from this
+#     machine, say): the ship goes on, the entry records "Score: not run (<the last
+#     line it printed>)", and that line is never compared with, nor the score a later
+#     ship is compared with: the newest numeric Score: line is. With no command
 #     configured none of this happens: no command runs, no line is written, and no
 #     earlier score is compared with.
 #
@@ -614,19 +618,31 @@ esac
 scoreline=
 scmd=$(sb_get "$SB_CFG" score.command 2>/dev/null) || scmd=
 if [ -n "$scmd" ]; then
-  if ! (SB_SCORE_GATE=$slug sh -c "$scmd") > "$out" 2> "$out.err" < /dev/null; then
-    { tail -n 20 "$out"; tail -n 20 "$out.err"; } >&2
-    refuse "the score command fails, so $slug does not ship: a project that scores each ship records a score with every one. The command (\"score.command\" in .claude/serial-build.json): $scmd"
-  fi
+  (SB_SCORE_GATE=$slug sh -c "$scmd") > "$out" 2> "$out.err" < /dev/null; src=$?
   said=$(awk 'NF { l = $0 } END { print l }' "$out")
+fi
+if [ -n "$scmd" ] && [ "$src" = 77 ]; then
+  # Exit 77: the score was not run here (a test runner's "skipped"). The ship goes on with a
+  # Score: line saying so, which no later ship compares with.
+  [ -n "$said" ] || said=$(awk 'NF { l = $0 } END { print l }' "$out.err")
+  said=$(printf '%s' "${said:-exit 77}" | tr -d '"()' | sed 's/^[ 	]*//; s/[ 	]*$//')
+  scoreline="Score: not run ($said)"
+  echo "score: not run: $said"
+  [ -z "$lower" ] || echo "score: it was not run, so there is no lower score to allow: the owner's words allowing one were not needed and are not recorded"
+elif [ -n "$scmd" ]; then
+  if [ "$src" != 0 ]; then
+    { tail -n 20 "$out"; tail -n 20 "$out.err"; } >&2
+    refuse "the score command fails, so $slug does not ship: a project that scores each ship records a score with every one (exit 77 alone says it was not run here, and the ship goes on). The command (\"score.command\" in .claude/serial-build.json): $scmd"
+  fi
   score=$(printf '%s\n' "$said" | awk '{ print $1 }')
   if ! printf '%s\n' "$score" | grep -Eq '^-?[0-9]+(\.[0-9]+)?$'; then
     { tail -n 20 "$out"; tail -n 20 "$out.err"; } >&2
     refuse "the score command printed no score, so $slug does not ship: the last line it prints must open with a number (\"87.5\", or \"87.5 of 100 places answered\"), and it printed \"$said\". The command: $scmd"
   fi
   note=$(printf '%s\n' "$said" | sed 's/^[^ 	]*[ 	]*//' | tr -d '"')
-  # The newest done entry that carries a score, and the gate it belongs to.
-  prev=$([ -f "$donev" ] && awk '/^## / { g = substr($0, 4) } /^Score: / { s = $2; at = g } END { if (s != "") print s "\t" at }' "$donev")
+  # The newest done entry that carries a score, and the gate it belongs to: a "Score: not run"
+  # line is no score, so it is passed over.
+  prev=$([ -f "$donev" ] && awk '/^## / { g = substr($0, 4) } /^Score: -?[0-9]/ { s = $2; at = g } END { if (s != "") print s "\t" at }' "$donev")
   pscore=${prev%%"$TAB"*} pgate=${prev#*"$TAB"}
   scoreline="Score: $score${note:+ $note}"
   if [ -z "$prev" ]; then
