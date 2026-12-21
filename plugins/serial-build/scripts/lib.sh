@@ -1435,8 +1435,28 @@ sb_red_gate_product() {
     sb_red_outside "$1" own; } | sed '/^$/d'
 }
 
-# sb_red_moved COMMIT: the product files that differ now (committed or not) from COMMIT.
-sb_red_moved() { { sb_tracked_changes "$1" | sb_product_files; sb_red_outside "$1" now; } | sed '/^$/d'; }
+# sb_own_tracked COMMIT: the tracked files of the project the gate itself changed since COMMIT, one
+# per line from SB_ROOT: what its own first-parent commits changed (sb_own_changes: a catch-up
+# merge of another branch, origin/main say, counts only for what it changed against every parent,
+# its conflict resolutions), with every tracked file edited and not committed. Another gate's
+# work a merge brought in is not the gate's: it was attacked in that gate's own lane, so it never
+# makes a red run of this one partial or due. When COMMIT is not an ancestor of HEAD (a rebased
+# lane), what differs from it now, as sb_tracked_changes.
+sb_own_tracked() {
+  if ! git -C "$SB_ROOT" merge-base --is-ancestor "$1" HEAD 2>/dev/null; then sb_tracked_changes "$1"; return 0; fi
+  { (cd "$SB_ROOT" && sb_own_changes "$1") | grep -v '^MERGED	' | cut -f 2; sb_tracked_changes HEAD; } |
+    sed '/^$/d' | sb_drop_local | LC_ALL=C sort -u
+}
+
+# sb_red_moved COMMIT: the product files the gate's own changes moved since COMMIT, committed or
+# not (sb_own_tracked): a merge that brought in only other gates' files moves nothing.
+sb_red_moved() {
+  if git -C "$SB_ROOT" merge-base --is-ancestor "$1" HEAD 2>/dev/null; then
+    { sb_own_tracked "$1" | sb_product_files; sb_red_outside "$1" own; sb_red_outside HEAD now; } | sed '/^$/d' | LC_ALL=C sort -u
+  else
+    { sb_tracked_changes "$1" | sb_product_files; sb_red_outside "$1" now; } | sed '/^$/d'
+  fi
+}
 
 # sb_red_outside COMMIT own|now: the files outside the project folder that "red.outside_paths"
 # names (patterns relative to the project, such as "../.railway/**": a deploy definition at the
@@ -1456,9 +1476,11 @@ sb_red_outside() {
   printf '%s\n' "$_sb_ol" | sed '/^$/d' | sed "s|^|$_sb_up|" | sb_filter "$SB_CFG" red.outside_paths
 }
 
-# sb_red_delta_due COMMIT: the product files that differ now from COMMIT under red.delta_paths, the
-# shared code whose change a delta run is due for; nothing when the config has no red.delta_paths.
+# sb_red_delta_due COMMIT: the product files under red.delta_paths, the shared code whose change a
+# delta run is due for, that the gate's own changes moved since COMMIT (sb_own_tracked: the fixes
+# are the gate's own commits; another gate's change to shared code a merge brought in was attacked
+# in its own lane); nothing when the config has no red.delta_paths.
 sb_red_delta_due() {
   sb_get "$SB_CFG" red.delta_paths.# >/dev/null 2>&1 || return 0
-  sb_tracked_changes "$1" | sb_product_files | sb_filter "$SB_CFG" red.delta_paths
+  sb_own_tracked "$1" | sb_product_files | sb_filter "$SB_CFG" red.delta_paths
 }

@@ -5,7 +5,9 @@
 # brief. The breaker may still read anything; the pack only saves it the search.
 #
 #   - the gate, and the command that runs one test file (red.test_command);
-#   - every file changed since the plan was committed, with its change count;
+#   - every file the gate itself changed since the plan was committed, with its change count:
+#     its own first-parent commits (lib.sh, sb_own_changes), so what a catch-up merge of
+#     another branch (origin/main) brought in is counted, not listed: it is not the gate's;
 #   - the full text of the changed source files in the lane's slice (the lane's
 #     "paths" in red.lanes; every changed file outside the test paths and docs/
 #     when the lane names none or no lane is given);
@@ -63,13 +65,20 @@ tc=$(sb_get "$SB_CFG" red.test_command) || tc=
 printf '## Run one test file\n\n'
 if [ -n "$tc" ]; then printf '    %s\n\n' "$tc"; else printf 'No red.test_command is configured; use the test commands in CLAUDE.md.\n\n'; fi
 
-changed=$(git diff --name-only --relative "$since" HEAD -- . 2>/dev/null | LC_ALL=C sort)
-printf '## Files changed since the plan was committed\n\n'
+# The gate's own changes only: another gate's files a catch-up merge brought in were attacked in
+# that gate's lane, and are not this breaker's target.
+own=$(sb_own_changes "$since" 2>/dev/null) || own=$(git diff --name-status --no-renames --relative "$since" HEAD -- . 2>/dev/null)
+changed=$(printf '%s\n' "$own" | grep -v '^MERGED	' | cut -f 2 | sed '/^$/d' | LC_ALL=C sort)
+merged=$(printf '%s\n' "$own" | sed -n 's/^MERGED	//p')
+printf '## Files the gate changed since the plan was committed\n\n'
 if [ -n "$changed" ]; then
-  git diff --numstat --relative "$since" HEAD -- . | awk -F '\t' '{ printf "- %s (+%s -%s)\n", $3, $1, $2 }'
+  git diff --numstat --no-renames --relative "$since" HEAD -- . | SB_OWN=$changed awk -F '\t' '
+    BEGIN { n = split(ENVIRON["SB_OWN"], o, "\n"); for (i = 1; i <= n; i++) own[o[i]] = 1 }
+    ($3 in own) { printf "- %s (+%s -%s)\n", $3, $1, $2 }'
 else
   echo "- none"
 fi
+[ -z "$merged" ] || printf '\n%s more file(s) differ only through what a merge brought in from another branch: other gates'"'"' work, attacked in their own lanes, and not listed here.\n' "$merged"
 echo
 
 tests=$(printf '%s\n' "$changed" | sb_filter "$SB_CFG" red.test_paths)
