@@ -19,7 +19,7 @@ if ! cfg=$(sb_flatten < "$file" 2>&1); then
   exit 1
 fi
 
-known="version enabled hooks driver owner inbox generated checks red threat_model standing release ledger short_lane score lanes autonomy review reviews proofs"
+known="version enabled hooks driver owner inbox generated checks red threat_model standing release ledger short_lane score lanes autonomy review proofs"
 for key in $(printf '%s\n' "$cfg" | cut -f 1 | cut -d . -f 1 | sort -u); do
   case " $known " in *" $key "*) ;; *) warn "unknown key \"$key\" is ignored" ;; esac
 done
@@ -415,22 +415,19 @@ case "$_rr" in
   *) say "review.reviewers: a plan draft's first pass runs as $_rr reviewer(s) at once, each with its share of the attack questions (3 when unset); later passes review only what the fold changed" ;;
 esac
 for k in $(printf '%s\n' "$cfg" | sed -n 's/^review\.\([A-Za-z_]*\).*/\1/p' | sort -u); do
-  case "$k" in passes|reviewers) ;; *) err "\"review\" has an unknown key \"$k\" (passes, reviewers)" ;; esac
+  case "$k" in passes|reviewers|sized) ;; *) err "\"review\" has an unknown key \"$k\" (passes, reviewers, sized)" ;; esac
 done
-# Reviews sized to the change: "reviews".
-for k in $(printf '%s\n' "$cfg" | sed -n 's/^reviews\.\([A-Za-z_]*\).*/\1/p' | sort -u); do
-  case "$k" in sized) ;; *) err "\"reviews\" has an unknown key \"$k\" (sized)" ;; esac
-done
-_rz=$(sb_get "$cfg" reviews.sized 2>/dev/null) || _rz=
+# Reviews sized to the change: "review.sized".
+_rz=$(sb_get "$cfg" review.sized 2>/dev/null) || _rz=
 case "$_rz" in
   ''|false) ;;
-  true) say "reviews.sized: a review is sized to the change: under autonomy.hold_review a build's change to its own plan that keeps the plan's structure (the acceptance, Demo by, each task's text, the proof, the attack list, Depends on, Decided, Covers, Lane and every recorded answer) is cleared with no hold review, listed in hold-reviews.tsv (without autonomy.hold_review the owner still reads it)" ;;
-  *) err "\"reviews.sized\" is \"$_rz\": true or false" ;;
+  true) say "review.sized: a review is sized to the change: under autonomy.hold_review a build's change to its own plan that keeps the plan's structure (the acceptance, Demo by, each task's text, the proof, the attack list, Depends on, Decided, Covers, Lane and every recorded answer) is cleared with no hold review, listed in hold-reviews.tsv (without autonomy.hold_review the owner still reads it)" ;;
+  *) err "\"review.sized\" is \"$_rz\": true or false" ;;
 esac
 # What the owner settled for every gate: "autonomy".
 if printf '%s\n' "$cfg" | grep -q '^autonomy\.'; then
   for k in $(printf '%s\n' "$cfg" | sed -n 's/^autonomy\.\([A-Za-z_]*\).*/\1/p' | sort -u); do
-    case "$k" in plans|demos|hold|hold_review|owner_reasons|floor_changes) ;; *) err "\"autonomy\" has an unknown key \"$k\" (plans, demos, hold, hold_review, owner_reasons, floor_changes)" ;; esac
+    case "$k" in plans|demos|hold|hold_review|owner_reasons|floor_changes|hold_new_records) ;; *) err "\"autonomy\" has an unknown key \"$k\" (plans, demos, hold, hold_review, owner_reasons, floor_changes, hold_new_records)" ;; esac
   done
   _ap=$(sb_get "$cfg" autonomy.plans 2>/dev/null) || _ap=
   _ah=$(_i=0 _n=$(sb_count "$cfg" autonomy.hold); while [ "$_i" -lt "$_n" ]; do sb_get "$cfg" "autonomy.hold.$_i"; _i=$((_i + 1)); done | tr '\n' ' ' | sed 's/ $//')
@@ -442,6 +439,12 @@ if printf '%s\n' "$cfg" | grep -q '^autonomy\.'; then
     '') ;;
     agent) say "autonomy.hold_review: a driver session's change to what only the owner decides is put to the adversarial reviewer, which clears the hold on Approve as is or a committed Fold and approve; it still stops for the owner on spend, an irreversible deletion, a floor or Owner only question, a new noun, adapter, surface or external, or a loosened rule, check or list that limits what the product may do, say or collect (and any that serves autonomy.owner_reasons), and never clears a change to the red lane's record or a recorded answer. Every clearing is listed in the driver's hold-reviews.tsv" ;;
     *) err "\"autonomy.hold_review\" is \"$_ar\": \"agent\", or leave it out (the owner reads a held change and clears it with --reviewed)" ;;
+  esac
+  _an=$(sb_get "$cfg" autonomy.hold_new_records 2>/dev/null) || _an=
+  case "$_an" in
+    ''|true) ;;
+    false) say "autonomy.hold_new_records: false, so a new decision record a task of the approved plan names (by path or slug) is cleared with no hold review under autonomy.hold_review, listed in hold-reviews.tsv; a new record no task names still holds" ;;
+    *) err "\"autonomy.hold_new_records\" is \"$_an\": true or false (true when unset: every new decision record holds)" ;;
   esac
   _af=$(sb_get "$cfg" autonomy.floor_changes 2>/dev/null) || _af=
   case "$_af" in

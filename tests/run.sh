@@ -1605,6 +1605,16 @@ case "${FAKE_MODE:-}:$prompt" in
     awk '/^## / { skip = ($0 == "## guest-greeting") } !skip' docs/open.md > o.tmp && mv o.tmp docs/open.md
     [ "$FAKE_MODE" = planrecord ] && sed 's/^Builds: a greeting\.$/Builds: a greeting, guests included./' docs/roadmap.md > r.tmp && mv r.tmp docs/roadmap.md
     git add -A && git commit -qm "build, recording the decision the plan orders"; exit 0 ;;
+  newrecord:*"unticked tasks"*)
+    # A build that adds a decision record, with the source it quotes.
+    awk '!d && /^- \[ \]/ && !/serial-build:red/ { sub(/\[ \]/, "[x]"); d = 1 } { print }' docs/plan.md > p.tmp && mv p.tmp docs/plan.md
+    printf '# cost\n\nDate: 2026-10-02\n\n## Decided\n\n- A greeting costs 3 ms.\n' > docs/decisions/2026-10-02-cost.md
+    printf '# Source: the timing run, verbatim\n\n3 ms\n' > docs/decisions/sources/cost-2026-10-02.md
+    git add -A && git commit -qm "one task, and a new record of its cost"; exit 0 ;;
+  newsource:*"unticked tasks"*)
+    awk '!d && /^- \[ \]/ && !/serial-build:red/ { sub(/\[ \]/, "[x]"); d = 1 } { print }' docs/plan.md > p.tmp && mv p.tmp docs/plan.md
+    printf '# Source: the timing run, verbatim\n\n3 ms\n' > docs/decisions/sources/timing-2026-10-02.md
+    git add -A && git commit -qm "one task, and a source"; exit 0 ;;
   planfigure:*"unticked tasks"*)
     # A build writing the gate's record in its own plan: a task ticked and a measured figure added,
     # every line of the plan's structure kept.
@@ -2278,30 +2288,58 @@ check "a task naming the record by its slug orders it too" 'printf "%s" "$out" |
 rc4="$WORK/rc4"; rec_project "$rc4" "Refuse an empty name, and fill in the measured cost in docs/decisions/2026-10-01-cost.md."
 export FAKE_MODE=rewriterecord; drive "$rc4" --max-steps 2; unset FAKE_MODE
 check "a task-named record whose decision line was rewritten, not only filled in, still goes to the hold review" 'printf "%s" "$out" | grep -q "the hold is put to the adversarial reviewer" && ! printf "%s" "$out" | grep -q "cleared with no review"' "$out"
-# sized_project DIR [sized]: hold_review on, and with "sized", "reviews": {"sized": true} too.
+# sized_project DIR [sized]: hold_review on, and with "sized", "review": {"sized": true} too.
 sized_project() {
   ah_project "$1" ',"hold_review":"agent"'
   if [ -n "${2:-}" ]; then
-    sed 's|"red":|"reviews":{"sized":true},"red":|' "$1/.claude/serial-build.json" > "$1/c.tmp" && mv "$1/c.tmp" "$1/.claude/serial-build.json"
+    sed 's|"red":|"review":{"sized":true},"red":|' "$1/.claude/serial-build.json" > "$1/c.tmp" && mv "$1/c.tmp" "$1/.claude/serial-build.json"
     commit "$1" "reviews sized"; : > "$FAKE_LOG"
   fi
 }
 sz1="$WORK/sz1"; sized_project "$sz1" sized
 export FAKE_MODE=planfigure; drive "$sz1" --max-steps 2; unset FAKE_MODE
-check "under reviews.sized, a build that only writes the gate's record into its plan is cleared with no hold review" 'printf "%s" "$out" | grep -q "the hold is cleared with no review: every change held is the gate.s own record in its plan, its structure kept (reviews.sized)" && ! grep -q "^-p Hold review" "$FAKE_LOG" && ! printf "%s" "$out" | grep -q "held for the owner"' "$out$(cat "$FAKE_LOG")"
+check "under review.sized, a build that only writes the gate's record into its plan is cleared with no hold review" 'printf "%s" "$out" | grep -q "the hold is cleared with no review: every change held is the gate.s own record in its plan, its structure kept (review.sized)" && ! grep -q "^-p Hold review" "$FAKE_LOG" && ! printf "%s" "$out" | grep -q "held for the owner"' "$out$(cat "$FAKE_LOG")"
 tsv=$(printf '%s\n' "$out" | sed -n 's/.*(listed in \(.*hold-reviews\.tsv\)).*/\1/p' | head -n 1)
-check "(and the clearing is listed in hold-reviews.tsv)" '[ -n "$tsv" ] && tail -n 1 "$tsv" | grep -q "reviews.sized"' "$tsv"
+check "(and the clearing is listed in hold-reviews.tsv)" '[ -n "$tsv" ] && tail -n 1 "$tsv" | grep -q "review.sized"' "$tsv"
 sz2="$WORK/sz2"; sized_project "$sz2" sized
 export FAKE_MODE=planmeans; drive "$sz2" --max-steps 2; unset FAKE_MODE
-check "under reviews.sized, a task reworded or added, or a proof replaced, is not cleared without a review: it is held for the owner" 'printf "%s" "$out" | grep -q "held for the owner" && printf "%s\n" "$out" | grep -A1 "^Not in the approved plan" | grep -q "^docs/plan.md, its top block" && ! printf "%s" "$out" | grep -q "cleared with no review"' "$out"
+check "under review.sized, a task reworded or added, or a proof replaced, is not cleared without a review: it is held for the owner" 'printf "%s" "$out" | grep -q "held for the owner" && printf "%s\n" "$out" | grep -A1 "^Not in the approved plan" | grep -q "^docs/plan.md, its top block" && ! printf "%s" "$out" | grep -q "cleared with no review"' "$out"
 sz3="$WORK/sz3"; sized_project "$sz3"
 export FAKE_MODE=planfigure; drive "$sz3" --max-steps 2; unset FAKE_MODE
-check "without reviews.sized, the same record line is not cleared without a review: it is held for the owner, as before" 'printf "%s" "$out" | grep -q "held for the owner" && ! printf "%s" "$out" | grep -q "cleared with no review"' "$out"
-printf '{"version":1,"owner":{"name":"Ada"},"reviews":{"sized":"yes"},"red":{"test_paths":["tests/**"]}}\n' > "$WORK/rz-bad.json"
+check "without review.sized, the same record line is not cleared without a review: it is held for the owner, as before" 'printf "%s" "$out" | grep -q "held for the owner" && ! printf "%s" "$out" | grep -q "cleared with no review"' "$out"
+printf '{"version":1,"owner":{"name":"Ada"},"review":{"sized":"yes"},"red":{"test_paths":["tests/**"]}}\n' > "$WORK/rz-bad.json"
 script "$sz1" check-config.sh "$WORK/rz-bad.json"
-check "reviews.sized must be true or false" '[ "$code" = 1 ] && printf "%s" "$out" | grep -q "\"reviews.sized\" is \"yes\": true or false"' "$out"
+check "review.sized must be true or false" '[ "$code" = 1 ] && printf "%s" "$out" | grep -q "\"review.sized\" is \"yes\": true or false"' "$out"
 script "$sz1" check-config.sh
-check "the config check says what reviews.sized skips" '[ "$code" = 0 ] && printf "%s" "$out" | grep -q "reviews.sized: a review is sized to the change"' "$out"
+check "the config check says what review.sized skips" '[ "$code" = 0 ] && printf "%s" "$out" | grep -q "review.sized: a review is sized to the change"' "$out"
+# nr_project DIR TASK [AUTONOMY]: hold_review on (with AUTONOMY's keys too), and the plan's next
+# task worded TASK.
+nr_project() {
+  ah_project "$1" ',"hold_review":"agent"'"${3:-}"
+  sed "s|^- \[ \] Refuse an empty name\.\$|- [ ] $2|" "$1/docs/plan.md" > "$1/p.tmp" && mv "$1/p.tmp" "$1/docs/plan.md"
+  commit "$1" "the task"; : > "$FAKE_LOG"
+}
+NR=',"hold_new_records":false'
+nr1="$WORK/nr1"; nr_project "$nr1" "Refuse an empty name, and record its cost in docs/decisions/2026-10-02-cost.md." "$NR"
+export FAKE_MODE=newrecord; drive "$nr1" --max-steps 2; unset FAKE_MODE
+check "under hold_new_records false, a new record a task names by path is cleared with no hold review" 'printf "%s" "$out" | grep -q "the hold is cleared with no review: .*a new decision record a task of the approved plan names (autonomy.hold_new_records false)" && ! grep -q "^-p Hold review" "$FAKE_LOG" && ! printf "%s" "$out" | grep -q "held for the owner"' "$out"
+nr2="$WORK/nr2"; nr_project "$nr2" "Refuse an empty name; time it and file the cost decision." "$NR"
+export FAKE_MODE=newrecord; drive "$nr2" --max-steps 2; unset FAKE_MODE
+check "(and one a task names by its slug)" 'printf "%s" "$out" | grep -q "the hold is cleared with no review" && ! grep -q "^-p Hold review" "$FAKE_LOG"' "$out"
+nr3="$WORK/nr3"; nr_project "$nr3" "Refuse an empty name, and time it." "$NR"
+export FAKE_MODE=newrecord; drive "$nr3" --max-steps 2; unset FAKE_MODE
+check "a new record no task names still goes to the hold review" 'printf "%s" "$out" | grep -q "the hold is put to the adversarial reviewer" && grep -q "^-p Hold review" "$FAKE_LOG" && ! printf "%s" "$out" | grep -q "cleared with no review"' "$out"
+nr4="$WORK/nr4"; nr_project "$nr4" "Refuse an empty name, and record its cost in docs/decisions/2026-10-02-cost.md."
+export FAKE_MODE=newrecord; drive "$nr4" --max-steps 2; unset FAKE_MODE
+check "by default (hold_new_records unset), the same task-named new record goes to the hold review, as before" 'printf "%s" "$out" | grep -q "the hold is put to the adversarial reviewer" && grep -q "^-p Hold review" "$FAKE_LOG" && ! printf "%s" "$out" | grep -q "cleared with no review"' "$out"
+nr5="$WORK/nr5"; nr_project "$nr5" "Refuse an empty name, and time it." "$NR"
+export FAKE_MODE=newsource; drive "$nr5" --max-steps 2; unset FAKE_MODE
+check "a new file under docs/decisions/sources/ never holds: no hold, no hold review" '! printf "%s" "$out" | grep -q "held for the owner\|the hold is put\|the hold is cleared\|stopped for the owner" && ! grep -q "^-p Hold review" "$FAKE_LOG" && printf "%s" "$out" | grep -q "step 2: "' "$out"
+printf '{"version":1,"owner":{"name":"Ada"},"autonomy":{"hold_new_records":"no"},"red":{"test_paths":["tests/**"]}}\n' > "$WORK/hn-bad.json"
+script "$nr1" check-config.sh "$WORK/hn-bad.json"
+check "autonomy.hold_new_records must be true or false" '[ "$code" = 1 ] && printf "%s" "$out" | grep -q "\"autonomy.hold_new_records\" is \"no\": true or false"' "$out"
+script "$nr1" check-config.sh
+check "the config check says what hold_new_records false clears" '[ "$code" = 0 ] && printf "%s" "$out" | grep -q "autonomy.hold_new_records: false, so a new decision record a task of the approved plan names"' "$out"
 script "$ah4" check-config.sh
 check "the config check says what hold_review clears and what it does not" 'printf "%s" "$out" | grep -q "autonomy.hold_review: a driver session.s change to what only the owner decides is put to the adversarial reviewer"' "$out"
 printf '{"version":1,"owner":{"name":"Ada"},"review":{"reviewers":2},"red":{"test_paths":["tests/**"]}}\n' > "$WORK/rr-ok.json"
