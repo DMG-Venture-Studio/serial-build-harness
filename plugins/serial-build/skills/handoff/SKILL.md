@@ -34,6 +34,12 @@ committed tree, records that pass, so the ship-gate script below does not run th
 second time. The record counts only for the same commit, the same proof commands and the same
 tree; after anything git cannot see changed (a dependency folder, a service restarted), run it
 again. A proof of the plan that fails is the gate not being done, never a regression.
+In a project with `"proofs": {"source": "ci"}` (check-config.sh says so), run no proofs here,
+neither `--plan` nor the audit: commit everything, and `ship-gate.sh` pushes the gate's branch,
+opens or finds its pull request into the default branch, and takes a green CI run on the exact head
+commit as the proof pass; quote what it prints. A failed or cancelled check is a proof of the gate
+failing (it does not ship, and nothing is moved back); a plan proof that `proofs.local` names reads
+`not run`, since the CI does not run it.
 When the driver started this session to ship a gate on its proofs, it has usually run
 `run-proofs.sh --plan` itself just before, with no model, and the session's prompt says so,
 whether every proof passed, and the file holding the whole output: quote that file for this step
@@ -73,6 +79,16 @@ call and a committed record:
 `sh "${CLAUDE_PLUGIN_ROOT}/scripts/ship-gate.sh" --replace-proof <gate-slug> --old "<command>" [--old "<command>"]... --new "<command>" --decision <slug> --owner-said "<their words, verbatim>"`.
 Every old command and the new one must pass now, and the record must name each red test the old
 commands run that the new one does not. It commits the change itself.
+Under `"proofs": {"source": "ci"}`, "passes now" for both `--retire-proof` and `--replace-proof`
+is read from the CI, not run here. ship-gate.sh fetches the default branch and takes the CI run on
+its head commit:
+- every check green: the commands pass, are not run, and the entry's Retired: or Replaced: line
+  records that run;
+- a failed, cancelled or timed-out check: refused, as a failing proof is;
+- checks still pending: it waits, as the ship does;
+- no check at all: refused, saying so.
+
+A command `proofs.local` names still runs here, since the CI does not run it.
 
 ## 2. The red lane's verdict
 
