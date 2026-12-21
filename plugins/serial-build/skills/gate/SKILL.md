@@ -49,8 +49,10 @@ drafting and its review passes are done; check what moved since with
   to step 5.
 
 After step 5 writes `docs/plan.md`, run `plan-draft.sh drop <gate-slug>`. A draft that status
-says is still in progress is a draft session that has not finished; say so and wait, or drop it
-and plan from scratch.
+says is still in progress (exit 2) is a draft session that has not finished; say so and wait. A
+draft status says was stopped before it was saved (exit 4) keeps what its session wrote:
+`plan-draft.sh start <gate-slug>` resumes it, and the drafting goes on from there. Drop a draft
+only to plan from scratch, when the owner asks for that.
 
 **Drafting ahead (`--draft <gate-slug>`).** Planning need not wait for the active gate to ship.
 While gate N is in red, demo, or handoff, draft gate N+1, the next written-out roadmap gate after
@@ -66,6 +68,12 @@ the active one:
    in the worktree. Then run `plan-draft.sh save <gate-slug>`, which commits it on the draft's
    branch with the commit it was reviewed against. Never call ExitPlanMode or ask the owner; end
    with one line naming the gate and the review result.
+   Commit the draft as you go: run `plan-draft.sh keep <gate-slug>` once the draft is first
+   written and again after each review pass is folded in, so a session stopped part way (a usage
+   limit, a timeout) loses at most the step it was on. When the worktree already holds a draft
+   of this gate (`plan-draft.sh start` resumed one a stopped session kept), read it and go on
+   from where it stands (the review passes it records as done are done) rather than drafting
+   from nothing.
 
 The driver drafts ahead on its own as well, and not only gate N+1: around every step it starts
 the next gates with no plan and no draft, several at once as this machine has room for
@@ -161,6 +169,10 @@ reason it stays in this gate> | none
 Proof (the commands done will re-run; each must pass before the gate ships):
 
     <one command per QA line, run from the project root>
+
+Covers: <the paths and globs these proofs exercise beyond the files their commands name, such as
+src/billing/**; only under proofs.rerun affected, and only for a proof whose command names no
+file, or a shell script, that should not re-run at every later gate's handoff> (optional)
 
 Tried to break (the red lane attempts at least these):
 - <attack from the gate's Tried to break section>

@@ -85,7 +85,8 @@ and tell the owner: "next: `/clear`, then `/serial-build:red`".
   `permissions.additionalDirectories` in the settings.
 
 Planning the next gate need not wait for this one to ship. If the next written-out roadmap gate
-after this one has no draft (`plan-draft.sh status <next-gate>` exits 1), start one now:
+after this one has no draft (`plan-draft.sh status <next-gate>` exits 1, or 4 for a draft stopped
+unsaved, which `start` resumes), start one now:
 `sh "${CLAUDE_PLUGIN_ROOT}/scripts/plan-draft.sh" start <next-gate>`, then run the launch command
 it prints. Nothing done in the repository while the breaker works can void its run: not a new
 branch, worktree or upstream, not another session's commit, not a test run's caches.
@@ -99,15 +100,19 @@ the gate's work is uncommitted, and while an earlier run is still out: file that
 drop it with `sh "${CLAUDE_PLUGIN_ROOT}/scripts/red-guard.sh" abort`, which deletes its clones.
 
 **When the project moves while the run is out.** The run stays a verdict on its commit, named on
-its run line ("Cut from"), and nothing voids it. At filing, `red-file.sh` compares the project
-with that commit, looking only at files git tracks, outside `docs/` and the test paths:
+its run line ("Cut from"), and nothing voids it. At filing, `red-file.sh` looks at what the
+gate's own changes moved since that commit (its own first-parent commits, and edits not yet
+committed), only at files git tracks, outside `docs/` and the test paths. A red run is scoped to
+the gate's own code: a catch-up merge (origin/main into the lane) that brought in only other gates'
+files moves nothing, since those were attacked in their own gates' lanes; only what the merge
+itself changed against every parent (a conflict resolution) counts as the gate's.
 
-- Nothing differs (a commit to `docs/` or to another project of the same repository, a new
-  branch, a cache, an untracked file): the run is filed as it is.
-- Code differs (committed or not): the run line names the files, and a first run is filed as a
-  partial run. By the rule partial runs already follow, it meets the plan's "Tried to break" list
-  only together with the run after it, and `red-brief.sh --delta` briefs that run to attack, in
-  full, everything that differs from the commit the first one attacked. A delta run stays a delta
+- Nothing moved (a commit to `docs/` or to another project of the same repository, a catch-up
+  merge of other gates' work, a new branch, a cache, an untracked file): the run is filed as it is.
+- The gate's code moved (committed or not): the run line names the files, and a first run is
+  filed as a partial run. By the rule partial runs already follow, it meets the plan's "Tried to
+  break" list only together with the run after it, and `red-brief.sh --delta` briefs that run to
+  attack, in full, what the gate's own changes moved since the commit the first one attacked. A delta run stays a delta
   run and names what moved; run another delta on it before the handoff.
 
 So do not hold other work for a red run, and never throw one away because something else was
@@ -183,8 +188,9 @@ config to spare runs that could find nothing (`red-skip.sh` applies them; each i
 - `no_product_change` and `clean_run_ends`: `next-step.sh` applies these itself, writing a
   `Red skipped:` line into the record and naming the step after the red lane, so this skill is
   not invoked for them. After a run that found nothing, never start another full run on the same
-  code: when `next-step.sh` names `/serial-build:red --delta` after a clean run, product code
-  moved since it was cut, and the delta run attacks only what moved.
+  code: when `next-step.sh` names `/serial-build:red --delta` after a clean run, the gate's own
+  changes moved product code since it was cut (a catch-up merge of other gates' work never does),
+  and the delta run attacks only what moved.
 - `red.delta_paths`: after the fixes (step 9), run
   `sh "${CLAUDE_PLUGIN_ROOT}/scripts/red-skip.sh" delta` before a delta run. Exit 0: the fixes
   touch none of the shared paths, so run `red-skip.sh delta --write` instead of the delta run; it
@@ -240,7 +246,8 @@ It does, in order, and stops at the first that fails:
 
 1. Reads the responses. A finding it cannot read stops everything, with nothing done.
 2. `red-guard.sh verify`: which tracked files of the project, outside `docs/` and the test paths,
-   differ from the commit the run was cut from. This never voids the run. Untracked and ignored
+   the gate's own changes moved since the commit the run was cut from (not what a merge of
+   another branch brought in). This never voids the run. Untracked and ignored
    files (`.pytest_cache`, `__pycache__`, `node_modules`, a `.env`) are not looked at.
 3. `red-import.sh --remove`: copies home only the files under the test paths that the agent
    created or changed in its clone, then deletes the clone. A tracked file it changed outside
@@ -311,7 +318,7 @@ Attempts that found nothing:
   tests), and the file is an ordinary test from then on: any later change may edit it under the
   project's normal checks. `red-pins.sh check <path>` says which a file is.
 - `Cut from` is the commit the run attacked. `Code moved while it ran` names the tracked files
-  of the project that differed from it at filing (step 2).
+  of the project the gate's own changes moved since it, at filing (step 2).
 - Every attempt is listed: the fruitless ones here and the rest as findings, adding up to at least
   the declared count, which is at least the number of bullets on the plan's "Tried to break" list.
 - A finding may wrap onto indented lines; it is read as one bullet.

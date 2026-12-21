@@ -27,11 +27,14 @@
 #   verify    says where the project stands against the snapshot's commit, and
 #             voids nothing. It looks only at files git tracks: after "moved:" it
 #             lists each tracked file of the project, outside docs/ and the test
-#             paths, whose content now differs from that commit (committed since,
-#             or edited and not committed). Those are what the run did not
-#             attack as they now are; red-file.sh files such a run as a partial
-#             run. A commit that changed only docs/, or only another folder of
-#             the repository, moves nothing. An untracked file, ignored or not
+#             paths, that the gate's own changes moved since that commit (its own
+#             first-parent commits since, or edited and not committed: lib.sh,
+#             sb_own_tracked). Those are what the run did not attack as they now
+#             are; red-file.sh files such a run as a partial run. A commit that
+#             changed only docs/, or only another folder of the repository, moves
+#             nothing, and neither does a catch-up merge (origin/main into the
+#             lane) that brought in only other gates' files: they were attacked
+#             in their own gates' lanes. An untracked file, ignored or not
 #             (.pytest_cache, __pycache__, node_modules, a .env), is never looked
 #             at. Exit 1 only when there is no snapshot.
 #   clones    lists the folders of the clones cut for the run that is out.
@@ -149,15 +152,15 @@ case "$mode" in
     was=$(head -n 1 "$snap")
     now=$(head_of)
     git cat-file -e "$was^{commit}" 2>/dev/null || refuse "the snapshot's commit $was is not in this repository any more, so nothing can be compared with it; drop the run with red-guard.sh abort"
-    all=$(sb_tracked_changes "$was" | grep -v '^docs/')
+    all=$(sb_own_tracked "$was" | grep -v '^docs/')
     tests=$(printf '%s\n' "$all" | sb_filter "$SB_CFG" red.test_paths)
     moved=$(printf '%s\n' "$all" | sed '/^$/d' | grep -vxF -e "${tests:-}" -e '' 2>/dev/null)
     [ -z "$tests" ] && moved=$(printf '%s\n' "$all" | sed '/^$/d')
     printf 'red-guard: the run was cut from %s; the project is at %s.\n' "$was" "$now"
     if [ -z "$moved" ]; then
-      echo "red-guard: no tracked file of the project outside docs/ and the test paths differs from that commit, so the run attacked the code that is here."
+      echo "red-guard: the gate's own changes since that commit move no tracked file of the project outside docs/ and the test paths, so the run attacked the code that is here."
     else
-      printf 'red-guard: these tracked files of the project differ from that commit, so the run did not attack them as they are now (it is not void: red-file.sh files it as a partial run, and the run after it attacks them):\nmoved:\n%s\n' "$moved"
+      printf 'red-guard: the gate'"'"'s own changes since that commit moved these tracked files of the project, so the run did not attack them as they are now (it is not void: red-file.sh files it as a partial run, and the run after it attacks them):\nmoved:\n%s\n' "$moved"
     fi
     ;;
   *)

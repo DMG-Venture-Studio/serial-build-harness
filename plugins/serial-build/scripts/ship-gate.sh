@@ -536,6 +536,8 @@ proofs=$(sb_plan_proofs < "$plan")
 manual=$(awk '/^## / { exit } /^Manual:/ { on = 1 } on && !NF { exit } on' "$plan")
 # The recommendations the driver took at the plan's approval under a standing order (advance.sh).
 taken=$(awk '/^## / { exit } /^Taken: /' "$plan")
+# What the proofs exercise beyond the paths they name, for proofs.rerun affected (run-proofs.sh).
+covers=$(awk '/^## / { exit } /^Covers:/' "$plan")
 [ -n "$proofs$manual" ] || refuse "$plan has no Proof block (indented commands under a line starting \"Proof\") and no Manual: line; done needs a proof that can be re-run"
 
 records=$(LC_ALL=C awk -f "$SB_SCRIPTS/red-record.awk" "$planv")
@@ -705,6 +707,7 @@ esac
     printf '%s\n' "$all" | sed 's/^/    /'
     echo
   fi
+  [ -z "$covers" ] || printf '%s\n\n' "$covers"
   [ -n "$manual" ] && printf '%s\n\n' "$manual"
   printf 'Tried to break: %s attempts by the red lane over %s run(s)' "$attempts" "$runs"
   [ "$voids" -gt 0 ] && printf ' and %s voided run(s)' "$voids"

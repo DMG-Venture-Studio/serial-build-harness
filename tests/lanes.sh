@@ -235,6 +235,31 @@ rm -f "$SB_LANES/captures/.git/hooks/pre-merge-commit"
   && git push -q origin HEAD:refs/heads/serial-build/lane-captures && git reset -q --hard HEAD~1) >/dev/null 2>&1
 script "$l" lane.sh captures
 check "a lane whose work went on on a fleet worker moves up to serial-build/lane-<gate> on origin" 'printf "%s" "$out" | grep -q "lane captures: moved up to serial-build/lane-captures" && [ -f "$SB_LANES/captures/src/worker.py" ]' "$out"
+# A file every ship rewrites (an index listed under "generated"): a catch-up merge that conflicts
+# only there takes the lane's side, runs its regenerate command, and commits the merge.
+(cd "$SB_LANES/captures" && SB_GATE=captures "$SHELL_UNDER_TEST" "$S/plan-draft.sh" drop captures) >/dev/null 2>&1
+mkdir -p "$l/tools"; printf 'ls src | sort > docs/tech/index.md\n' > "$l/tools/gen.sh"
+printf '%s\n' '{"version":1,"owner":{"name":"Ada"},"ledger":{"layout":"files"},"lanes":{},"red":{"test_paths":["tests/**"]},"generated":[{"path":"docs/tech/index.md","regenerate":"sh tools/gen.sh"}]}' > "$l/.claude/serial-build.json"
+(cd "$l" && sh tools/gen.sh); push "$l" "an index every ship rewrites"
+script "$l" lane.sh captures
+(cd "$SB_LANES/captures" && SB_GATE=captures "$SHELL_UNDER_TEST" "$S/plan-draft.sh" drop captures) >/dev/null 2>&1
+echo 'o = 5' > "$l/src/from_origin.py"; (cd "$l" && sh tools/gen.sh); push "$l" "origin ships, rewriting the index"
+(cd "$SB_LANES/captures" && echo 'l = 6' > src/from_lane.py && sh tools/gen.sh && git add -A && git commit -qm "the lane's work, rewriting the index")
+: > "$FAKE_LOG"
+script "$l" lane.sh captures
+check "a merge that conflicts only in a generated file takes the lane's side, rebuilds it and commits the merge" 'printf "%s" "$out" | grep -q "lane captures: the merge conflicted only in generated files (docs/tech/index.md): each was taken as the lane had it and rebuilt (sh tools/gen.sh), and the merge committed" && printf "%s" "$out" | grep -q "lane captures: merged what origin gained" && grep -qx from_origin.py "$SB_LANES/captures/docs/tech/index.md" && grep -qx from_lane.py "$SB_LANES/captures/docs/tech/index.md" && ! grep -q "<<<<<<<" "$SB_LANES/captures/docs/tech/index.md" && git -C "$SB_LANES/captures" rev-parse -q --verify "HEAD^2" >/dev/null' "$out$(cat "$SB_LANES/captures/docs/tech/index.md")"
+(cd "$SB_LANES/captures" && SB_GATE=captures "$SHELL_UNDER_TEST" "$S/plan-draft.sh" drop captures) >/dev/null 2>&1
+echo 'o = 7' > "$l/src/second.py"; echo 'x = origin2' > "$l/src/app.py"; (cd "$l" && sh tools/gen.sh); push "$l" "origin ships again, and changes a line"
+(cd "$SB_LANES/captures" && echo 'l = 8' > src/lane2.py && echo 'x = lane2' > src/app.py && sh tools/gen.sh && git add -A && git commit -qm "the lane changes the same line, and the index")
+lane_head=$(git -C "$SB_LANES/captures" rev-parse HEAD)
+: > "$FAKE_LOG"
+script "$l" lane.sh captures
+check "a conflict in a generated file and in another file stops the lane as before, naming both, undone" '[ "$code" = 1 ] && printf "%s" "$out" | grep -q "does not merge into the lane of captures (conflicts: .*docs/tech/index.md" && printf "%s" "$out" | grep -q "src/app.py" && [ -z "$(git -C "$SB_LANES/captures" status --porcelain --untracked-files=no)" ] && [ "$(git -C "$SB_LANES/captures" rev-parse HEAD)" = "$lane_head" ] && [ ! -s "$FAKE_LOG" ]' "$out"
+(cd "$SB_LANES/captures" && git reset -q --hard HEAD~1 && echo 'l = 9' > src/lane3.py && printf 'exit 1\n' > tools/gen.sh && ls src | sort > docs/tech/index.md && git add -A && git commit -qm "the lane breaks its generator, and rewrites the index")
+lane_head=$(git -C "$SB_LANES/captures" rev-parse HEAD)
+script "$l" lane.sh captures
+check "a regenerate command that fails stops the lane, naming it, and the merge is undone" '[ "$code" = 1 ] && printf "%s" "$out" | grep -q "their regenerate command failed: sh tools/gen.sh" && printf "%s" "$out" | grep -q "conflicts: docs/tech/index.md" && [ -z "$(git -C "$SB_LANES/captures" status --porcelain --untracked-files=no)" ] && [ "$(git -C "$SB_LANES/captures" rev-parse HEAD)" = "$lane_head" ]' "$out"
+(cd "$SB_LANES/captures" && git reset -q --hard HEAD~1)
 
 echo "-- lane.sh: how a lane ends"
 e="$WORK/e"; project "$e"
@@ -349,6 +374,30 @@ check "at normal pressure, load and free memory decide" 'printf "%s" "$out" | gr
 script "$r3" lanes.sh
 check "a sized start is written where every scheduler on this Mac reads it, so their warm-ups are shared" '[ -s "$TMPDIR/serial-build-$(id -u)/lanes-last-start" ]' "$(ls "$TMPDIR/serial-build-$(id -u)" 2>&1)"
 
+echo "-- lanes.sh: the ceiling counts every lane of the repository, not only this run's"
+k="$WORK/k"; project "$k"; export SB_LANES="$WORK/klanes"; : > "$LANE_LOG"
+# A lane that holds its place until it is told to go, then has nothing to run.
+cat > "$WORK/slowlane" <<'EOF'
+#!/bin/sh
+printf '%s %s\n' "$1" "$(date +%s)" >> "$LANE_LOG"
+i=0; while [ ! -f "$GO" ] && [ "$i" -lt 60 ]; do sleep 1; i=$((i + 1)); done
+echo "lane $1: ended with 3"; exit 3
+EOF
+chmod +x "$WORK/slowlane"; export GO="$WORK/go"; rm -f "$GO"
+(cd "$k" && SB_LANE_CMD="$WORK/slowlane" "$SHELL_UNDER_TEST" "$S/lanes.sh" --all --max 1 --skip captures --skip dumps) > "$WORK/ka.out" 2>&1 &
+ka=$!
+i=0; until grep -q . "$LANE_LOG" 2>/dev/null || [ "$i" -ge 30 ]; do sleep 1; i=$((i + 1)); done
+script "$k" lanes.sh --dry-run --max 1
+check "a second run (another scope of the same repository) sees the first run's lane against --max, and would start nothing" '[ "$code" = 0 ] && ! printf "%s" "$out" | grep -q "would start" && printf "%s" "$out" | grep -q "reads is running in another lanes.sh.s lane" && printf "%s" "$out" | grep -q "captures is ready, and waits for a free lane (at most 1 at once)"' "$out"
+(cd "$k" && SB_LANE_CMD="$WORK/slowlane" "$SHELL_UNDER_TEST" "$S/lanes.sh" --max 1) > "$WORK/kb.out" 2>&1 &
+kb=$!
+i=0; until grep -q "ready gates wait for a free lane" "$WORK/kb.out" 2>/dev/null || [ "$i" -ge 90 ]; do sleep 1; i=$((i + 1)); done
+check "run for real, it starts no lane while the other run's lane holds the only place, and says why" '[ "$(grep -c . "$LANE_LOG")" = 1 ] && grep -q "ready gates wait for a free lane: 1 lane(s) of this repository are running, from other runs of lanes.sh" "$WORK/kb.out"' "$(cat "$WORK/kb.out" "$LANE_LOG")"
+gone=$(date +%s); touch "$GO"; wait "$ka"; wait "$kb"
+check "once that lane ends, the waiting run starts its own, and none before" 'grep -q "^lanes: started " "$WORK/kb.out" && [ "$(sed 1d "$LANE_LOG" | grep -c .)" -ge 1 ] && [ "$(sed 1d "$LANE_LOG" | awk -v t="$gone" "\$2 < t" | grep -c .)" = 0 ]' "$(cat "$WORK/kb.out" "$LANE_LOG")"
+check "an ended lane counts for nothing: its entry is gone" '[ -z "$(find "$TMPDIR/serial-build-$(id -u)/lanes-live" -type f 2>/dev/null)" ]' "$(find "$TMPDIR/serial-build-$(id -u)/lanes-live" -type f 2>&1)"
+rm -f "$GO"
+
 echo "-- lanes.sh --all: every project of a repository, as one run"
 m="$WORK/m"; mkdir -p "$m" && (cd "$m" && git init -q -b main)
 fill "$m/a"; fill "$m/b" '{"version":1,"owner":{"name":"Ada"},"ledger":{"layout":"files"},"lanes": {"max": 1},"red":{"test_paths":["tests/**"]}}'; fill "$m/c" "$SERIAL"
@@ -358,6 +407,7 @@ script "$m" lanes.sh
 expect "above the projects, a plain run names --all" 1 "--all schedules every project of the repository"
 script "$m" lanes.sh --all --dry-run --max 5
 check "the dry run takes the projects that switch lanes on, shares the most lanes between them, and keeps a project to its own \"lanes.max\"" '[ "$(printf "%s\n" "$out" | grep "would start" | tr "\n" " ")" = "lanes: would start a/reads lanes: would start a/captures lanes: would start a/dumps lanes: would start b/reads " ] && printf "%s" "$out" | grep -q "b/captures is ready, and waits for a free lane (at most 1 at once)" && ! printf "%s" "$out" | grep -q " c/"' "$out"
+check "--all starts no gate whose dependencies have not shipped on origin, and says what each waits for" '! printf "%s" "$out" | grep -q "would start [ab]/\(aerials\|lookup\)" && printf "%s" "$out" | grep -q "a/aerials waits for reads, not shipped on origin yet" && printf "%s" "$out" | grep -q "b/lookup waits for reads, not shipped on origin yet"' "$out"
 script "$m/a" lanes.sh --all --max 4
 check "run from inside one project, --all still schedules them all, and every written-out gate of both ships" '[ "$code" = 3 ] && [ "$(grep -c "^a/" "$LANE_LOG")" = 5 ] && [ "$(grep -c "^b/" "$LANE_LOG")" = 5 ] && ! grep -q "^c/" "$LANE_LOG" && git -C "$m.git" cat-file -e main:a/docs/done/lookup.md && git -C "$m.git" cat-file -e main:b/docs/done/aerials.md' "$out $(cat "$LANE_LOG")"
 script "$m/b" lane.sh --where captures

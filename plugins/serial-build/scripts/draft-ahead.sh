@@ -20,10 +20,13 @@
 #       start:    what starts now: the least of most less running, headroom and fleet, at least 0
 #   draft-ahead.sh next [--except <gate>]
 #     The gates it would take next, one per line: "draft <gate>" for each written-out gate, in
-#     roadmap order, that has no plan, no draft, is not shipped and is committed (a draft is cut
-#     from the last commit); where the project builds several gates at once ("lanes"), those
-#     whose dependencies will be met soonest come first (every gate its "Depends on:" names
-#     shipped, then one gate away, and so on; roadmap order within each). When there is none,
+#     roadmap order, that has no plan, no draft (or a draft stopped unsaved, which is resumed:
+#     plan-draft.sh status 4), is not shipped and is committed (a draft is cut from the last
+#     commit). Where the project builds several gates at once ("lanes"), a gate is drafted only
+#     once every gate the first sentence of its "Depends on:" names has shipped (lib.sh
+#     sb_gate_unshipped; a gate in flight in another lane does not count, since its work may still
+#     change): a plan drafted against work that is not accepted yet is drafted again once it is.
+#     Such a gate is left out, and launch names it with what it waits for. When there is none,
 #     "intake <gate>" for the next one-line gate of a Later list.
 #   draft-ahead.sh launch [--except <gate>] [--no-intake] [--dry-run]
 #     Starts what next lists, as many as slots says: a draft for each, and an intake only when no
@@ -33,8 +36,11 @@
 #     --dry-run prints what it would start.
 #   draft-ahead.sh land
 #     For each session started here that has ended: a saved draft is reported; a draft session
-#     that ended without saving is dropped and not started ahead again (its gate is drafted when
-#     it is next, as before); an intake's commits are brought into the project (cherry-picked)
+#     that ended without saving (a usage limit, a timeout, a crash) has what it wrote kept on its
+#     draft branch (plan-draft.sh stop), never dropped, and the next launch resumes it. After
+#     SB_AHEAD_TRIES (3) sessions for one gate that each ended unsaved it is not started ahead
+#     again; its kept draft is resumed when the gate is next, by the driver's draft step. An
+#     intake's commits are brought into the project (cherry-picked)
 #     when they change only files under docs/, nothing of those files is uncommitted in the
 #     project and they apply cleanly, else the worktree is dropped and the gate is written out
 #     when it is next, by the driver's intake step. Uncommitted changes to the same files wait
@@ -47,8 +53,8 @@
 #
 # A draft made ahead is never approved here: approval stays where it is (the owner, a standing
 # order, or "autonomy.plans"), and taking it later costs one review pass on what changed since
-# (plan-draft.sh delta). A gate whose "Depends on:" has not shipped may be drafted ahead, as
-# before; it is approved and built only once it has (next-step.sh says waits).
+# (plan-draft.sh delta). Under lanes, a gate whose "Depends on:" has not shipped is not drafted
+# ahead (above); a project that builds one gate at a time drafts ahead in roadmap order, as before.
 #
 # Off when "driver.draft_ahead" is 0, when SB_DRAFT_AHEAD is 0 (SB_DRAFT_AHEAD=<n> sets the
 # ceiling in place of the config), in a lane (SB_GATE set where "lanes" is on: a lane works on one
@@ -142,7 +148,7 @@ fleet() {
   esac
 }
 # markers KIND: the sessions of KIND started here, by gate, one per line.
-markers() { for _m in "$ahead/$1"-*; do [ -f "$_m" ] || continue; case "$_m" in *.log|*.base|*.failed) continue ;; esac; printf '%s\n' "${_m##*/$1-}"; done; }
+markers() { for _m in "$ahead/$1"-*; do [ -f "$_m" ] || continue; case "$_m" in *.log|*.base|*.failed|*.tries) continue ;; esac; printf '%s\n' "${_m##*/$1-}"; done; }
 # live KIND GATE: the session is still running. Its pid is checked, and where ps can tell, that it
 # is still this session: the command it runs, or, for the moment before it starts, this script.
 live() {
@@ -203,9 +209,25 @@ drafts() {
     [ -f "$ahead/draft-$_g.failed" ] && continue
     sb_gate_shipped "$_g" && continue
     sb_roadmap_at HEAD "$_g" | grep -qx "### $_g" || continue
-    sh "$SB_SCRIPTS/plan-draft.sh" status "$_g" >/dev/null 2>&1; [ $? -eq 1 ] || continue
-    if sb_lanes_on; then printf '%s %s %s\n' "$(rank "$_g" 0)" "$_i" "$_g"; else printf '0 %s %s\n' "$_i" "$_g"; fi
+    sh "$SB_SCRIPTS/plan-draft.sh" status "$_g" >/dev/null 2>&1
+    case $? in 1|4) ;; *) continue ;; esac
+    if sb_lanes_on; then
+      [ -z "$(sb_gate_unshipped "$_g")" ] || continue
+      printf '%s %s %s\n' "$(rank "$_g" 0)" "$_i" "$_g"
+    else printf '0 %s %s\n' "$_i" "$_g"; fi
   done | sort -n -k1,1 -k2,2 | awk '{ print $3 }'
+}
+# waiting: under lanes, the written-out gates left out of drafts for what they depend on, as
+# "<gate>TAB<the unshipped gates, comma-separated>".
+waiting() {
+  sb_lanes_on || return 0
+  written | while IFS= read -r _g; do
+    [ -n "$_g" ] && [ "$_g" != "$except" ] || continue
+    printf '%s\n' "$plans" | grep -qxF -- "$_g" && continue
+    sb_gate_shipped "$_g" && continue
+    _u=$(sb_gate_unshipped "$_g" | tr '\n' ' ' | sed 's/ $//; s/ /, /g')
+    [ -z "$_u" ] || printf '%s\t%s\n' "$_g" "$_u"
+  done
 }
 # intake_busy: an intake started here is running, or has ended and not landed yet.
 intake_busy() { [ -n "$(markers intake)" ]; }
@@ -249,8 +271,11 @@ start_draft() {
   _out=$(sh "$SB_SCRIPTS/plan-draft.sh" start "$1" 2>&1) || { printf 'draft-ahead: could not start the draft of %s: %s\n' "$1" "$_out"; return 1; }
   _dir=$(printf '%s\n' "$_out" | sed -n 's/^  cd "\(.*\)" && claude .*/\1/p' | head -n 1)
   [ -d "$_dir" ] || { printf 'draft-ahead: plan-draft.sh start did not name the draft worktree of %s:\n%s\n' "$1" "$_out"; return 1; }
+  # A draft stopped unsaved is resumed: its session goes on from what the last one kept.
+  _how="drafting the plan of"
+  case "$_out" in "plan-draft: resuming "*) _how="resuming the kept, unsaved draft of the plan of" ;; esac
   spawn draft "$1" "$_dir" "/serial-build:gate --draft $1$(standing_words)"
-  printf 'draft-ahead: drafting the plan of %s ahead, in the background, in %s (log: %s)\n' "$1" "$_dir" "$ahead/draft-$1.log"
+  printf 'draft-ahead: %s %s ahead, in the background, in %s (log: %s)\n' "$_how" "$1" "$_dir" "$ahead/draft-$1.log"
 }
 intake_branch() { sb_branch "intake-$1"; }
 intake_wt() { printf '%s/intake-%s\n' "$(sb_state_dir)" "$1"; }
@@ -283,6 +308,12 @@ case "$mode" in
     s=$(slots); n=$(printf '%s\n' "$s" | sed -n 's/^start: //p')
     d=$(drafts)
     started=
+    # Under lanes, what is not drafted for what it depends on is said once per gate and reason.
+    waiting | while IFS="$(printf '\t')" read -r g u; do
+      [ "$(cat "$ahead/waits-$g" 2>/dev/null)" = "$u" ] && continue
+      [ -n "$dry" ] || printf '%s\n' "$u" > "$ahead/waits-$g"
+      printf 'draft-ahead: %s is not drafted ahead: it depends on %s, not shipped yet\n' "$g" "$u"
+    done
     for g in $d; do
       [ "$n" -gt 0 ] || break
       if [ -n "$dry" ]; then started="$started $g"; n=$((n - 1)); continue; fi
@@ -303,9 +334,18 @@ case "$mode" in
       rm -f "$ahead/draft-$g"
       sh "$SB_SCRIPTS/plan-draft.sh" status "$g" >/dev/null 2>&1
       case $? in
-        0) printf 'draft-ahead: the plan of %s, drafted ahead, is saved; it is taken, with one review pass on what changed since, when %s is next.\n' "$g" "$g" ;;
-        2) sh "$SB_SCRIPTS/plan-draft.sh" drop "$g" >/dev/null 2>&1; : > "$ahead/draft-$g.failed"
-           printf 'draft-ahead: the session drafting %s ahead ended without saving a plan, so its draft is dropped and %s is drafted when it is next (log: %s).\n' "$g" "$g" "$ahead/draft-$g.log" ;;
+        0) rm -f "$ahead/draft-$g.tries"
+           printf 'draft-ahead: the plan of %s, drafted ahead, is saved; it is taken, with one review pass on what changed since, when %s is next.\n' "$g" "$g" ;;
+        2) sh "$SB_SCRIPTS/plan-draft.sh" stop "$g" >/dev/null 2>&1
+           t=$(cat "$ahead/draft-$g.tries" 2>/dev/null); case "$t" in ''|*[!0-9]*) t=0 ;; esac; t=$((t + 1))
+           most=${SB_AHEAD_TRIES:-3}; case "$most" in ''|*[!0-9]*) most=3 ;; esac
+           if [ "$t" -ge "$most" ]; then
+             rm -f "$ahead/draft-$g.tries"; : > "$ahead/draft-$g.failed"
+             printf 'draft-ahead: the session drafting %s ahead ended without saving a plan, as %s in a row have; what it wrote is kept on its draft branch, and %s is not drafted ahead again: the kept draft is resumed when it is next (log: %s).\n' "$g" "$t" "$g" "$ahead/draft-$g.log"
+           else
+             printf '%s\n' "$t" > "$ahead/draft-$g.tries"
+             printf 'draft-ahead: the session drafting %s ahead ended without saving a plan; what it wrote is kept on its draft branch, and the next launch resumes it (log: %s).\n' "$g" "$ahead/draft-$g.log"
+           fi ;;
       esac
     done
     for g in $(markers intake); do

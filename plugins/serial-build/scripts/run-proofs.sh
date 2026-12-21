@@ -67,6 +67,30 @@
 #   seconds and says "main": {"safe_to_start": false}, N is 1; a missing or failing fleet changes
 #   nothing.
 #
+#
+# A proof that exits 77 (a test runner's "skipped"; a proofs.runner that does not run it exits 77
+# too) is reported "not run: <gate>: <command>": neither a pass nor a failure, so it moves no gate
+# back, and a proof of the plan not run means no pass is recorded for ship-gate.sh.
+#
+# "proofs": {"rerun": "affected"} (default "all") re-runs a shipped gate's proof only when the gate
+# in flight changed something it exercises; the project's full scheduled run (a weekly CI run)
+# covers the rest. The gate's changes: what its own commits changed since the commit that added
+# its plan (what a merge brought in from another branch is not its own; lib.sh, sb_own_changes),
+# and every uncommitted change. What a proof exercises: each project path its command names (a
+# folder, everything under it), what a named Python, JavaScript or TypeScript file imports (a
+# Python import's top-level package wherever it sits, a relative import's folder; a pytest file's
+# conftest.py files too) and the project paths its text names, and the patterns of its done
+# entry's "Covers:" lines ("Covers: src/billing/** tests/billing/", "*" within a folder, "**"
+# across folders). A proof is re-run, and says why, when one of those is changed, when it names
+# the project root, and when it cannot be judged: its command names no project file (make check,
+# npm test) or a file whose imports the run cannot follow (a shell script), and its entry has no
+# Covers: line. Such a command still runs once per run, however many gates list it. Any other is
+# reported "not affected, not re-run". The plan's own proofs always run. Every shipped proof is
+# re-run, saying why, when no gate is in flight, its plan was never committed, or the gate changed
+# a dependency or build file (a lock file, package.json, pyproject.toml, a Makefile, a Dockerfile,
+# a test runner's config, the project's .claude/serial-build.json). A shipped proof that fails
+# after its gate's change touched what it exercises is named with that change as the likely cause.
+#
 # Run from the project root. Let it finish: run it in the background when it
 # may outlast the tool's timeout, rather than running proofs one by one.
 set -u
@@ -129,6 +153,175 @@ fi
 prows=$(printf '%s\n' "$pcmds" | G="plan $pgate" awk -v tab="$TAB" 'NF { print ENVIRON["G"] tab $0 }')
 rows=$(printf '%s\n%s\n' "$rows" "$prows" | sed '/^$/d')
 [ -n "$rows" ] || exit 0
+
+# proofs.rerun "affected": a shipped gate's proof is re-run only when the gate in flight changed
+# something it exercises (the header says how that is read). Its row becomes
+# "<gate><TAB>SKIP<TAB><command>" and is reported as not re-run; the plan's own rows always run.
+SKIPT="SKIP$TAB"
+rerun=$(_rr=$(sb_flatten < "$SB_ROOT/.claude/serial-build.json" 2>/dev/null) && sb_get "$_rr" proofs.rerun 2>/dev/null) || rerun=
+aff_on= aff_said= aff_gate= aff_changes= aff_base= aff_why=
+# A gate that changes one of these (a dependency or the build and test set-up) changes what
+# every proof runs on, so every shipped proof is re-run.
+aff_global() {
+  LC_ALL=C awk '{ n = $0; sub(/.*\//, "", n) }
+    n ~ /^(package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|uv\.lock|poetry\.lock|Pipfile\.lock|Pipfile|pdm\.lock|requirements[^\/]*\.txt|Cargo\.lock|Cargo\.toml|Gemfile\.lock|Gemfile|go\.sum|go\.mod|composer\.lock|composer\.json|mix\.lock|mix\.exs|Podfile\.lock|Package\.resolved|packages\.lock\.json|gradle\.lockfile|flake\.lock|flake\.nix|package\.json|pyproject\.toml|setup\.py|setup\.cfg|tox\.ini|pytest\.ini|Makefile|GNUmakefile|makefile|Justfile|justfile|Dockerfile|docker-compose\.ya?ml|compose\.ya?ml|tsconfig[^\/]*\.json|(jest|vitest|vite|babel|webpack|rollup)\.config\.[a-z]+|\.python-version|\.tool-versions|\.nvmrc|\.node-version)$/ { print }
+    $0 == ".claude/serial-build.json" || $0 == "conftest.py" { print }'
+}
+if [ "$rerun" = affected ]; then
+  [ -n "${SB_CFG:-}" ] || sb_load_config || SB_CFG=
+  if [ ! -f "$plan" ]; then
+    aff_said="proofs.rerun is affected, but no gate is in flight (no $plan), so every shipped proof is re-run"
+  else
+    aff_gate=${pgate:-$(sb_active_gate)}
+    aff_base=$(sb_plan_added)
+    if [ -z "$aff_base" ]; then
+      aff_said="proofs.rerun is affected, but the plan for $aff_gate has never been committed, so there is no commit the gate started from: every shipped proof is re-run"
+    elif ! _own=$(sb_own_changes "$aff_base"); then
+      aff_said="proofs.rerun is affected, but git could not compare $aff_base with HEAD: every shipped proof is re-run"
+    else
+      aff_changes=$({ printf '%s\n' "$_own" | grep -v "^MERGED$TAB" | cut -f 2; sb_changed_files; } | sed '/^$/d' | LC_ALL=C sort -u)
+      _glob=$(printf '%s\n' "$aff_changes" | aff_global | head -n 3 | tr '\n' ' ' | sed 's/ $//')
+      if [ -n "$_glob" ]; then
+        aff_said="proofs.rerun is affected, but $aff_gate changed $_glob, which every proof may depend on: every shipped proof is re-run"
+      else
+        aff_on=1
+      fi
+    fi
+  fi
+fi
+# aff_norm PATH: PATH from the project root, "." for the root itself, OUT when it leaves it.
+aff_norm() {
+  printf '%s\n' "$1" | awk -F / '{ n = 0
+    for (i = 1; i <= NF; i++) { if ($i == "" || $i == ".") continue
+      if ($i == "..") { if (n > 0) { n--; continue } print "OUT"; exit }
+      s[++n] = $i }
+    o = ""; for (i = 1; i <= n; i++) o = o (i > 1 ? "/" : "") s[i]
+    print (o == "" ? "." : o) }'
+}
+# aff_code FILE: FILE is Python, JavaScript or TypeScript, whose imports the run follows.
+aff_code() { case "$1" in *.py|*.js|*.jsx|*.ts|*.tsx|*.mjs|*.cjs|*.mts|*.cts) return 0 ;; esac; return 1; }
+# aff_follow FILE [noconftest]: the patterns FILE exercises, one per line: itself, each project
+# path its text names, and what it imports (Python: its top-level package anywhere in the tree, a
+# relative import its folder; JavaScript and TypeScript: the folder a relative import resolves
+# into); a pytest file also follows each conftest.py from its folder up to the root. "UNKNOWN
+# <why>" for an import the run cannot resolve (an alias such as "@/lib/x").
+aff_follow() {
+  _f=$1 _d=$(dirname "$1")
+  printf '%s\n' "$_f"
+  # Project paths its text names (a fixture, a script it runs).
+  grep -oE '[A-Za-z0-9_.@-]+(/[A-Za-z0-9_.@-]+)+' "$_f" 2>/dev/null | sort -u | while IFS= read -r _t; do
+    _t=$(aff_norm "$_t"); case "$_t" in OUT|.) continue ;; esac
+    if [ -d "$_t" ]; then printf '%s/**\n' "$_t"; elif [ -f "$_t" ]; then printf '%s\n' "$_t"; fi
+  done
+  case "$_f" in
+    *.py)
+      awk -v d="$_d" '{ sub(/#.*/, "") }
+        /^[ \t]*from[ \t]+\./ { m = $2; up = 0; while (substr(m, 1, 1) == ".") { up++; m = substr(m, 2) }
+          p = d; for (i = 1; i < up; i++) { if (p ~ /\//) sub(/\/[^\/]*$/, "", p); else p = "." }
+          print (p == "." ? "ALL" : p "/**"); next }
+        /^[ \t]*from[ \t]+[A-Za-z_]/ { t = $2; sub(/\..*/, "", t); print "MOD " t; next }
+        /^[ \t]*import[ \t]+[A-Za-z_]/ { s = $0; sub(/^[ \t]*import[ \t]+/, "", s); n = split(s, a, ",")
+          for (i = 1; i <= n; i++) { t = a[i]; gsub(/^[ \t(]+/, "", t); sub(/[ \t)].*/, "", t); sub(/\..*/, "", t); if (t ~ /^[A-Za-z_]/) print "MOD " t } }' "$_f" |
+        while IFS= read -r _m; do
+          case "$_m" in "MOD "*) _m=${_m#MOD }; printf '%s.py\n%s/**\n**/%s.py\n**/%s/**\n' "$_m" "$_m" "$_m" "$_m" ;; *) printf '%s\n' "$_m" ;; esac
+        done
+      if [ "${2:-}" != noconftest ]; then
+        _c=$_d
+        while :; do
+          [ -f "$_c/conftest.py" ] && aff_follow "$_c/conftest.py" noconftest
+          [ "$_c" != . ] || break
+          case "$_c" in */*) _c=${_c%/*} ;; *) _c=. ;; esac
+        done
+      fi ;;
+    *)
+      grep -oE "(from|require\(|import\(?)[ $TAB]*['\"][^'\"]+['\"]" "$_f" 2>/dev/null | sed "s/.*['\"]\([^'\"]*\)['\"]\$/\1/" | sort -u |
+        while IFS= read -r _s; do
+          case "$_s" in
+            .|./*|..|../*) _r=$(aff_norm "$_d/$_s")
+              case "$_r" in OUT) echo "UNKNOWN $_f imports $_s, outside the project" ;; .) echo ALL ;; *)
+                printf '%s\n%s.*\n%s/**\n' "$_r" "$_r" "$_r"
+                case "$_r" in */*) printf '%s/**\n' "${_r%/*}" ;; esac ;;
+              esac ;;
+            @/*|~/*|'#'*) echo "UNKNOWN $_f imports $_s, through an alias the run cannot resolve" ;;
+          esac
+        done ;;
+  esac
+}
+# aff_patterns CMD COVERS: the patterns CMD exercises, one per line, by the paths it names and
+# what they import, plus COVERS (the done entry's Covers: line); "ALL" when it names the whole
+# project. With no COVERS, an "UNKNOWN <why>" line when it cannot be judged: it names no path, or
+# a path whose imports the run cannot follow (a shell script, a folder of them).
+aff_patterns() {
+  _cov=$2 _any=
+  # Covers: patterns as written, never expanded by the shell (a file the gate adds must match).
+  set -f
+  # shellcheck disable=SC2086
+  for _c in $_cov; do
+    _c=${_c#./}
+    if [ -d "$_c" ]; then printf '%s/**\n' "${_c%/}"; else printf '%s\n' "$_c"; fi
+  done
+  set +f
+  _seps=$(printf ' \t;|&<>()`"=,\047')
+  for _t in $(printf '%s\n' "$1" | tr -s "$_seps" '[\n*]'); do
+    _t=${_t%%::*}
+    case "$_t" in ''|-*|/*|*'$'*|'~'*) continue ;; esac
+    case "$_t" in .|./) echo ALL; continue ;; esac
+    case "$_t" in */*|*.[A-Za-z0-9]*) ;; *) continue ;; esac
+    _t=$(aff_norm "$_t"); case "$_t" in OUT) continue ;; .) echo ALL; continue ;; esac
+    if [ -d "$_t" ]; then
+      _any=1; printf '%s/**\n' "$_t"
+      _fs=$(find "$_t" \( -name node_modules -o -name .git -o -name __pycache__ \) -prune -o -type f -print 2>/dev/null)
+      _fol=
+      for _ff in $_fs; do
+        aff_code "$_ff" && { _fol=1; aff_follow "$_ff"; }
+      done
+      [ -n "$_fol" ] || [ -n "$_cov" ] || echo "UNKNOWN it names the folder $_t, which holds no file whose imports the run can follow"
+    elif [ -f "$_t" ]; then
+      _any=1
+      if aff_code "$_t"; then aff_follow "$_t"
+      else printf '%s\n' "$_t"; [ -n "$_cov" ] || echo "UNKNOWN it names $_t, a file whose imports the run cannot follow"; fi
+    fi
+  done
+  [ -n "$_any" ] || [ -n "$_cov" ] || echo "UNKNOWN it names no file of the project (and its done entry has no Covers: line)"
+}
+# aff_hits PATTERNS: the changed files (aff_changes) any of PATTERNS (globs from the project root:
+# "*" within a folder, "**" across folders) matches, one per line.
+aff_hits() {
+  printf '%s\n' "$aff_changes" | SB_PATS=$1 LC_ALL=C awk '
+    function re(s,   r, i, c, L) { r = ""; L = length(s)
+      for (i = 1; i <= L; i++) { c = substr(s, i, 1)
+        if (c == "*") { if (substr(s, i + 1, 1) == "*") { i++; if (substr(s, i + 1, 1) == "/") { i++; r = r "(.*/)?" } else r = r ".*" } else r = r "[^/]*" }
+        else if (c == "?") r = r "[^/]"
+        else if (index("\\.[]()+{}|^$", c) > 0) r = r "\\" c
+        else r = r c }
+      return "^" r "$" }
+    BEGIN { n = split(ENVIRON["SB_PATS"], p, "\n"); for (i = 1; i <= n; i++) if (p[i] != "") rx[++m] = re(p[i]) }
+    NF { for (i = 1; i <= m; i++) if ($0 ~ rx[i]) { print; next } }'
+}
+if [ -n "$aff_on" ]; then
+  # Each done entry's Covers: lines, by gate.
+  covers=$( [ -f "$donev" ] && awk -v tab="$TAB" '/^## / { gate = substr($0, 4); next } gate != "" && /^Covers:/ { print gate tab substr($0, 8) }' "$donev")
+  rows=$(printf '%s\n' "$rows" | while IFS="$TAB" read -r gate cmd; do
+    case "$gate" in ("plan "*) printf '%s\t%s\n' "$gate" "$cmd"; continue ;; esac
+    case "$cmd" in (MANUAL|NONE) printf '%s\t%s\n' "$gate" "$cmd"; continue ;; esac
+    cov=$(printf '%s\n' "$covers" | awk -F "$TAB" -v g="$gate" '$1 == g { print $2 }' | tr '\n' ' ')
+    pats=$(aff_patterns "$cmd" "$(printf '%s' "$cov" | sed 's/^ *//; s/ *$//')")
+    if printf '%s\n' "$pats" | grep -qx ALL; then
+      why="it names the whole project"
+    elif u=$(printf '%s\n' "$pats" | sed -n 's/^UNKNOWN //p' | head -n 1) && [ -n "$u" ]; then
+      why="it cannot be judged, so it runs: $u"
+    else
+      hits=$(aff_hits "$(printf '%s\n' "$pats" | grep -v '^UNKNOWN ' | sort -u)")
+      if [ -z "$hits" ]; then printf '%s\t%s%s\n' "$gate" "$SKIPT" "$cmd"; continue; fi
+      why="$aff_gate changed what it exercises: $(printf '%s\n' "$hits" | awk 'NR <= 3 { printf "%s%s", (NR > 1 ? ", " : ""), $0 } END { if (NR > 3) printf ", and %d more", NR - 3 }')"
+    fi
+    # Why it runs, for the report: "#AFF<TAB><gate><TAB><why>".
+    printf '#AFF\t%s\t%s\n' "$gate" "$why"
+    printf '%s\t%s\n' "$gate" "$cmd"
+  done)
+  aff_why=$(printf '%s\n' "$rows" | sed -n "s/^#AFF$TAB//p")
+  rows=$(printf '%s\n' "$rows" | grep -v "^#AFF$TAB")
+fi
 
 # How many commands run at once: proofs.jobs, read as the header says. jobs_said is the line that
 # says what was decided, printed only when the key is set.
@@ -287,7 +480,12 @@ moved() { { printf '%s\n' "$1"; printf '%s\n' "$2"; } | sed '/^$/d' | sort | uni
 # Several at once: every distinct command runs first, each worker claiming the next unclaimed one
 # in the done entries' order (mkdir is atomic), and the report below reads their results.
 [ -z "$runner_said" ] || echo "run-proofs: $runner_said"
-uniq_cmds=$(printf '%s\n' "$rows" | awk -F "$TAB" '$2 != "MANUAL" && $2 != "NONE" && !seen[$2]++' | wc -l | tr -d ' ')
+[ -z "$aff_said" ] || echo "run-proofs: $aff_said"
+if [ -n "$aff_on" ]; then
+  _ns=$(printf '%s\n' "$rows" | awk -F "$TAB" '$2 == "SKIP"' | wc -l | tr -d ' ')
+  echo "run-proofs: proofs.rerun is affected: a shipped gate's proof is re-run only when $aff_gate changed what it exercises ($(printf '%s\n' "$aff_changes" | grep -c .) file(s) changed since $(git rev-parse --short "$aff_base" 2>/dev/null || echo "$aff_base")); $_ns proof command(s) are not, and the project's full scheduled run covers them"
+fi
+uniq_cmds=$(printf '%s\n' "$rows" | awk -F "$TAB" '$2 != "MANUAL" && $2 != "NONE" && $2 != "SKIP" && !seen[$2]++' | wc -l | tr -d ' ')
 [ "$jobs" -le "$uniq_cmds" ] || jobs=$uniq_cmds
 [ -z "$jobs_said" ] || {
   if [ "$jobs" -gt 1 ]; then echo "run-proofs: $jobs_said: up to $jobs proof commands at once; the results follow when all have run"
@@ -307,12 +505,12 @@ if [ "$jobs" -gt 1 ]; then
   }
   : > "$memo/queue-alone"
   # A planted-violation proof beside others fails them: say so where proofs.alone does not cover it.
-  printf '%s\n' "$rows" | awk -F "$TAB" '$2 != "MANUAL" && $2 != "NONE" { c = $2; gsub(/\047[^\047]*\047/, "", c); gsub(/"[^"]*"/, "", c); if (tolower(c) ~ /plant/ && !seen[$2]++) print $2 }' |
+  printf '%s\n' "$rows" | awk -F "$TAB" '$2 != "MANUAL" && $2 != "NONE" && $2 != "SKIP" { c = $2; gsub(/\047[^\047]*\047/, "", c); gsub(/"[^"]*"/, "", c); if (tolower(c) ~ /plant/ && !seen[$2]++) print $2 }' |
     while IFS= read -r _pc; do
       { [ -n "$alone" ] && alone_cmd "$_pc"; } || echo "run-proofs: warning: \`$_pc\` looks like a proof that plants violations, and runs beside others; name it in proofs.alone so it runs by itself"
     done
   printf '%s\n' "$rows" | while IFS="$TAB" read -r gate cmd; do
-    case "$cmd" in MANUAL|NONE) continue ;; esac
+    case "$cmd" in MANUAL|NONE|"$SKIPT"*) continue ;; esac
     if [ -n "$alone" ] && alone_cmd "$cmd"; then q="$memo/queue-alone"; else q="$memo/queue"; fi
     printf '%s\t%s\n' "$(printf '%s' "$cmd" | sb_hash)" "$cmd" >> "$q"
   done
@@ -326,7 +524,8 @@ if [ "$jobs" -gt 1 ]; then
       tree > "$w.before"
       run_cmd "$cmd" > "$w.log" 2>&1 < /dev/null &
       _c=$!
-      if wait "$_c"; then r=pass; else r=fail; fi
+      wait "$_c"; r=$?
+      case $r in 0) r=pass ;; 77) r=notrun ;; *) r=fail ;; esac
       _c=
       tree > "$w.after"
       echo "$r" > "$w.res"
@@ -346,12 +545,15 @@ if [ "$jobs" -gt 1 ]; then
   ended=$(moved "$start" "$(tree)")
 fi
 
-failed= left= status=0 pfailed=
+failed= left= status=0 pfailed= notrun= pnotrun=
+# notrun_for GATE: a proof of GATE was not run (exit 77): no pass of the plan is recorded.
+notrun_for() { case "$1" in "plan "*) pnotrun=1 ;; *) notrun="$notrun $1" ;; esac; }
 # failed_for GATE: a failure counts against GATE (the gate in flight's own, or a shipped one's).
 failed_for() { case "$1" in "plan "*) pfailed=1 ;; *) failed="$failed $1" ;; esac; status=1; }
 while IFS="$TAB" read -r gate cmd; do
   case "$cmd" in
     MANUAL) echo "manual, not re-run: $gate"; continue ;;
+    "$SKIPT"*) echo "not affected, not re-run: $gate: ${cmd#"$SKIPT"} (it exercises none of $aff_gate's changes)"; continue ;;
     NONE) echo "no proof to re-run: $gate"; continue ;;
   esac
   m="$memo/$(printf '%s' "$cmd" | sb_hash)"
@@ -359,6 +561,9 @@ while IFS="$TAB" read -r gate cmd; do
     # Run already in this run, for another gate: its result stands for this one too.
     if [ "$(cat "$m.status")" = pass ]; then
       echo "pass: $gate: $cmd (ran once for $(cat "$m.gate"), not run again)"
+    elif [ "$(cat "$m.status")" = notrun ]; then
+      echo "not run: $gate: $cmd (skipped once for $(cat "$m.gate"), exit 77)"
+      notrun_for "$gate"
     else
       echo "FAIL: $gate: $cmd (ran once for $(cat "$m.gate"), not run again; its output is above)"
       failed_for "$gate"
@@ -373,13 +578,21 @@ while IFS="$TAB" read -r gate cmd; do
       printf '%s\n' "$ended" | grep -Fqx -- "$f" && printf '%s\n' "$f"; done)
   else
     before=$(tree)
-    if (run_cmd "$cmd") > "$m.log" 2>&1 < /dev/null; then echo pass > "$m.res"; else echo fail > "$m.res"; fi
+    (run_cmd "$cmd") > "$m.log" 2>&1 < /dev/null; r=$?
+    case $r in 0) echo pass > "$m.res" ;; 77) echo notrun > "$m.res" ;; *) echo fail > "$m.res" ;; esac
     after=$(tree)
     [ "$before" = "$after" ] || changed=$(moved "$before" "$after")
   fi
   if [ "$(cat "$m.res")" = pass ]; then
     echo pass > "$m.status"
     echo "pass: $gate: $cmd"
+  elif [ "$(cat "$m.res")" = notrun ]; then
+    # Exit 77: the proof, or proofs.runner, skipped it (a test runner's "skipped"); neither a pass
+    # nor a failure.
+    echo notrun > "$m.status"
+    echo "not run: $gate: $cmd (exit 77: it, or proofs.runner, skipped it)"
+    tail -n 5 "$m.log" | sed 's/^/    /'
+    notrun_for "$gate"
   else
     echo fail > "$m.status"
     echo "FAIL: $gate: $cmd"
@@ -398,13 +611,22 @@ EOF
 if [ -n "$left" ]; then
   echo "run-proofs: a proof left changes in the tree (${left# }). A proof that changes the tree must undo it before it exits, even when it fails; undo what it left, and file the fix to the proof through /serial-build:intake."
 fi
+if [ -n "$notrun" ]; then
+  echo "run-proofs: a proof of$(printf ' %s' $(printf '%s\n' $notrun | sort -u)) was not run (exit 77, skipped): it neither passed nor failed, so run it where it can run before relying on it"
+fi
 if [ -n "$failed" ]; then
   for g in $(printf '%s\n' $failed | sort -u); do
-    echo "run-proofs: $g fails its proof; move it back with: ship-gate.sh --regress $g --failed \"<the failing output above>\""
+    _w=$(printf '%s\n' "$aff_why" | awk -F "$TAB" -v g="$g" '$1 == g { print $2; exit }')
+    case "$_w" in "$aff_gate changed"*)
+      echo "run-proofs: $g fails its proof, and $_w, so that change is the likely cause: fix it in $aff_gate. Only when $g's own code is what is wrong, move it back with: ship-gate.sh --regress $g --failed \"<the failing output above>\"" ;;
+    *) echo "run-proofs: $g fails its proof; move it back with: ship-gate.sh --regress $g --failed \"<the failing output above>\"" ;;
+    esac
   done
 fi
 if [ -n "$pfailed" ]; then
   echo "run-proofs: $pgate, the gate in flight, fails a proof of its own plan (above), so it does not ship; fix the product, or the proof where the proof is what is wrong. This is not a regression: nothing is moved back."
+elif [ -n "$planned" ] && [ -n "$pcmds" ] && [ -n "$pnotrun" ]; then
+  echo "run-proofs: a proof of $pgate was not run (exit 77, skipped), so no pass is recorded for it; ship-gate.sh will run them itself."
 elif [ -n "$planned" ] && [ -n "$pcmds" ]; then
   # The pass counts for ship-gate.sh only as a pass of this exact tree: the commit, with no
   # tracked file changed, the commands as the plan lists them now, and the untracked files as

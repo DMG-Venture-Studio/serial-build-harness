@@ -171,6 +171,38 @@ case "${1:-}" in park|answer|mark-brief|mark-agent-demo|spend|drift|owed) mode=$
 if [ "$mode" = step ]; then root=${1:-$(sb_project_root)}; else root=$(sb_project_root); fi
 cd "$root" || exit 1
 SB_ROOT=$(pwd)
+# Several gates in flight (the files layout) and no SB_GATE naming one of them: the commands that
+# write one gate's plan (park, answer, mark-brief, mark-agent-demo, drift) would name no plan.
+# answer takes the one gate whose plan holds a parked question when only one does; otherwise each
+# says which gates are in flight and how to name one, rather than that "docs/plan/<gate>.md" has
+# no question.
+case "$mode" in park|answer|mark-brief|mark-agent-demo|drift)
+  if sb_files_layout && { sb_active_gate >/dev/null; [ $? -eq 2 ]; }; then
+    _inflight=$(sb_plans)
+    _asked=
+    [ "$mode" != answer ] || _asked=$(printf '%s\n' "$_inflight" | while IFS= read -r _g; do
+      [ -n "$_g" ] || continue
+      awk '/^## / { exit } { s = tolower($0); gsub(/^[ \t*]+/, "", s); if (s ~ /^ask first([:*]|$)/) { f = 1; exit } } END { exit !f }' "$(sb_plan_file "$_g")" 2>/dev/null && printf '%s\n' "$_g"
+    done)
+    if [ -n "$_asked" ] && [ "$(printf '%s\n' "$_asked" | grep -c .)" -eq 1 ]; then
+      SB_GATE=$_asked; export SB_GATE
+      printf 'next-step: %s is the only gate in flight with a parked question, so the answer is %s'"'"'s\n' "$SB_GATE" "$SB_GATE"
+    else
+      _which="$(printf '%s\n' "${_asked:-$_inflight}" | sed '/^$/d' | tr '\n' ' ' | sed 's/ $//; s/ /, /g')"
+      _how="SB_GATE=<gate> sh \"$SB_PLUGIN/scripts/next-step.sh\" $mode"
+      if [ -n "${SB_GATE:-}" ]; then
+        printf 'next-step: SB_GATE names %s, which is not in flight here (no %s); the gates in flight are: %s. Name one: %s\n' "$SB_GATE" "$(sb_plan_file "$SB_GATE")" "$_which" "$_how" >&2
+      elif [ -n "$_asked" ]; then
+        printf 'next-step: several gates in flight have a parked question (%s), so say whose answer this is: %s\n' "$_which" "$_how" >&2
+      elif [ "$mode" = answer ]; then
+        printf 'next-step: no gate in flight has a parked question (an "Ask first:" line) to answer; the gates in flight are: %s\n' "$_which" >&2
+      else
+        printf 'next-step: several gates are in flight (%s), so say which one: %s\n' "$_which" "$_how" >&2
+      fi
+      exit 1
+    fi
+  fi ;;
+esac
 # The ledger, by lib.sh: the files written, and the views read (the whole plan, the roadmap, the
 # open questions).
 plan=$(sb_plan_file) plan_demo=$(sb_demo_file) planv=$(sb_plan_view)
@@ -718,7 +750,8 @@ if [ -n "$first" ]; then
          say gate yes "a reviewed draft of the plan for $first is saved; only the owner approves a plan" "/serial-build:gate$garg" \
            "Approve the plan for $first: /serial-build:gate shows the reviewed draft." ;;
       2) say wait no "a draft of the plan for $first was started and is not saved: a session is still writing it, or one died before saving" \
-           "wait for it, or drop it so it can be drafted again: sh \"$SB_PLUGIN/scripts/plan-draft.sh\" drop $first" ;;
+           "wait for it; once no session is writing it, keep what it wrote for the next draft step to resume: sh \"$SB_PLUGIN/scripts/plan-draft.sh\" stop $first (or drop it to start over: plan-draft.sh drop $first)" ;;
+      4) say draft no "a draft of the plan for $first stopped before it was saved; what it wrote is kept on its draft branch, and is resumed" "/serial-build:gate --draft $first, in the worktree that plan-draft.sh start $first names (it resumes the kept draft)" ;;
       *) say draft no "the next roadmap gate, $first, has no plan and no draft" "/serial-build:gate --draft $first, in the worktree that plan-draft.sh start $first names" ;;
     esac
   fi

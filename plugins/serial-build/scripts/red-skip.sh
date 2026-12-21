@@ -10,12 +10,14 @@
 #       as product code though generated) since its plan was added (read the way short-lane.sh --diff
 #       reads them), with any uncommitted change, touch no product code. No red run is due.
 #   red-skip.sh clean-run [--write]   red.thresholds.clean_run_ends: the last run found nothing,
-#       and no product code differs now from the commit it was cut from. No further run is due,
+#       and the gate's own changes since the commit it was cut from (its first-parent commits and
+#       its uncommitted edits, lib.sh sb_red_moved; never what a catch-up merge of another branch
+#       brought in) move no product code. No further run is due,
 #       even when code moving while it ran filed it as a partial run. When product code did
 #       change, only a delta run on what moved is due, and it says so.
 #   red-skip.sh delta [--write]       red.delta_paths: the last run had findings, and nothing
-#       under red.delta_paths (the shared code other gates run through) differs from the commit
-#       it was cut from, so the fixes need no delta run.
+#       under red.delta_paths (the shared code other gates run through) was moved by the gate's
+#       own changes since the commit it was cut from, so the fixes need no delta run.
 #   red-skip.sh auto                  for next-step.sh: writes the first of no-change and
 #       clean-run that applies.
 #   red-skip.sh lanes                 red.thresholds.untouched_lanes: each lane of red.lanes,
@@ -79,8 +81,8 @@ clean_run() {
   esac
   [ -n "$cut" ] || { why="the last red run names no commit it was cut from"; return 1; }
   moved=$(sb_red_moved "$cut")
-  [ -z "$moved" ] || { why="the last red run, cut from $(short "$cut"), found nothing, and product code changed since: $(list "$moved"); a delta run on what moved is due (/serial-build:red --delta)"; return 1; }
-  line="Red skipped: the last run, cut from \`$(short "$cut")\`, found nothing, and no product code has changed since, so no further run is due."
+  [ -z "$moved" ] || { why="the last red run, cut from $(short "$cut"), found nothing, and the gate's own changes moved product code since: $(list "$moved"); a delta run on what moved is due (/serial-build:red --delta)"; return 1; }
+  line="Red skipped: the last run, cut from \`$(short "$cut")\`, found nothing, and the gate's own changes have moved no product code since, so no further run is due."
 }
 delta() {
   sb_get "$SB_CFG" red.delta_paths.# >/dev/null 2>&1 || { why="the config has no red.delta_paths"; return 1; }

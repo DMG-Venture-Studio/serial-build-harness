@@ -363,13 +363,21 @@ fi
 # How many proof commands run-proofs.sh runs at once: "proofs.jobs", "auto" or a whole number.
 if printf '%s\n' "$cfg" | grep -q '^proofs'; then
   for k in $(printf '%s\n' "$cfg" | sed -n 's/^proofs\.\([A-Za-z_]*\).*/\1/p' | sort -u); do
-    case "$k" in jobs|alone|runner|local) ;; *) err "\"proofs\" has an unknown key \"$k\" (jobs, alone, runner, local)" ;; esac
+    case "$k" in jobs|alone|runner|local|rerun) ;; *) err "\"proofs\" has an unknown key \"$k\" (jobs, alone, runner, local, rerun)" ;; esac
   done
   _prn=$(sb_get "$cfg" proofs.runner 2>/dev/null) || _prn=
   if printf '%s\n' "$cfg" | grep -q '^proofs\.runner' && [ -z "$_prn" ]; then err "\"proofs.runner\" is empty: a command each proof is handed to, such as \"fleet exec -q --\""; fi
   _plo=$(_k=0; _n=$(sb_count "$cfg" proofs.local); while [ "$_k" -lt "$_n" ]; do sb_get "$cfg" "proofs.local.$_k"; _k=$((_k + 1)); done)
   [ -z "$_plo" ] || say "proofs.local: a proof command holding or matching one of these runs on this machine$([ -n "$_prn" ] || echo ', as every proof does without proofs.runner'): $(printf '%s\n' "$_plo" | sed 's/.*/"&"/' | tr '\n' ' ' | sed 's/ $//')"
-  [ -z "$_prn" ] || say "proofs.runner: each proof command runs as: $_prn sh -c '<the proof>'$(case "$_prn" in *fleet*) echo ", on a mac-fleet worker, against this tree as it is" ;; esac)"
+  [ -z "$_prn" ] || say "proofs.runner: each proof command runs as: $_prn sh -c '<the proof>'$(case "$_prn" in (*fleet*) echo ", on a mac-fleet worker, against this tree as it is" ;; esac)"
+  _prr=$(sb_get "$cfg" proofs.rerun 2>/dev/null) || _prr=
+  if printf '%s\n' "$cfg" | grep -q '^proofs\.rerun'; then
+    case "$_prr" in
+      all) say "proofs.rerun: all, so the handoff re-runs every shipped gate's proof at each ship, as without the key" ;;
+      affected) say "proofs.rerun: affected, so the handoff re-runs a shipped gate's proof only when the gate in flight changed what it exercises (the paths its command names, what those files import, its done entry's Covers: lines); a proof that cannot be judged (make check) still runs, once. The rest are left to the project's full scheduled run (a weekly CI run), which must exist" ;;
+      *) err "\"proofs.rerun\" is \"$_prr\": \"all\" (every shipped proof at each ship, the default) or \"affected\" (only those the gate's changes reach)" ;;
+    esac
+  fi
   _pj=$(sb_get "$cfg" proofs.jobs 2>/dev/null) || _pj=
   _pal=$(_k=0; _n=$(sb_count "$cfg" proofs.alone); while [ "$_k" -lt "$_n" ]; do sb_get "$cfg" "proofs.alone.$_k"; _k=$((_k + 1)); done)
   if printf '%s\n' "$cfg" | grep -q '^proofs\.alone' && [ -z "$_pal" ]; then err "\"proofs.alone\" is a list of patterns (a substring or a shell glob of a proof command), such as [\"make plants\", \"docker run*\"]"; fi
