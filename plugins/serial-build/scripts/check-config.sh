@@ -19,7 +19,7 @@ if ! cfg=$(sb_flatten < "$file" 2>&1); then
   exit 1
 fi
 
-known="version enabled hooks driver owner inbox generated checks red threat_model standing release ledger short_lane score lanes autonomy review proofs"
+known="version enabled hooks driver owner inbox generated checks red threat_model standing release ledger short_lane score lanes autonomy review intake proofs"
 for key in $(printf '%s\n' "$cfg" | cut -f 1 | cut -d . -f 1 | sort -u); do
   case " $known " in *" $key "*) ;; *) warn "unknown key \"$key\" is ignored" ;; esac
 done
@@ -231,7 +231,7 @@ for k in $(printf '%s\n' "$cfg" | sed -n 's/^red\.thresholds\.\([A-Za-z_]*\).*/\
     no_product_change|clean_run_ends|untouched_lanes)
       case "$(sb_get "$cfg" "red.thresholds.$k")" in
         true) case "$k" in
-            no_product_change) say "red threshold: a gate whose own commits touch no product code (only docs, tests or generated files) gets no red run" ;;
+            no_product_change) say "red threshold: a gate whose own commits touch no product code (only docs, tests or generated files$( _l=$(sb_count "$cfg" red.lanes); _i=0; _a=$([ "$_l" -gt 0 ] && echo 1); while [ "$_i" -lt "$_l" ]; do sb_get "$cfg" "red.lanes.$_i.paths.#" >/dev/null 2>&1 || _a=; _i=$((_i + 1)); done; [ -z "$_a" ] || echo ", or code outside every red lane's paths")) gets no red run, and no red session: next-step.sh records the skip itself" ;;
             clean_run_ends) say "red threshold: a run that found nothing ends the red lane while no product code changes after it; when some does, only a delta run on what moved" ;;
             untouched_lanes) say "red threshold: a lane of red.lanes, after the first, whose paths the gate does not touch is skipped" ;;
           esac ;;
@@ -363,13 +363,21 @@ fi
 # How many proof commands run-proofs.sh runs at once: "proofs.jobs", "auto" or a whole number.
 if printf '%s\n' "$cfg" | grep -q '^proofs'; then
   for k in $(printf '%s\n' "$cfg" | sed -n 's/^proofs\.\([A-Za-z_]*\).*/\1/p' | sort -u); do
-    case "$k" in jobs|alone|runner|local|rerun) ;; *) err "\"proofs\" has an unknown key \"$k\" (jobs, alone, runner, local, rerun)" ;; esac
+    case "$k" in jobs|alone|runner|local|rerun|source) ;; *) err "\"proofs\" has an unknown key \"$k\" (jobs, alone, runner, local, rerun, source)" ;; esac
   done
   _prn=$(sb_get "$cfg" proofs.runner 2>/dev/null) || _prn=
   if printf '%s\n' "$cfg" | grep -q '^proofs\.runner' && [ -z "$_prn" ]; then err "\"proofs.runner\" is empty: a command each proof is handed to, such as \"fleet exec -q --\""; fi
   _plo=$(_k=0; _n=$(sb_count "$cfg" proofs.local); while [ "$_k" -lt "$_n" ]; do sb_get "$cfg" "proofs.local.$_k"; _k=$((_k + 1)); done)
   [ -z "$_plo" ] || say "proofs.local: a proof command holding or matching one of these runs on this machine$([ -n "$_prn" ] || echo ', as every proof does without proofs.runner'): $(printf '%s\n' "$_plo" | sed 's/.*/"&"/' | tr '\n' ' ' | sed 's/ $//')"
   [ -z "$_prn" ] || say "proofs.runner: each proof command runs as: $_prn sh -c '<the proof>'$(case "$_prn" in (*fleet*) echo ", on a mac-fleet worker, against this tree as it is" ;; esac)"
+  _pso=$(sb_get "$cfg" proofs.source 2>/dev/null) || _pso=
+  if printf '%s\n' "$cfg" | grep -q '^proofs\.source'; then
+    case "$_pso" in
+      local) say "proofs.source: local, so the proofs run on this machine before a gate ships, as without the key" ;;
+      ci) say "proofs.source: ci, so no proof runs here before a gate ships: ship-gate.sh pushes the gate's branch, opens or finds its pull request into the default branch, and takes a green CI run on the exact head commit as the proof pass (a failed or cancelled check is a proof failing); a plan proof proofs.local names reads not run. The repository's CI must run on pull requests into the default branch, and gh must be logged in" ;;
+      *) err "\"proofs.source\" is \"$_pso\": \"local\" (the proofs run here, the default) or \"ci\" (a green CI run on the pushed head commit is the proof pass)" ;;
+    esac
+  fi
   _prr=$(sb_get "$cfg" proofs.rerun 2>/dev/null) || _prr=
   if printf '%s\n' "$cfg" | grep -q '^proofs\.rerun'; then
     case "$_prr" in
@@ -415,12 +423,30 @@ case "$_rr" in
   *) say "review.reviewers: a plan draft's first pass runs as $_rr reviewer(s) at once, each with its share of the attack questions (3 when unset); later passes review only what the fold changed" ;;
 esac
 for k in $(printf '%s\n' "$cfg" | sed -n 's/^review\.\([A-Za-z_]*\).*/\1/p' | sort -u); do
-  case "$k" in passes|reviewers) ;; *) err "\"review\" has an unknown key \"$k\" (passes, reviewers)" ;; esac
+  case "$k" in passes|reviewers|sized) ;; *) err "\"review\" has an unknown key \"$k\" (passes, reviewers, sized)" ;; esac
 done
+# Reviews sized to the change: "review.sized" (true, or leave it out).
+_rs=$(sb_get "$cfg" review.sized 2>/dev/null) || _rs=
+case "$_rs" in
+  ''|false) ;;
+  true) say "review.sized: a review is sized to the change: under autonomy.hold_review a build's change to its own plan that keeps the plan's structure (the acceptance, Demo by, each task's text, the proof, the attack list, Depends on, Decided, Covers, Lane and every recorded answer) is cleared with no hold review, listed in hold-reviews.tsv (without autonomy.hold_review the owner still reads it)"
+       say "review.sized: a saved plan draft goes to the owner with no further review pass while its own roadmap section and the gates it depends on read as they did when it was reviewed and no decision record naming the gate was added or changed since (plan-draft.sh delta); and intake skips its source review when the source is one sentence of the owner's, quoted verbatim" ;;
+  *) err "\"review.sized\" is \"$_rs\": true or false" ;;
+esac
+# How intake records a decision that replaces another: "intake.records", "amend" (unset) or "supersede".
+for k in $(printf '%s\n' "$cfg" | sed -n 's/^intake\.\([A-Za-z_]*\).*/\1/p' | sort -u); do
+  case "$k" in records) ;; *) err "\"intake\" has an unknown key \"$k\" (records)" ;; esac
+done
+_ir=$(sb_get "$cfg" intake.records 2>/dev/null) || _ir=
+case "$_ir" in
+  ''|amend) ;;
+  supersede) say "intake.records: supersede: a decision that replaces another is one new record naming what it replaces on a Supersedes: line; older records are never edited" ;;
+  *) err "\"intake.records\" is \"$_ir\": \"supersede\" (one new record names what it replaces), or \"amend\"; leave it out for amend" ;;
+esac
 # What the owner settled for every gate: "autonomy".
 if printf '%s\n' "$cfg" | grep -q '^autonomy\.'; then
   for k in $(printf '%s\n' "$cfg" | sed -n 's/^autonomy\.\([A-Za-z_]*\).*/\1/p' | sort -u); do
-    case "$k" in plans|demos|hold|hold_review|owner_reasons|floor_changes) ;; *) err "\"autonomy\" has an unknown key \"$k\" (plans, demos, hold, hold_review, owner_reasons, floor_changes)" ;; esac
+    case "$k" in plans|demos|hold|hold_review|owner_reasons|floor_changes|hold_new_records) ;; *) err "\"autonomy\" has an unknown key \"$k\" (plans, demos, hold, hold_review, owner_reasons, floor_changes, hold_new_records)" ;; esac
   done
   _ap=$(sb_get "$cfg" autonomy.plans 2>/dev/null) || _ap=
   _ah=$(_i=0 _n=$(sb_count "$cfg" autonomy.hold); while [ "$_i" -lt "$_n" ]; do sb_get "$cfg" "autonomy.hold.$_i"; _i=$((_i + 1)); done | tr '\n' ' ' | sed 's/ $//')
@@ -430,8 +456,14 @@ if printf '%s\n' "$cfg" | grep -q '^autonomy\.'; then
   _ar=$(sb_get "$cfg" autonomy.hold_review 2>/dev/null) || _ar=
   case "$_ar" in
     '') ;;
-    agent) say "autonomy.hold_review: a driver session's change to what only the owner decides is put to the adversarial reviewer, which clears the hold on Approve as is or a committed Fold and approve; it still stops for the owner on spend, an irreversible deletion, a floor or Owner only question, a new noun, adapter, surface or external, or a loosened rule, check or list that limits what the product may do, say or collect (and any that serves autonomy.owner_reasons), and never clears a change to the red lane's record or a recorded answer. Every clearing is listed in the driver's hold-reviews.tsv" ;;
+    agent) say "autonomy.hold_review: a driver session's change to what only the owner decides is put to the adversarial reviewer, which clears the hold on Approve as is or a committed Fold and approve; it still stops for the owner on spend, an irreversible deletion, a floor or Owner only question, a new noun, adapter, surface or external, or a loosened rule, check or list that limits what the product may do, say or collect (and any that serves autonomy.owner_reasons), and never clears a change to the red lane's record or a recorded answer (but, under autonomy.plans reviewed, a change that only adds Taken: lines taking the plan's own recommendation on a question raised during the build is put to the reviewer, unless the question is Owner only or names an owner reason). Every clearing is listed in the driver's hold-reviews.tsv" ;;
     *) err "\"autonomy.hold_review\" is \"$_ar\": \"agent\", or leave it out (the owner reads a held change and clears it with --reviewed)" ;;
+  esac
+  _an=$(sb_get "$cfg" autonomy.hold_new_records 2>/dev/null) || _an=
+  case "$_an" in
+    ''|true) ;;
+    false) say "autonomy.hold_new_records: false, so a new decision record a task of the approved plan names (by path or slug) is cleared with no hold review under autonomy.hold_review, listed in hold-reviews.tsv; a new record no task names still holds" ;;
+    *) err "\"autonomy.hold_new_records\" is \"$_an\": true or false (true when unset: every new decision record holds)" ;;
   esac
   _af=$(sb_get "$cfg" autonomy.floor_changes 2>/dev/null) || _af=
   case "$_af" in

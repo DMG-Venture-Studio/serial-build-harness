@@ -185,7 +185,12 @@ runs still meets the whole "Tried to break" list. File the run with one
 lanes ran and why the others did not.
 
 **The project's thresholds.** A project may set `red.thresholds` and `red.delta_paths` in its
-config to spare runs that could find nothing (`red-skip.sh` applies them; each is off unless set):
+config to spare runs that could find nothing (`red-skip.sh` applies them; each is off unless set).
+`no_product_change` and `clean_run_ends` never reach this skill: `next-step.sh` records those
+skips itself, with no model. A project that runs red by risk names in each lane's `paths` only
+its shared code and the surfaces an outsider reaches. With `no_product_change` on, a gate whose
+own changes lie outside every lane then gets no red session at all.
+
 
 - `untouched_lanes`: before a full run, `sh "${CLAUDE_PLUGIN_ROOT}/scripts/red-skip.sh" lanes`
   prints each lane after the first whose paths the gate does not touch, as `<lane>: <why>`. Brief
@@ -224,6 +229,12 @@ Save each agent's full response, verbatim, with the Write tool, to a file outsid
 sh "${CLAUDE_PLUGIN_ROOT}/scripts/red-file.sh" --output <response file> --cost "<duration>, <tokens>"
 ```
 
+- Order matters, so a re-pin can tell the test still catches the bug:
+  - Before filing, run the project's formatter or lint fix (what its commit hook runs) on the red
+    tests the agent wrote, so the blob red-file.sh records is the one the commit keeps.
+  - File and commit the record before any fix is written or committed. red-repin.sh tests a
+    changed test on the commit the run was cut from, so an early fix does not block it, but
+    the record is the verdict on the code the run attacked.
 - Every clone cut for the run is imported without being named.
 - `--cost` is the duration and token count the harness reported for the agent, so the done entry
   states what the red lane really cost.

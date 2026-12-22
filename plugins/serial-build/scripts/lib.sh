@@ -410,6 +410,23 @@ sb_roadmap_at() {
 }
 # sb_plan_added [GATE]: the commit that added the plan in flight; empty when it was never committed.
 sb_plan_added() { git log --diff-filter=A --format=%H -1 -- "$(sb_plan_file "$@")" 2>/dev/null; }
+# sb_supersedes FILE: the slugs a decision record's "Supersedes:" lines name, one per line (a
+# dated file name or a backticked slug is read as the slug). Under "intake": {"records":
+# "supersede"} a decision that replaces another is one new record naming it there, and the
+# older record is never edited, so what is current is read forward from these lines.
+sb_supersedes() {
+  sed -n 's/^Supersedes:[ 	]*//p' "$1" 2>/dev/null | tr ',' '\n' |
+    sed 's/[`* 	]//g; s/\.md$//; s/^[0-9]\{4\}-[0-9]\{2\}-[0-9]\{2\}-//' | sed '/^$/d'
+}
+# sb_superseded_by SLUG: the slugs of the decision records (docs/decisions/*.md under SB_ROOT)
+# whose "Supersedes:" line names SLUG, one per line.
+sb_superseded_by() {
+  for _sb_df in "${SB_ROOT:-.}"/docs/decisions/*.md; do
+    [ -f "$_sb_df" ] || continue
+    sb_supersedes "$_sb_df" | grep -qxF -- "$1" || continue
+    _sb_ds=${_sb_df##*/}; printf '%s\n' "${_sb_ds%.md}" | sed 's/^[0-9]\{4\}-[0-9]\{2\}-[0-9]\{2\}-//'
+  done
+}
 # sb_is_done_path REL: REL, a path from the project root, is one only ship-gate.sh writes: the
 # done record, and in the files layout each entry's file and their order.
 sb_is_done_path() {

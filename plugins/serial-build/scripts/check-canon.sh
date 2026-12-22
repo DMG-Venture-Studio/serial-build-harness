@@ -268,6 +268,18 @@ check_record() { # a function, not inline: bash 3.2 misparses case inside $( )
 problems=$(for f in "$docs"/decisions/*.md; do [ -f "$f" ] && check_record "$f"; done)
 report "every decision record has Date, Decided, Rejected, Reopens if" "$problems"
 
+# A record that replaces others names them on a "Supersedes:" line (intake.records supersede);
+# each must be a decision record. Said only where some record has such a line.
+if grep -lq '^Supersedes:' "$docs"/decisions/*.md 2>/dev/null; then
+  problems=$(for f in "$docs"/decisions/*.md; do
+    [ -f "$f" ] || continue
+    sb_supersedes "$f" | while IFS= read -r s; do
+      ls "$docs"/decisions/[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]-"$s".md >/dev/null 2>&1 || printf '%s: Supersedes: %s names no decision record\n' "$f" "$s"
+    done
+  done)
+  report "every Supersedes: line names a decision record" "$problems"
+fi
+
 # The glossary is alphabetical; entries added since the last commit need the owner's approval by name.
 if [ -f "$docs/glossary.md" ]; then
   problems=$(awk -v file="$docs/glossary.md" '/^- \*\*/ { t = $0; sub(/^- \*\*/, "", t); sub(/\*\*.*/, "", t); t = tolower(t)

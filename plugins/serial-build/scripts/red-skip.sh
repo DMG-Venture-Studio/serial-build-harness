@@ -68,7 +68,14 @@ no_change() {
   [ -n "$base" ] || { why="the plan has never been committed, so there is no commit the gate started from"; return 1; }
   moved=$(sb_red_gate_product "$base")
   [ -z "$moved" ] || { why="the gate changed product code since $(short "$base"): $(list "$moved")"; return 1; }
-  line="Red skipped: no product change since \`$(short "$base")\`. The gate's own commits touch only docs, tests or generated files, so no red run is due."
+  # Where every lane of red.lanes names its paths, code outside all of them is not product code to
+  # the red lane (lib.sh sb_product_files): the project ran red by risk, on what its lanes hold.
+  _what="docs, tests or generated files"
+  _ln=$(sb_count "$SB_CFG" red.lanes) _li=0 _all=
+  [ "$_ln" -gt 0 ] && _all=1
+  while [ "$_li" -lt "$_ln" ]; do sb_get "$SB_CFG" "red.lanes.$_li.paths.#" >/dev/null 2>&1 || _all=; _li=$((_li + 1)); done
+  [ -z "$_all" ] || _what="docs, tests, generated files or code outside every red lane's paths"
+  line="Red skipped: no product change since \`$(short "$base")\`. The gate's own commits touch only $_what, so no red run is due."
 }
 clean_run() {
   sb_red_threshold clean_run_ends || { why="red.thresholds.clean_run_ends is not on"; return 1; }

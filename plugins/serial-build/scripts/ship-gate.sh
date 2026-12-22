@@ -54,6 +54,24 @@
 #     files as they were (lib.sh, sb_proofs_key), they are not run again; with no
 #     such record, or one for another commit, command list or tree, they run here.
 #
+#     Shipping on CI. With "proofs": {"source": "ci"} in .claude/serial-build.json no
+#     proof runs here: once the acceptance checks pass, the gate's branch (the one
+#     checked out; never the default branch, nor a detached HEAD) is pushed, its pull
+#     request opened against the repository's default branch (origin/HEAD, else main)
+#     or found open, and a green CI run on the exact head commit is the proof pass:
+#     every check run and commit status on that commit completed, with success,
+#     neutral or skipped, and at least one of them. A failed, cancelled, timed-out or
+#     action_required check is a proof failing (the gate does not ship; it is not a
+#     regression). A tracked file changed and not committed is refused first, since CI
+#     tests the commit and not this tree; so is an open pull request into another base
+#     (the CI may run only on pull requests into the default branch). The wait is
+#     bounded (SB_CI_WAIT seconds, 3600; polled every SB_CI_POLL, 30), and nothing
+#     having passed by then refuses the ship. A plan proof that proofs.local names (a
+#     live or deployed-service proof) is one the CI does not run: it reads
+#     "not run", as a proof's exit 77 does, and the entry says so. The entry records
+#     the result as "CI: green on <commit>, <n> check(s): <a check's URL>; pull
+#     request <URL>". SB_GH names the gh command (tests use a fake).
+#
 #     The score. A project may name a command that measures the running product
 #     ("score.command" in .claude/serial-build.json: a scored run over a fixed list of
 #     real cases, say). With one configured, it runs here, from the project root, once
@@ -125,6 +143,15 @@
 #     writes the entry's new checksum, and commits as
 #     "serial-build: replace proof <gate-slug>".
 #
+#     Under "proofs": {"source": "ci"} both read "passes now" from the CI instead
+#     of running the commands: the CI run on the default branch's head commit
+#     (origin/<default>, fetched first), every check green, passes them, and
+#     their Retired: or Replaced: line records it ("Passed in CI on origin/main at
+#     <commit>, <n> check(s): <URL>."). A failed, cancelled or timed-out check
+#     refuses as a failing run does, pending checks are waited for within
+#     SB_CI_WAIT, and no check at all refuses. A command proofs.local names still
+#     runs here.
+#
 # The owner's acceptance and demotions are their acts; this script only records
 # them. Pass words they actually said, never a paraphrase. Run from the project root.
 set -u
@@ -168,6 +195,155 @@ refuse() { printf 'ship-gate: %s\n' "$1" >&2; exit 1; }
 hold_proofs() {
   sb_proof_hold ship-gate.sh || refuse "a proof run (pid $(sb_proof_running)) is live; let it finish first"
   trap 'sb_proof_release; exit 130' INT TERM HUP
+}
+
+# ci_local CMD: CMD matches a pattern of proofs.local (a substring or a shell glob), so the CI,
+# which runs only what the repository's workflows run, does not run it.
+ci_local() {
+  _cl=$(_k=0; _n=$(sb_count "$SB_CFG" proofs.local); while [ "$_k" -lt "$_n" ]; do sb_get "$SB_CFG" "proofs.local.$_k"; _k=$((_k + 1)); done)
+  printf '%s\n' "$_cl" | { while IFS= read -r _cp; do
+    [ -n "$_cp" ] || continue
+    case "$1" in *"$_cp"*) exit 0 ;; esac
+    # shellcheck disable=SC2254
+    case "$1" in $_cp) exit 0 ;; esac
+  done; exit 1; }
+}
+# ci_default: the repository's default branch: origin/HEAD, else main or master on origin, else main.
+ci_default() {
+  _cd=$(git symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null) && [ -n "$_cd" ] && { echo "${_cd#origin/}"; return; }
+  for _cd in main master; do git rev-parse -q --verify "refs/remotes/origin/$_cd" >/dev/null 2>&1 && { echo "$_cd"; return; }; done
+  echo main
+}
+# ci_checks SHA: one line per check of the commit, "<ok|pend|fail><TAB><name><TAB><url>", from its
+# check runs and its commit statuses. Status 1 when gh cannot be asked.
+ci_checks() {
+  _cr=$("$gh" api "repos/{owner}/{repo}/commits/$1/check-runs?per_page=100" 2>/dev/null) || return 1
+  _cs=$("$gh" api "repos/{owner}/{repo}/commits/$1/status" 2>/dev/null) || _cs='{}'
+  { printf '%s\n' "$_cr" | sb_flatten; printf '%s\n' "$_cs" | sb_flatten | sed 's/^/S/'; } | LC_ALL=C awk -F '\t' '
+    $1 ~ /^check_runs\.[0-9]+\./ { split($1, k, "."); i = k[2]; f = k[3]; seen[i] = 1; r[i, f] = $2; next }
+    $1 ~ /^Sstatuses\.[0-9]+\./ { split($1, k, "."); i = k[2]; f = k[3]; sseen[i] = 1; t[i, f] = $2; next }
+    END {
+      for (i in seen) {
+        c = r[i, "conclusion"]
+        if (r[i, "status"] != "completed") v = "pend"
+        else if (c == "success" || c == "neutral" || c == "skipped") v = "ok"
+        else v = "fail"
+        printf "%s\t%s\t%s\n", v, r[i, "name"], (r[i, "details_url"] != "" ? r[i, "details_url"] : r[i, "html_url"])
+      }
+      for (i in sseen) {
+        s = t[i, "state"]
+        v = (s == "success") ? "ok" : (s == "pending") ? "pend" : "fail"
+        printf "%s\t%s\t%s\n", v, t[i, "context"], t[i, "target_url"]
+      }
+    }' | LC_ALL=C sort -t "$TAB" -k 2
+}
+# ci_wait SHA: waits, within SB_CI_WAIT seconds (3600), polling every SB_CI_POLL (30), for the
+# CI's checks on commit SHA. 0: green (every check completed with success, neutral or skipped, and
+# at least one), with ci_n checks and ci_url, a check's URL; 1: a check failed, was cancelled or
+# timed out (each named on stderr); 2: checks still pending at the end (ci_pending of them); 3: no
+# check at all. ci_waited is the wait.
+ci_wait() {
+  gh=${SB_GH:-gh}
+  ci_waited=${SB_CI_WAIT:-3600} _poll=${SB_CI_POLL:-30} _t0=$(date +%s) _said= ci_n=0 ci_url= ci_pending=0
+  while :; do
+    if _ck=$(ci_checks "$1"); then
+      _fail=$(printf '%s\n' "$_ck" | awk -F '\t' '$1 == "fail"')
+      if [ -n "$_fail" ]; then
+        printf '%s\n' "$_fail" | awk -F '\t' '{ print "ci: FAIL: " $2 (($3 != "") ? " (" $3 ")" : "") }' >&2
+        return 1
+      fi
+      ci_n=$(printf '%s\n' "$_ck" | grep -c '^ok' || :)
+      ci_pending=$(printf '%s\n' "$_ck" | grep -c '^pend' || :)
+      if [ "$ci_n" -gt 0 ] && [ "$ci_pending" -eq 0 ]; then
+        ci_url=$(printf '%s\n' "$_ck" | awk -F '\t' '$3 != "" { print $3; exit }')
+        printf '%s\n' "$_ck" | awk -F '\t' 'NF { print "ci: pass: " $2 }'
+        return 0
+      fi
+    else
+      ci_pending=0; [ -n "$_said" ] || { _said=1; echo "ci: $gh could not read the checks of $(git rev-parse --short "$1") yet; asking again"; }
+    fi
+    if [ $(( $(date +%s) - _t0 )) -ge "$ci_waited" ]; then
+      [ "$ci_pending" -gt 0 ] && return 2
+      return 3
+    fi
+    sleep "$_poll"
+  done
+}
+# ci_main COMMANDS WHAT: under proofs.source ci, whether COMMANDS (one per line) "pass now" for
+# --retire-proof and --replace-proof: one that proofs.local names runs here, since the CI does not
+# run it; the rest pass on a green CI run on the default branch's head commit (origin/<default>,
+# fetched first), and are not run. Refuses as a failing run does; sets ci_said, the pass as the
+# entry's line records it.
+ci_main() {
+  ci_said=
+  _rest=$(printf '%s\n' "$1" | while IFS= read -r _c; do [ -n "$_c" ] && ! ci_local "$_c" && printf '%s\n' "$_c"; done)
+  _here=$(printf '%s\n' "$1" | while IFS= read -r _c; do [ -n "$_c" ] && ci_local "$_c" && printf '%s\n' "$_c"; done)
+  if [ -n "$_rest" ]; then
+    _b=$(ci_default)
+    git fetch -q origin "$_b" > "$out" 2>&1 || { cat "$out" >&2; refuse "proofs.source is ci, and origin/$_b could not be fetched (above), so whether the proof passes now cannot be read from its CI run"; }
+    _ms=$(git rev-parse -q --verify "refs/remotes/origin/$_b^{commit}" 2>/dev/null) || refuse "proofs.source is ci, and origin has no branch $_b to read a CI run from"
+    echo "ci: reading the CI run on origin/$_b at $(git rev-parse --short "$_ms") for $2"
+    ci_wait "$_ms"; _cw=$?
+    case $_cw in
+      1) refuse "the CI run on origin/$_b at $(git rev-parse --short "$_ms") failed (above), so $slug has regressed or $_b is broken; a failing proof is never $3. Move the gate back with: ship-gate.sh --regress $slug --failed \"<the failing output>\"" ;;
+      2) refuse "the CI run on origin/$_b at $(git rev-parse --short "$_ms") had not finished after $ci_waited seconds ($ci_pending check(s) still pending), so whether the proof passes now is not known: try again once it has (SB_CI_WAIT sets the wait)" ;;
+      3) refuse "no CI check appeared on origin/$_b at $(git rev-parse --short "$_ms") within $ci_waited seconds, so whether the proof passes now cannot be read from CI (the CI may run only on pull requests, not on $_b itself); nothing was $3" ;;
+    esac
+    ci_said="Passed in CI on origin/$_b at $(git rev-parse --short=12 "$_ms"), $ci_n check(s)${ci_url:+: $ci_url}."
+    printf '%s\n' "$_rest" | while IFS= read -r _c; do echo "passes in CI, not run here: $_c"; done
+  fi
+  if [ -n "$_here" ]; then
+    hold_proofs
+    _hf=$(printf '%s\n' "$_here" | while IFS= read -r _c; do (sh -c "$_c") > /dev/null 2>&1 < /dev/null || printf '%s\n' "$_c"; done)
+    sb_proof_release
+    [ -z "$_hf" ] || refuse "\"$(printf '%s\n' "$_hf" | head -n 1)\" fails now (proofs.local names it, so it runs here), so $slug has regressed; a failing proof is never $3. Move the gate back with: ship-gate.sh --regress $slug --failed \"<the failing output>\""
+    printf '%s\n' "$_here" | while IFS= read -r _c; do echo "passes here (proofs.local, which the CI does not run): $_c"; done
+  fi
+  return 0
+}
+# ci_ready: what the CI cannot test is refused before anything else runs: a detached HEAD, the
+# default branch, and a tracked file that differs from the commit the CI would test.
+ci_ready() {
+  branch=$(git symbolic-ref -q --short HEAD 2>/dev/null) || branch=
+  [ -n "$branch" ] || refuse "proofs.source is ci, and HEAD is detached: check out the gate's branch, so it can be pushed and its pull request's CI run, then ship again"
+  base=$(ci_default)
+  [ "$branch" != "$base" ] || refuse "proofs.source is ci, and $branch is the default branch: the gate ships from a branch of its own, whose pull request into $base the CI runs on; create one (git switch -c <branch>) and ship again"
+  _tc=$(sb_tracked_changes)
+  [ -z "$_tc" ] || refuse "proofs.source is ci, and these tracked files differ from the last commit, which is what the CI tests: $(printf '%s\n' "$_tc" | tr '\n' ' ')- commit them (or undo them) and ship again"
+  return 0
+}
+# ci_pass: pushes the gate's branch, opens or finds its pull request into the default branch, and
+# waits for a green CI run on the exact head commit; sets ciline for the done entry, or refuses.
+ci_pass() {
+  gh=${SB_GH:-gh}
+  sha=$(git rev-parse HEAD) || refuse "proofs.source is ci, and there is no commit to push"
+  git push -q -u origin "$branch" > "$out" 2>&1 || { cat "$out" >&2; refuse "proofs.source is ci, and pushing $branch to origin failed (above), so the CI cannot run on it"; }
+  _pv=$("$gh" pr view "$branch" --json url,baseRefName,state 2>/dev/null) && _pv=$(printf '%s\n' "$_pv" | sb_flatten) || _pv=
+  _pst=$(sb_get "$_pv" state 2>/dev/null) || _pst=
+  if [ "$_pst" = OPEN ]; then
+    prurl=$(sb_get "$_pv" url 2>/dev/null) || prurl=
+    _pb=$(sb_get "$_pv" baseRefName 2>/dev/null) || _pb=
+    [ "$_pb" = "$base" ] || refuse "proofs.source is ci, and the open pull request for $branch ($prurl) is into $_pb, not $base, the default branch: the CI may run only on pull requests into $base, so its checks may never appear. Change its base to $base (gh pr edit $branch --base $base) and ship again"
+    echo "ci: pushed $branch at $(git rev-parse --short "$sha"); its pull request into $base is $prurl"
+  else
+    prurl=$("$gh" pr create --head "$branch" --base "$base" --title "$slug" --body "The gate $slug, shipped by serial-build's ship-gate.sh on a green CI run of this commit (proofs.source ci)." 2> "$out.err" | awk 'NF { l = $0 } END { print l }')
+    [ -n "$prurl" ] || { cat "$out.err" >&2; refuse "proofs.source is ci, and no pull request for $branch into $base could be opened (above)"; }
+    echo "ci: pushed $branch at $(git rev-parse --short "$sha"); opened its pull request into $base: $prurl"
+  fi
+  ci_wait "$sha"; _cw=$?
+  case $_cw in
+    1) refuse "a proof fails now, so $slug does not ship: the CI run on $(git rev-parse --short "$sha") failed (above; $prurl). Fix the product, or the proof where the proof is what is wrong, push, and ship again. This is not a regression: nothing is moved back." ;;
+    2) refuse "the CI run on $(git rev-parse --short "$sha") had not finished after $ci_waited seconds ($ci_pending check(s) still pending; $prurl), so $slug does not ship yet: ship again once it has (SB_CI_WAIT sets the wait)" ;;
+    3) refuse "no CI check appeared on $(git rev-parse --short "$sha") within $ci_waited seconds ($prurl), so $slug does not ship: the CI may not run on pull requests into $base, or on this branch. Check the workflows' triggers, or ship with \"proofs.source\" local" ;;
+  esac
+  ciline="CI: green on $(git rev-parse --short=12 "$sha"), $ci_n check(s)${ci_url:+: $ci_url}; pull request $prurl"
+  printf '%s\n' "$all" | while IFS= read -r _cmd; do
+    [ -n "$_cmd" ] || continue
+    if ci_local "$_cmd"; then echo "not run: $_cmd (proofs.source is ci, and the CI does not run it: proofs.local names it)"
+    else echo "proof passed in CI at $(git rev-parse --short "$sha"): $_cmd"; fi
+  done
+  _nr=$(printf '%s\n' "$all" | while IFS= read -r _cmd; do [ -n "$_cmd" ] && ci_local "$_cmd" && printf '`%s`\n' "$_cmd"; done | awk 'NF { printf "%s%s", (n++ ? ", " : ""), $0 }')
+  [ -z "$_nr" ] || ciline="$ciline; not run (proofs.local, which the CI does not run): $_nr"
 }
 
 # remove_section FILE HEADING_PREFIX SLUG: drops the "<prefix> <slug>" section, up
@@ -384,6 +560,12 @@ if [ "${1:-}" = --replace-proof ]; then
     done
     set +f
   fi
+  ci_said=
+  if [ "$(sb_get "${SB_CFG:-}" proofs.source 2>/dev/null)" = ci ]; then
+    out=$(mktemp "${TMPDIR:-/tmp}/sb-ci.XXXXXX") || exit 1
+    ci_main "$(printf '%s\n%s\n' "$olds" "$new")" "the old commands and the new one" replaced
+    rm -f "$out"
+  else
   hold_proofs
   failed=$(printf '%s\n' "$olds" | while IFS= read -r c; do (sh -c "$c") > /dev/null 2>&1 < /dev/null || printf '%s\n' "$c"; done)
   if [ -n "$failed" ]; then
@@ -398,11 +580,12 @@ if [ "${1:-}" = --replace-proof ]; then
   fi
   rm -f "$rout"
   sb_proof_release
+  fi
   newf=$(mktemp "${TMPDIR:-/tmp}/sb-replace.XXXXXX") || exit 1
   home=$(sb_done_file "$slug")
   trap 'rm -f "$newf" "$home.sb-tmp"' EXIT
   oldlist=$(printf '%s\n' "$olds" | awk '{ printf "%s`%s`", (NR > 1 ? ", " : ""), $0 }')
-  printf '%s\n' "$entry" | OLDS=$olds NEW=$new SAID=$said awk -v add="Replaced: $oldlist in the proof with \`$new\`. See \`$dec\`. The owner said: " '
+  printf '%s\n' "$entry" | OLDS=$olds NEW=$new SAID=$said awk -v add="Replaced: $oldlist in the proof with \`$new\`.${ci_said:+ $ci_said} See \`$dec\`. The owner said: " '
     BEGIN { add = add "\"" ENVIRON["SAID"] "\""; n = split(ENVIRON["OLDS"], o, "\n"); for (i = 1; i <= n; i++) if (o[i] != "") old["    " o[i]] = 1 }
     /^Proof:/ { on = 1 } on && ($0 in old) { if (!put_new) { print "    " ENVIRON["NEW"]; put_new = 1 }; next } on && NF && !/^    / && !/^Proof:/ { on = 0 }
     /^Accepted: / && !put { print add; print ""; put = 1 }
@@ -418,7 +601,7 @@ if [ "${1:-}" = --replace-proof ]; then
     !skip' "$home" > "$home.sb-tmp" && mv "$home.sb-tmp" "$home"
   git add -- "$home" "docs/decisions/sources/$src.md" && git commit -q -m "serial-build: replace proof $slug" -- "$home" "docs/decisions/sources/$src.md" \
     || refuse "the entry is rewritten but could not be committed; commit $home and the source yourself"
-  echo "ship-gate: in $slug's proof, $oldlist replaced with \`$new\` (See \`$dec\`); the old entry is filed as the decision source $src."
+  echo "ship-gate: in $slug's proof, $oldlist replaced with \`$new\` (See \`$dec\`${ci_said:+; $ci_said}); the old entry is filed as the decision source $src."
   exit 0
 fi
 
@@ -456,16 +639,23 @@ if [ "${1:-}" = --retire-proof ]; then
     done
     set +f
   fi
+  ci_said=
+  if [ "$(sb_get "${SB_CFG:-}" proofs.source 2>/dev/null)" = ci ]; then
+    out=$(mktemp "${TMPDIR:-/tmp}/sb-ci.XXXXXX") || exit 1
+    ci_main "$cmd" "the command" retired
+    rm -f "$out"
+  else
   hold_proofs
   if ! (sh -c "$cmd") > /dev/null 2>&1 < /dev/null; then
     sb_proof_release
     refuse "\"$cmd\" fails now, so $slug has regressed; a failing proof is never retired. Move the gate back with: ship-gate.sh --regress $slug --failed \"<the failing output>\""
   fi
   sb_proof_release
+  fi
   newf=$(mktemp "${TMPDIR:-/tmp}/sb-retire.XXXXXX") || exit 1
   home=$(sb_done_file "$slug")
   trap 'rm -f "$newf" "$home.sb-tmp"' EXIT
-  printf '%s\n' "$entry" | CMD=$cmd SAID=$said awk -v add="Retired: \`$cmd\` from the proof. See \`$dec\`. The owner said: " '
+  printf '%s\n' "$entry" | CMD=$cmd SAID=$said awk -v add="Retired: \`$cmd\` from the proof.${ci_said:+ $ci_said} See \`$dec\`. The owner said: " '
     BEGIN { add = add "\"" ENVIRON["SAID"] "\"" }
     /^Proof:/ { on = 1 } on && $0 == "    " ENVIRON["CMD"] && !gone { gone = 1; next } on && NF && !/^    / && !/^Proof:/ { on = 0 }
     /^Accepted: / && !put { print add; print ""; put = 1 }
@@ -481,7 +671,7 @@ if [ "${1:-}" = --retire-proof ]; then
     !skip' "$home" > "$home.sb-tmp" && mv "$home.sb-tmp" "$home"
   git add -- "$home" "docs/decisions/sources/$src.md" && git commit -q -m "serial-build: retire proof $slug" -- "$home" "docs/decisions/sources/$src.md" \
     || refuse "the entry is rewritten but could not be committed; commit $home and the source yourself"
-  echo "ship-gate: \`$cmd\` is retired from $slug's proof (See \`$dec\`); the old entry is filed as the decision source $src. The handoff no longer re-runs it."
+  echo "ship-gate: \`$cmd\` is retired from $slug's proof (See \`$dec\`${ci_said:+; $ci_said}); the old entry is filed as the decision source $src. The handoff no longer re-runs it."
   # The active plan may run the same test files; deleting them would fail its
   # handoff with no hint why, so name each line that does.
   if [ -f "$plan" ]; then
@@ -559,8 +749,12 @@ entryf=$(mktemp "${TMPDIR:-/tmp}/sb-entry.XXXXXX") || exit 1
 trap 'sb_proof_release; rm -f "$out" "$out.err" "$entryf"' EXIT
 # A pass run-proofs.sh --plan recorded for this gate, these commands, this commit and this tree
 # stands in for running them again; anything else, and they run here as they always did.
-recorded=
-if [ -n "$all" ] && key=$(sb_proofs_key "$all") && [ -f "$(sb_proofs_record)" ] \
+recorded= ciline=
+psource=$(sb_get "$SB_CFG" proofs.source 2>/dev/null) || psource=
+if [ "$psource" = ci ] && [ -n "$all" ]; then
+  ci_ready
+  echo "proofs: proofs.source is ci, so no proof runs here: a green CI run on the gate's pushed head commit is its proof pass, once the acceptance checks below pass"
+elif [ -n "$all" ] && key=$(sb_proofs_key "$all") && [ -f "$(sb_proofs_record)" ] \
    && [ "$(cat "$(sb_proofs_record)")" = "pass$TAB$slug$TAB$key" ]; then
   recorded=${key%% *}
   printf '%s\n' "$all" | while IFS= read -r cmd; do echo "proof passed at $recorded (run-proofs.sh --plan, not run again): $cmd"; done
@@ -611,6 +805,9 @@ $(printf '%s\n' "$drift" | sed -n '/^drift:/,$p')
       refuse "$slug is not waiting on the owner's acceptance: next-step.sh says the next step is ${nstep:-none}, because $nwhy. The owner accepts only once the gate is built, attacked and briefed." ;;
     esac ;;
 esac
+
+# Under proofs.source ci the proofs pass when the CI run on the pushed head commit is green.
+if [ "$psource" = ci ] && [ -n "$all" ]; then ci_pass; fi
 
 # The score: measured last, once everything else says the gate ships, since the command may be
 # slow or call a deployed service. Nothing has been written yet, so a refusal here leaves the
@@ -723,6 +920,7 @@ esac
     printf '%s\n' "$all" | sed 's/^/    /'
     echo
   fi
+  [ -z "$ciline" ] || printf '%s\n\n' "$ciline"
   [ -z "$covers" ] || printf '%s\n\n' "$covers"
   [ -n "$manual" ] && printf '%s\n\n' "$manual"
   printf 'Tried to break: %s attempts by the red lane over %s run(s)' "$attempts" "$runs"

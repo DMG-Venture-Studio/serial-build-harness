@@ -42,7 +42,16 @@
 #                         files the draft names, and the standing docs, open
 #                         questions, and decision records. Exit 0 when nothing
 #                         did; 3, with the list and a diff summary, when something
-#                         did and the draft needs one review pass on the change
+#                         did and the draft needs one review pass on the change.
+#                         With "review": {"sized": true} in the config it watches
+#                         only the gate's own roadmap section and each gate its
+#                         "Depends on:" names (that gate's done entry once it has
+#                         shipped, its roadmap section before), and every decision
+#                         record added or changed since whose text names the gate:
+#                         a draft whose own section and dependencies read as they
+#                         did when it was reviewed, and that no such record
+#                         touches, goes to the owner with no review pass, whatever
+#                         else moved in the project
 #   take <gate>           prints the saved draft
 #   drop <gate>           removes the worktree and the branch. Only when the draft is
 #                         taken (the plan is written), its gate ships or leaves the
@@ -186,11 +195,54 @@ Draft-cut: $(cut_of)" "$branch^{tree}") && git update-ref "refs/heads/$branch" "
     ;;
   delta)
     base=$(base_of); [ -n "$base" ] || refuse "no saved draft of $gate"
-    section() { awk -v h="### $gate" '$0 == h { on = 1; print; next } on && (/^(#|##|###) / || /^Later:/) { exit } on'; }
+    section() { awk -v h="### ${1:-$gate}" '$0 == h { on = 1; print; next } on && (/^(#|##|###) / || /^Later:/) { exit } on'; }
     problems=
     if [ "$(sb_roadmap_at "$base" "$gate" | section)" != "$(section < "$(sb_roadmap_view)")" ]; then
       problems="$(sb_roadmap_file "$gate"): the $gate section changed
 "
+    fi
+    sb_load_config 2>/dev/null || SB_CFG=
+    if [ "$(sb_get "$SB_CFG" review.sized 2>/dev/null)" = true ]; then
+      # review.sized: only the gate's own section and its dependencies count. A dependency is
+      # read as its done entry once shipped, else its roadmap section, at the draft's base and now.
+      entry() { awk -v h="## $1" '$0 == h { on = 1; print; next } on && /^## / { exit } on'; }
+      dep_at() {
+        if [ -n "$1" ]; then
+          _e=$(git show "$1:./$(sb_entry_file "$2")" 2>/dev/null | entry "$2")
+          [ -n "$_e" ] && { printf 'done\n%s\n' "$_e"; return; }
+          printf 'roadmap\n%s\n' "$(sb_roadmap_at "$1" "$2" | section "$2")"
+        else
+          _e=$(entry "$2" < "$(sb_in_root "$(sb_done_view)")" 2>/dev/null)
+          [ -n "$_e" ] && { printf 'done\n%s\n' "$_e"; return; }
+          printf 'roadmap\n%s\n' "$(section "$2" < "$(sb_roadmap_view)")"
+        fi
+      }
+      for d in $(sb_gate_deps "$gate"); do
+        _then=$(dep_at "$base" "$d") _now=$(dep_at "" "$d")
+        [ "$_then" = "$_now" ] && continue
+        case "$_then:$_now" in
+          roadmap*:done*) problems="$problems$d, which $gate depends on, shipped since the draft was reviewed
+" ;;
+          *) problems="$problems$d, which $gate depends on, changed since the draft was reviewed
+" ;;
+        esac
+      done
+      # A decision record added or changed since the base (committed or not) that names the gate
+      # constrains it, whatever else review.sized lets go by.
+      for f in $( { git diff --name-only --relative "$base" -- docs/decisions; git ls-files --others --exclude-standard -- docs/decisions; } 2>/dev/null |
+          grep -v '^docs/decisions/sources/' | grep '\.md$' | LC_ALL=C sort -u); do
+        [ -f "$f" ] || continue
+        G=$gate awk 'BEGIN { g = ENVIRON["G"] } $0 ~ ("(^|[^a-z0-9-])" g "([^a-z0-9-]|$)") { f = 1; exit } END { exit !f }' "$f" || continue
+        if git cat-file -e "$base:./$f" 2>/dev/null; then _how=changed; else _how=added; fi
+        problems="$problems$f, a decision record that names $gate, $_how since the draft was reviewed
+"
+      done
+      if [ -z "$problems" ]; then
+        echo "plan-draft: review.sized: the $gate section and the gates it depends on read as they did at $(git rev-parse --short "$base"), when the draft was reviewed; it goes to the owner as reviewed, with no review pass."
+        exit 0
+      fi
+      printf 'plan-draft: review.sized: since %s these changed, so the draft of %s needs one review pass on the change:\n%s' "$(git rev-parse --short "$base")" "$gate" "$problems"
+      exit 3
     fi
     named=$(git show "$branch:$draftpath" | grep -o '`[^` ]*[/.][^` ]*`' | tr -d '`' | sed 's/[:#].*//' | LC_ALL=C sort -u)
     watched=$( { printf '%s\n' "$named"; echo docs/design.md; echo docs/tech/architecture.md; sb_open_file
