@@ -205,7 +205,8 @@
 # nothing left, it prints time-report.sh's one-paragraph summary of the last 7 days (where the
 # drivers' time went), at most once a day for this checkout.
 # Before the accept step the driver runs run-proofs.sh --plan itself, with no model, and gives
-# the session the result. The config's "driver" keys, all optional, set each step's model
+# the session the result; under "proofs": {"source": "ci"} it runs nothing, and the session is told
+# that ship-gate.sh takes a green CI run on the pushed head commit instead. The config's "driver" keys, all optional, set each step's model
 # ("models"), the only MCP servers its sessions load ("mcp_config"), and the command a build runs
 # after each task to test only what it touched ("touched_tests"); see config.md.
 #
@@ -1087,7 +1088,11 @@ while :; do
   # The accept step: the driver runs the proofs itself first, with no model, and the session reads
   # their output instead of waiting turn after turn on a run that may take hours.
   proofs_note=
-  if [ -z "$SB_NEXT" ] && [ "$step" = accept ] && [ -z "$dry" ]; then
+  if [ -z "$SB_NEXT" ] && [ "$step" = accept ] && [ -z "$dry" ] && [ "$(sb_get "$SB_CFG" proofs.source 2>/dev/null)" = ci ]; then
+    # proofs.source ci: nothing runs here; ship-gate.sh takes a green CI run on the pushed head.
+    printf 'advance: proofs.source is ci, so no proof runs here before the accept session: ship-gate.sh pushes the branch and takes a green CI run on its head commit as the proof pass\n'
+    proofs_note="This project ships on CI (\"proofs\": {\"source\": \"ci\"}): do not run run-proofs.sh for step 1, neither --plan nor the audit of the shipped gates; the pull request's CI run covers them. ship-gate.sh pushes the gate's branch, opens or finds its pull request into the default branch, and takes a green CI run on the exact head commit as the proof pass, so commit everything first."
+  elif [ -z "$SB_NEXT" ] && [ "$step" = accept ] && [ -z "$dry" ]; then
     mkdir -p "$logs"
     proofs_log="$logs/$stamp-$((n + 1))-proofs.log"
     printf 'advance: running the proofs for %s before its accept session (run-proofs.sh --plan, no model); output in %s\n' "$gate" "$proofs_log"
