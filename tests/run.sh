@@ -478,6 +478,7 @@ git -C "$proj" show "$keep:tests/red_empty.sh" > "$WORK/rec-test.sh"
 git -C "$proj" reset -q --hard HEAD~1
 echo 'refuse_empty = True' >> "$proj/src/tally/core.py"
 commit "$proj" "Fix: empty statements refused" >/dev/null 2>&1
+git -C "$proj" checkout -q "$keep" -- docs/decisions/sources
 sed "s/^\(Red run: .*\)\$/\1 Cut from \`$(git -C "$proj" rev-parse --short "$cutc")\`./" "$WORK/rec.md" > "$proj/docs/plan.md"
 cp "$WORK/rec-test.sh" "$proj/tests/red_empty.sh"
 commit "$proj" "Red: match-one-month, 1 findings" >/dev/null 2>&1

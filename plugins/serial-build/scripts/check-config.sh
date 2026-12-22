@@ -421,8 +421,9 @@ done
 _rs=$(sb_get "$cfg" review.sized 2>/dev/null) || _rs=
 case "$_rs" in
   ''|false) ;;
-  true) say "review.sized: a review is sized to the change: under autonomy.hold_review a build's change to its own plan that keeps the plan's structure (the acceptance, Demo by, each task's text, the proof, the attack list, Depends on, Decided, Covers, Lane and every recorded answer) is cleared with no hold review, listed in hold-reviews.tsv (without autonomy.hold_review the owner still reads it); a saved plan draft goes to the owner with no further review pass while its own roadmap section and the gates it depends on read as they did when it was reviewed and no decision record naming the gate was added or changed since (plan-draft.sh delta); and intake skips its source review when the source is one sentence of the owner's, quoted verbatim" ;;
-  *) err "\"review.sized\" is \"$_rs\": true, or leave it out" ;;
+  true) say "review.sized: a review is sized to the change: under autonomy.hold_review a build's change to its own plan that keeps the plan's structure (the acceptance, Demo by, each task's text, the proof, the attack list, Depends on, Decided, Covers, Lane and every recorded answer) is cleared with no hold review, listed in hold-reviews.tsv (without autonomy.hold_review the owner still reads it)"
+       say "review.sized: a saved plan draft goes to the owner with no further review pass while its own roadmap section and the gates it depends on read as they did when it was reviewed and no decision record naming the gate was added or changed since (plan-draft.sh delta); and intake skips its source review when the source is one sentence of the owner's, quoted verbatim" ;;
+  *) err "\"review.sized\" is \"$_rs\": true or false" ;;
 esac
 # How intake records a decision that replaces another: "intake.records", "amend" (unset) or "supersede".
 for k in $(printf '%s\n' "$cfg" | sed -n 's/^intake\.\([A-Za-z_]*\).*/\1/p' | sort -u); do
