@@ -7,8 +7,12 @@
 # is an ordinary test that needs no re-pin (red-pins.sh check says which a file is).
 #
 # Refuses unless the changed test still catches the bug: it checks out the commit
-# that recorded the finding (from before the fix) into a temporary worktree, puts
-# the changed test there, and requires the finding's Reproduce command to FAIL.
+# the red run was cut from (its "Cut from `<commit>`." in the record: the code the run
+# attacked, from before any fix) into a temporary worktree, puts the changed test there,
+# and requires the finding's Reproduce command to FAIL. A record that names no such
+# commit (one from before runs named it) falls back to the commit that recorded the
+# finding. The cut commit is the right one even when a session committed its fix before
+# the record, which leaves the recording commit already fixed and every re-pin refused.
 # It also requires the red-breaker agent's confirmation that the changed test
 # asserts the same behaviour, filed under the decision sources (the /serial-build:red
 # skill's re-pin run). Then it adds "Re-pinned red-<slug>: ..." to the plan's Red
@@ -57,10 +61,20 @@ for slug in $slugs; do
     if git merge-base --is-ancestor "$since" "$c" 2>/dev/null; then printf '%s\n' "$c"; break; fi
   done)
   [ -n "$red" ] || refuse "no commit recorded $slug; commit the red run first"
+  # The commit the run that recorded the finding was cut from: the last "Cut from" its Red run
+  # line names before the finding, in the record as that commit holds it.
+  cut=$(for _rp in $(sb_plan_paths); do git show "$red:./$_rp" 2>/dev/null; done | awk -v s="$slug" '
+    /^Red run:/ { c = ""; if (match($0, /Cut from `[0-9a-f]+`/)) { c = substr($0, RSTART + 10, RLENGTH - 11) } }
+    index($0, "- " s ":") == 1 { print c; exit }')
+  if [ -n "$cut" ] && git rev-parse -q --verify "$cut^{commit}" >/dev/null 2>&1; then
+    before=$(git rev-parse "$cut^{commit}") before_said="$(git rev-parse --short "$before"), the commit the run was cut from"
+  else
+    before=$red before_said="$(git rev-parse --short "$red"), the commit that recorded it"
+  fi
 
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/sb-repin.XXXXXX") || exit 1
   rmdir "$tmp"
-  git worktree add -q --detach "$tmp" "$red" || refuse "could not check out $red"
+  git worktree add -q --detach "$tmp" "$before" || refuse "could not check out $before"
   tmps="$tmps $tmp"
   there="$tmp/${prefix%/}"; there=${there%/}
   k=0 m=$(sb_count "$links" worktree.symlinkDirectories)
@@ -72,10 +86,10 @@ for slug in $slugs; do
   mkdir -p "$there/$(dirname "$path")"
   cp "$path" "$there/$path"
   if (cd "$there" && sh -c "$cmd") > "$tmp.out" 2>&1; then
-    refuse "the changed test for $slug passes on $red, from before the fix, so it no longer catches the bug; nothing is re-pinned"
+    refuse "the changed test for $slug passes on $before_said, from before the fix, so it no longer catches the bug; nothing is re-pinned"
   fi
   blob=$(git hash-object "$path")
-  lines="${lines}Re-pinned $slug: Test: \`$path@$blob\`. Still fails on $red, from before the fix. Source: \`$src\`.
+  lines="${lines}Re-pinned $slug: Test: \`$path@$blob\`. Still fails on $before, from before the fix. Source: \`$src\`.
 "
   paths="$paths$path
 "

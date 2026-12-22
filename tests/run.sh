@@ -469,6 +469,24 @@ expect "ship-gate --demote records and commits the owner's demotion (review item
 status; expect "a demotion by ship-gate is listed with the owner's words and does not block" 0 "DEMOTED   red-empty-statement"
 git -C "$proj" reset -q --hard HEAD~1
 
+echo "-- re-pin when the fix was committed before the record: the test is tried on the run's Cut from commit"
+keep=$(git -C "$proj" rev-parse HEAD)
+check "(the setup: HEAD records the finding, and its parent does not)" 'git -C "$proj" show HEAD:docs/plan.md | grep -q "^- red-empty-statement:" && ! git -C "$proj" show HEAD~1:docs/plan.md | grep -q "^- red-empty-statement:"'
+cutc=$(git -C "$proj" rev-parse HEAD~1)
+git -C "$proj" show "$keep:docs/plan.md" > "$WORK/rec.md"
+git -C "$proj" show "$keep:tests/red_empty.sh" > "$WORK/rec-test.sh"
+git -C "$proj" reset -q --hard HEAD~1
+echo 'refuse_empty = True' >> "$proj/src/tally/core.py"
+commit "$proj" "Fix: empty statements refused" >/dev/null 2>&1
+sed "s/^\(Red run: .*\)\$/\1 Cut from \`$(git -C "$proj" rev-parse --short "$cutc")\`./" "$WORK/rec.md" > "$proj/docs/plan.md"
+cp "$WORK/rec-test.sh" "$proj/tests/red_empty.sh"
+commit "$proj" "Red: match-one-month, 1 findings" >/dev/null 2>&1
+printf '# the commit hook formatted this\ngrep -q refuse_empty src/tally/core.py\n' > "$proj/tests/red_empty.sh"
+script "$proj" red-repin.sh red-empty-statement --source red-repin-confirm
+expect "a fix committed before the record does not deadlock the re-pin: the changed test still fails on the commit the run was cut from" 0 "re-pinned to tests/red_empty.sh@"
+check "and the Re-pinned line names that commit" 'grep -q "^Re-pinned red-empty-statement: .*Still fails on $cutc, from before the fix" "$proj/docs/plan.md"' "$(grep '^Re-pinned' "$proj/docs/plan.md")"
+git -C "$proj" reset -q --hard "$keep"
+
 echo "-- re-pinning a red test a fix had to change (review item 13)"
 printf '# the fix moved the flag\ngrep -q refuse_empty src/tally/core.py\n' > "$proj/tests/red_empty.sh"
 echo 'refuse_empty = True' >> "$proj/src/tally/core.py"
