@@ -208,7 +208,7 @@ Draft-cut: $(cut_of)" "$branch^{tree}") && git update-ref "refs/heads/$branch" "
       entry() { awk -v h="## $1" '$0 == h { on = 1; print; next } on && /^## / { exit } on'; }
       dep_at() {
         if [ -n "$1" ]; then
-          _e=$( { git show "$1:./docs/done/$2.md" 2>/dev/null || git show "$1:./docs/done.md" 2>/dev/null; } | entry "$2")
+          _e=$(git show "$1:./$(sb_entry_file "$2")" 2>/dev/null | entry "$2")
           [ -n "$_e" ] && { printf 'done\n%s\n' "$_e"; return; }
           printf 'roadmap\n%s\n' "$(sb_roadmap_at "$1" "$2" | section "$2")"
         else
