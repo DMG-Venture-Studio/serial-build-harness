@@ -136,6 +136,9 @@ measured so far broke one of these rules, so follow them:
 
 Run each test file with the single-file command you were given (`red.test_command`), not the
 project's whole suite.
+When the brief gives the project's static checks (`red.check_command`), run them on each test
+file you wrote before you report, and fix what they report (an annotation, an import) without
+changing what the test asserts: a test that fails them is refused at filing.
 
 ## Output
 

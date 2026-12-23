@@ -22,7 +22,10 @@
 #      home, two lanes did not write the same test file, and the clones are
 #      deleted. A tracked file an agent changed outside the test paths stays in
 #      its clone and is listed.
-#   4. Refuses, recording nothing, when a finding's test is not in the project.
+#   4. Refuses, recording nothing, when a finding's test is not in the project,
+#      or, with red.check_command set, when a finding's test file fails it (the
+#      project's lint and type checks on one file), so no test is pinned that the
+#      pre-push checks would refuse.
 #   5. Re-runs each finding's Reproduce command from the project root, renaming a
 #      finding whose slug is taken. One whose command passes now is recorded as an
 #      attempt that found nothing, saying why. A command that changes any tracked
@@ -254,6 +257,25 @@ done)
 if [ -n "$missing" ]; then
   printf 'red-file: these findings'"'"' tests are not in the project, so nothing was recorded:\n%s\nIf the agent wrote the test outside its clone or named a wrong path, ask it to restate, and put the test where the finding says. Then run red-file.sh again.\n' "$missing" >&2
   exit 1
+fi
+
+# 4b: the project's static checks on each finding's test file (red.check_command, {file} for the
+# file), before anything is pinned: a test pinned with a lint or type error is refused by the
+# pre-push checks and costs a whole re-pin round, while here it is still free to change.
+cc=$(sb_get "$SB_CFG" red.check_command 2>/dev/null) || cc=
+if [ -n "$cc" ]; then
+  ccout=$(mktemp "${TMPDIR:-/tmp}/sb-check.XXXXXX") || exit 1
+  bad=$(printf '%s\n' "$rows" | awk -F '\t' '$1 == "F" && $5 != "-" { t = $4; sub(/::.*/, "", t); print t }' | LC_ALL=C sort -u | while IFS= read -r t; do
+    [ -n "$t" ] || continue
+    c=$(printf '%s\n' "$cc" | awk -v f="$t" '{ while ((i = index($0, "{file}")) > 0) $0 = substr($0, 1, i - 1) f substr($0, i + 6); print }')
+    (sh -c "$c") > "$ccout" 2>&1 && continue
+    printf '  %s (`%s`):\n%s\n' "$t" "$c" "$(tail -n 15 "$ccout" | sed 's/^/      /')"
+  done)
+  rm -f "$ccout"
+  if [ -n "$bad" ]; then
+    printf 'red-file: these findings'"'"' tests fail the project'"'"'s static checks (red.check_command), so nothing was recorded and nothing pinned:\n%s\nThe tests are in the project, uncommitted. Fix what the check reports (an annotation, an import, the formatting) without changing what each test asserts or how it fails, then run red-file.sh again.\n' "$bad" >&2
+    exit 1
+  fi
 fi
 
 # 5: re-run each finding, watching that no command changes a tracked file that is not a test.
