@@ -209,6 +209,11 @@ if [ -n "$tc" ]; then
 else
   say "red lane: no \"red.test_command\"; the breaker is given the test commands from CLAUDE.md"
 fi
+cc=$(sb_get "$cfg" red.check_command) || cc=
+if [ -n "$cc" ]; then
+  case "$cc" in *"{file}"*) say "red lane: each red test is checked with \`$cc\` before it is pinned" ;;
+    *) warn "\"red.check_command\" has no {file}, so it would check the whole project for each red test, not the test: $cc" ;; esac
+fi
 
 n=$(sb_count "$cfg" red.lanes)
 if [ "$n" -gt 0 ]; then

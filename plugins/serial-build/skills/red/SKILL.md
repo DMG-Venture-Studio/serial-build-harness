@@ -232,6 +232,9 @@ sh "${CLAUDE_PLUGIN_ROOT}/scripts/red-file.sh" --output <response file> --cost "
 - Order matters, so a re-pin can tell the test still catches the bug:
   - Before filing, run the project's formatter or lint fix (what its commit hook runs) on the red
     tests the agent wrote, so the blob red-file.sh records is the one the commit keeps.
+  - With `red.check_command` set, red-file.sh runs it (the project's lint and type checks on one
+    file) on each finding's test file before pinning, and refuses with nothing recorded when one
+    fails. Fix what it reports without changing what the test asserts, then file again.
   - File and commit the record before any fix is written or committed. red-repin.sh tests a
     changed test on the commit the run was cut from, so an early fix does not block it, but
     the record is the verdict on the code the run attacked.

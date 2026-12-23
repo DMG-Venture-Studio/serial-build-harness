@@ -137,6 +137,7 @@ roadmapv=$(sb_roadmap_view)
 section=$( [ -f "$roadmapv" ] && awk -v h="### $gate" '$0 == h { on = 1; next } on && (/^(#|##|###) / || /^Later:/) { exit } on' "$roadmapv")
 paths=$(k=0; m=$(sb_count "$SB_CFG" red.test_paths); while [ "$k" -lt "$m" ]; do printf '`%s` ' "$(sb_get "$SB_CFG" "red.test_paths.$k")"; k=$((k + 1)); done)
 tc=$(sb_get "$SB_CFG" red.test_command) || tc=
+cc=$(sb_get "$SB_CFG" red.check_command) || cc=
 form=$(awk '/^## Output/ { on = 1; next } on && /^```/ { fence = !fence } on && !fence && /^## / { exit } on' "$SB_PLUGIN/agents/red-breaker.md")
 
 {
@@ -295,6 +296,7 @@ form=$(awk '/^## Output/ { on = 1; next } on && /^```/ { fence = !fence } on && 
   echo
   printf 'Write tests only under %s%s, with the Write tool.\n' "$paths" "${work:+ of your workspace}"
   if [ -n "$tc" ]; then printf 'Run one test file with: `%s`\n' "$tc"; else echo "Run tests with the commands in CLAUDE.md, one file at a time."; fi
+  if [ -n "$cc" ]; then printf 'Before you report, run the project'"'"'s static checks on each test file you wrote, and fix what they report without changing what the test asserts: `%s`. A test that fails them is refused at filing.\n' "$cc"; fi
   echo
   echo "## Context"
   echo
