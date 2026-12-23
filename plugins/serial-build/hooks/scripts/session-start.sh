@@ -2,7 +2,8 @@
 # SessionStart: tells the new session where the work stands, so it picks up the
 # gate ledger instead of re-deriving it: the active plan's gate, or the next
 # roadmap gate to plan; the inbox items waiting to be moved home; and a broken
-# config, which otherwise switches every hook off without a word. Stdout becomes
+# config, which otherwise switches every hook off without a word; and a plugin older than the
+# one its marketplace publishes. Stdout becomes
 # session context. A session started above every project (a monorepo's root)
 # is told which projects it found, then this for each, tagged with its folder.
 # No project: exit 0, silent.
@@ -136,9 +137,11 @@ case "$session" in ''|*/*) ;; *)
     [ -f "$started" ] || : > "$started"
   fi ;;
 esac
-if root=$(sb_find_root "$home"); then report "$root"; exit 0; fi
+# An older plugin than the one published: said once, before any project's report.
+if root=$(sb_find_root "$home"); then sb_behind_note "$root"; report "$root"; exit 0; fi
 roots=$(sb_projects "$home")
 [ -n "$roots" ] || exit 0
+sb_behind_note "$home"
 names=$(printf '%s\n' "$roots" | while IFS= read -r r; do sb_label "$r"; done | sed 's/^serial-build \[\(.*\)\]:$/\1/' | awk '{ printf "%s%s", (NR > 1 ? ", " : ""), $0 }')
 printf 'serial-build: this session started above its projects, at %s. It found: %s. The hooks guard each project'"'"'s files wherever the session works. A /serial-build: command or plugin script acts for the project of the working folder: cd into the project'"'"'s folder first (or name it with SB_PROJECT=<folder>), and ask the owner which project when the request does not say.\n' "$home" "$names"
 printf '%s\n' "$roots" | while IFS= read -r r; do

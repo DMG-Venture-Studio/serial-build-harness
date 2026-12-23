@@ -345,7 +345,7 @@ Name the source files the tasks touch in backticks in the draft, so the pack hol
 
 **The first pass runs as several reviewers at once.** Launch `review.reviewers` reviewers (3 when
 unset; 1 runs the single reviewer of before) as `serial-build:adversarial-reviewer` agents in one
-message, so they run in parallel, each with the pack's path (tell it to read the pack first,
+message, so they run in parallel (each with the model `sh "${CLAUDE_PLUGIN_ROOT}/scripts/agent-model.sh" adversarial-reviewer` prints, if anything), each with the pack's path (tell it to read the pack first,
 whole), any source file the pack lists as too large, and its own share of the attack questions
 below, told that the other shares go to other reviewers and that it reports only on its own:
 
@@ -391,8 +391,8 @@ every accepted finding; the reviewer lists findings that need a setup outside th
 project's threat model unscored, under "For intake", and those are never folded (they go to
 `/serial-build:intake` after approval).
 
-**A later pass reviews what changed, not the whole draft again.** Launch one reviewer with the
-pack's path for reference (do not write the pack again), the change the fold made
+**A later pass reviews what changed, not the whole draft again.** Launch one reviewer (its model as
+`agent-model.sh adversarial-reviewer` prints, if anything) with the pack's path for reference (do not write the pack again), the change the fold made
 (`diff -u ${TMPDIR:-/tmp}/review-<gate>-pass<n>.md <the draft's path>`), and the prior findings
 listed as already folded, and tell it this is a delta pass: check that each fold fixes its
 finding and breaks nothing, and hunt for new problems in what the diff touches and what that

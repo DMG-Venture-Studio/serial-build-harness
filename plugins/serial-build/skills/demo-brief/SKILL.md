@@ -68,7 +68,7 @@ Twice per gate, and the second run is cheap:
 
 After the refresh is marked and committed, launch the `demo-runner` agent with the path of
 `docs/plan.md`, and tell it which steps to run: "Checked for you". It gets nothing else: no
-summary of the build, no hint of what should pass. Then:
+summary of the build, no hint of what should pass. Pass as the Agent call's `model` whatever `sh "${CLAUDE_PLUGIN_ROOT}/scripts/agent-model.sh" demo-runner` prints (the project's pick under `agents`); when it prints nothing, pass none. Then:
 
 1. Write its report, verbatim, under `## Agent demo` in `docs/plan.md` (after the brief, before
    `## Red`), replacing any earlier report.

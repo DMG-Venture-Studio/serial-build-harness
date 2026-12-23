@@ -19,7 +19,7 @@ if ! cfg=$(sb_flatten < "$file" 2>&1); then
   exit 1
 fi
 
-known="version enabled hooks driver owner inbox generated checks red threat_model standing release ledger short_lane score lanes autonomy review intake proofs"
+known="version enabled hooks driver owner inbox generated checks red threat_model standing release ledger short_lane score lanes autonomy review intake proofs agents"
 for key in $(printf '%s\n' "$cfg" | cut -f 1 | cut -d . -f 1 | sort -u); do
   case " $known " in *" $key "*) ;; *) warn "unknown key \"$key\" is ignored" ;; esac
 done
@@ -496,6 +496,20 @@ if printf '%s\n' "$cfg" | grep -q '^autonomy\.'; then
     *) err "\"autonomy.demos\" is \"$_ad\": \"agent\", or leave it out (the owner demos each gate whose plan does not say Demo by: agent)" ;;
   esac
 fi
+
+# The model each of the plugin's agents runs on: "agents", one alias per agent.
+for k in $(printf '%s\n' "$cfg" | cut -f 1 | sed -n 's/^agents\.\([^.]*\).*/\1/p' | sort -u); do
+  _am=$(sb_get "$cfg" "agents.$k" 2>/dev/null) || _am=
+  case "$k" in
+    adversarial-reviewer|demo-runner|red-breaker|red-fixer) ;;
+    *) err "\"agents\" names \"$k\", which is none of the plugin's agents (adversarial-reviewer, demo-runner, red-breaker, red-fixer)"; continue ;;
+  esac
+  case "$_am" in
+    sonnet|opus|haiku|fable) say "agents.$k: the $k agent runs on $_am, whatever model the session runs on" ;;
+    inherit) say "agents.$k: the $k agent runs on the session's own model" ;;
+    *) err "\"agents.$k\" is \"$_am\": sonnet, opus, haiku, fable or inherit" ;;
+  esac
+done
 
 [ "$errors" -eq 0 ] && printf 'OK    %s\n' "$file"
 [ "$errors" -eq 0 ]

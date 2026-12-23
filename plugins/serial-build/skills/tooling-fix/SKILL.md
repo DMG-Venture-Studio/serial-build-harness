@@ -54,7 +54,8 @@ wt="$(sh -c '. "${CLAUDE_PLUGIN_ROOT}/scripts/lib.sh"; SB_ROOT=$(pwd); sb_state_
 git worktree add -b "$b" "$wt" HEAD
 ```
 
-Launch the `serial-build:red-fixer` agent with the one line "A tooling fix pass: fix the items
+Launch the `serial-build:red-fixer` agent (with the model `sh "${CLAUDE_PLUGIN_ROOT}/scripts/agent-model.sh" red-fixer`
+prints, if anything) with the one line "A tooling fix pass: fix the items
 <slugs> under `## Tooling fixes` in docs/roadmap.md, following your instructions, working and
 committing only in <the worktree's path>." It groups the items by kind and fixes each kind once,
 with one test that enumerates the class, as for red findings.
@@ -62,7 +63,7 @@ with one test that enumerates the class, as for red findings.
 ## 3. Review the change
 
 Run the project's test commands (CLAUDE.md, `checks.on_stop`) in the worktree. Then launch the
-`serial-build:adversarial-reviewer` agent in change-review mode on the branch's commits
+`serial-build:adversarial-reviewer` agent (its model as `agent-model.sh adversarial-reviewer` prints, if anything) in change-review mode on the branch's commits
 (`git log HEAD.."$b"` from the project root: the diff against where it was
 cut). A major finding
 goes back to the red-fixer, briefed with the finding verbatim. The stopping rule for check code

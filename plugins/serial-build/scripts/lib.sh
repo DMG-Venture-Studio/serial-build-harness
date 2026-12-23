@@ -1501,3 +1501,74 @@ sb_red_delta_due() {
   sb_get "$SB_CFG" red.delta_paths.# >/dev/null 2>&1 || return 0
   sb_own_tracked "$1" | sb_product_files | sb_filter "$SB_CFG" red.delta_paths
 }
+
+# The plugin's own version, and the marketplace copy it was installed from, so a session can be told
+# that it runs an older plugin than the one published. A plugin installed from a marketplace runs
+# from <plugins>/cache/<marketplace>/<plugin>/<version>; the marketplace's clone is at
+# <plugins>/marketplaces/<marketplace>, holding the plugin at the path its marketplace.json names.
+# SB_MARKETPLACE_PLUGIN names that copy instead (tests). A plugin run from anywhere else (a checkout
+# of this repository) has no marketplace copy, and nothing is said.
+# sb_plugin_version DIR: the version DIR/.claude-plugin/plugin.json carries.
+sb_plugin_version() {
+  sed -n 's/^[[:space:]]*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$1/.claude-plugin/plugin.json" 2>/dev/null | head -n 1
+}
+# sb_newer A B: true when version A is newer than version B, comparing dotted numbers.
+sb_newer() {
+  awk -v a="$1" -v b="$2" 'BEGIN { n = split(a, x, "."); m = split(b, y, "."); k = n > m ? n : m
+    for (i = 1; i <= k; i++) { if (x[i] + 0 > y[i] + 0) exit 0; if (x[i] + 0 < y[i] + 0) exit 1 }
+    exit 1 }'
+}
+# sb_marketplace_name: the marketplace this plugin was installed from, or nothing.
+sb_marketplace_name() {
+  _sb_v=${SB_PLUGIN%/}; _sb_p=${_sb_v%/*}; _sb_m=${_sb_p%/*}
+  case "${_sb_m%/*}" in */cache) printf '%s\n' "${_sb_m##*/}" ;; esac
+}
+# sb_marketplace_plugin: the folder of this plugin in its marketplace's clone, or nothing.
+sb_marketplace_plugin() {
+  if [ -n "${SB_MARKETPLACE_PLUGIN:-}" ]; then printf '%s\n' "$SB_MARKETPLACE_PLUGIN"; return; fi
+  _sb_mn=$(sb_marketplace_name); [ -n "$_sb_mn" ] || return 0
+  _sb_v=${SB_PLUGIN%/}; _sb_p=${_sb_v%/*}; _sb_c=${_sb_p%/*}; _sb_c=${_sb_c%/*}
+  _sb_clone="${_sb_c%/cache}/marketplaces/$_sb_mn"
+  [ -d "$_sb_clone" ] || return 0
+  # The plugin's folder in the clone: the source its marketplace.json gives it, else plugins/<name>.
+  _sb_src=$(sb_flatten < "$_sb_clone/.claude-plugin/marketplace.json" 2>/dev/null | awk -F '\t' -v n="${_sb_p##*/}" '
+    $1 ~ /^plugins\.[0-9]+\.name$/ && $2 == n { split($1, k, "."); want = k[2] }
+    $1 ~ /^plugins\.[0-9]+\.source$/ { split($1, k, "."); src[k[2]] = $2 }
+    END { if (want != "" && src[want] != "") print src[want] }')
+  _sb_src=${_sb_src#./}
+  printf '%s/%s\n' "$_sb_clone" "${_sb_src:-plugins/${_sb_p##*/}}"
+}
+# sb_autoupdate_on DIR: true when a settings file that reaches a session in DIR turns auto-update on
+# for this plugin's marketplace: DIR's or its checkout top's .claude/settings.json (or
+# settings.local.json), the user's, or the /plugin toggle's record.
+sb_autoupdate_on() {
+  _sb_mn=$(sb_marketplace_name); [ -n "$_sb_mn" ] || return 1
+  _sb_top=$(sb_checkout_top "$1" 2>/dev/null) || _sb_top=$1
+  _sb_cfgd=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
+  for _sb_s in "$1/.claude/settings.json" "$1/.claude/settings.local.json" "$_sb_top/.claude/settings.json" \
+      "$_sb_top/.claude/settings.local.json" "$_sb_cfgd/settings.json"; do
+    [ -f "$_sb_s" ] || continue
+    [ "$(sb_flatten < "$_sb_s" 2>/dev/null | sb_get_stdin "extraKnownMarketplaces.$_sb_mn.autoUpdate")" = true ] && return 0
+  done
+  [ "$(sb_flatten < "$_sb_cfgd/plugins/known_marketplaces.json" 2>/dev/null | sb_get_stdin "$_sb_mn.autoUpdate")" = true ]
+}
+sb_get_stdin() { LC_ALL=C awk -v k="$1" -f "$SB_SCRIPTS/json-decode.awk" -f "$SB_SCRIPTS/json-get.awk"; }
+# sb_behind_note DIR: one line when this plugin is older than its marketplace's copy, else nothing.
+sb_behind_note() {
+  _sb_mp=$(sb_marketplace_plugin); [ -n "$_sb_mp" ] || return 0
+  _sb_have=$(sb_plugin_version "$SB_PLUGIN") _sb_pub=$(sb_plugin_version "$_sb_mp")
+  [ -n "$_sb_have" ] && [ -n "$_sb_pub" ] && sb_newer "$_sb_pub" "$_sb_have" || return 0
+  _sb_mn=$(sb_marketplace_name); _sb_mn=${_sb_mn:-serial-build-harness}
+  if sb_autoupdate_on "$1"; then
+    printf 'serial-build: this session runs plugin %s; %s is published. Auto-update is on, so Claude Code installs it in the background, and the next session (or /reload-plugins) loads it.\n' "$_sb_have" "$_sb_pub"
+  else
+    printf 'serial-build: this session runs plugin %s; %s is published, and auto-update is off for the %s marketplace. Tell the owner, and update with: claude plugin marketplace update %s && claude plugin update serial-build@%s --scope project (from the project folder), then restart. To keep it current, add "autoUpdate": true to the %s entry of extraKnownMarketplaces in .claude/settings.json.\n' "$_sb_have" "$_sb_pub" "$_sb_mn" "$_sb_mn" "$_sb_mn" "$_sb_mn"
+  fi
+}
+
+# sb_agent_model NAME: the model the project picks for the plugin agent NAME ("agents" in the
+# config: an alias, sonnet, opus, haiku or fable, or inherit), or nothing for the agent's own.
+sb_agent_model() {
+  _sb_am=$(sb_get "${SB_CFG:-}" "agents.$1" 2>/dev/null) || return 0
+  case "$_sb_am" in sonnet|opus|haiku|fable|inherit) printf '%s\n' "$_sb_am" ;; esac
+}
