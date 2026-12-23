@@ -118,7 +118,7 @@ NEXT
 echo 0 > "$own/tools/state"; commit "$own" scope >/dev/null
 cat > "$WORK/fakeclaude" <<'EOF'
 #!/bin/sh
-echo "session" >> "$FAKE_LOG"
+echo "session ceiling=${CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS-unset}" >> "$FAKE_LOG"
 n=$(cat tools/state); echo $((n + 1)) > tools/state; git add -A && git commit -qm "step $n"
 printf '{"type":"result","total_cost_usd":0}\n'
 EOF
@@ -133,6 +133,7 @@ logs=$(cd "$own" && SB_PLUGIN=$P && . "$S/lib.sh" && SB_AT=$own && sb_load_confi
 check "each step's log opens with the version it ran under" 'grep -l "^advance: serial-build $mine, step 1 " "$logs"/*.log >/dev/null && grep -l "^advance: serial-build 99.0.0, step " "$logs"/*.log >/dev/null' "$(head -n 1 "$logs"/*.log 2>/dev/null)"
 echo 0 > "$own/tools/state"; commit "$own" again >/dev/null; : > "$FAKE_LOG"
 (cd "$own" && SB_CLAUDE="$WORK/fakeclaude" SB_INSTALLED_PLUGIN="$new" "$SHELL_UNDER_TEST" "$S/advance.sh" --max-steps 2) > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out")
+check "each step's session waits for its background agents: the 10-minute ceiling of claude -p is off" '! grep -qv "ceiling=0$" "$FAKE_LOG"' "$(cat "$FAKE_LOG")"
 check "the steps left under --max-steps carry over: two in all, across the restart" '[ "$(grep -c session "$FAKE_LOG")" -eq 2 ]' "$(cat "$FAKE_LOG") $out"
 echo 0 > "$own/tools/state"; commit "$own" again >/dev/null; : > "$FAKE_LOG"
 (cd "$own" && SB_CLAUDE="$WORK/fakeclaude" "$SHELL_UNDER_TEST" "$S/advance.sh" --max-steps 5) > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out")

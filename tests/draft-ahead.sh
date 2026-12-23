@@ -37,6 +37,7 @@ settle() { _d=$1; shift; for _g in "$@"; do (cd "$_d" && "$SHELL_UNDER_TEST" "$S
 cat > "$WORK/fakeclaude" <<'EOF'
 #!/bin/sh
 printf '%s|%s|%s|%s\n' "${SB_STEP:-}" "${SB_GATE:-}" "$(pwd -P)" "$*" | sed 's/ --output-format json//' >> "$FAKE_LOG"
+echo "${CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS-unset}" >> "$FAKE_LOG.ceiling"
 prompt=
 while [ $# -gt 0 ]; do [ "$1" = -p ] && prompt=${2:-}; shift; done
 [ -z "${FAKE_SLEEP:-}" ] || sleep "$FAKE_SLEEP"
@@ -328,4 +329,5 @@ check "anything but a whole number or auto is refused" '[ "$code" -ne 0 ] && pri
 da "$p" slots
 check "(and the script reads such a value as off)" '[ -z "$out" ]' "$out"
 
+check "every drafting session waits for its background agents: the 10-minute ceiling of claude -p is off" '[ -s "$FAKE_LOG.ceiling" ] && ! grep -qvx 0 "$FAKE_LOG.ceiling"' "$(sort "$FAKE_LOG.ceiling" 2>/dev/null | uniq -c)"
 finish
