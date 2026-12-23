@@ -217,6 +217,9 @@
 set -u
 SB_PLUGIN=$(cd "$(dirname "$0")/.." && pwd)
 . "$SB_PLUGIN/scripts/lib.sh"
+# The version is written where the run is recorded (each step's log, usage.tsv, stops.tsv), not
+# printed at the start, so the run's first line stays the step it took or the stop it made.
+plugin_version=$(sb_plugin_version "$SB_PLUGIN"); plugin_version=${plugin_version:-unknown}
 SB_ROOT=$(sb_project_root)
 cd "$SB_ROOT" || exit 1
 # total_since EPOCH: the third-party spend recorded since then, in dollars, trimmed.
@@ -327,7 +330,7 @@ if sb_order_live; then budget=$(sb_spend_allowance "$(sed -n 's/^budget=//p' "$o
 [ -n "$max" ] || { sb_order_live || max=12; }
 # The third-party spend sessions recorded (next-step.sh spend), since the order began (or this
 # run). Claude sessions are never in it: they bill nothing.
-since=$(date +%s)
+since=${SB_ADVANCE_SINCE:-$(date +%s)}
 [ -f "$order" ] && since=$(sed -n 's/^since=//p' "$order") && since=${since:-0}
 total() { total_since "$since"; }
 # order_shipped: the order's gate has shipped, by the done record or by the project's own command.
@@ -706,6 +709,7 @@ limit_words() {
 run_step() {
   mkdir -p "$logs" && : >> "$logs/stops.tsv"
   log="$logs/$stamp-$n-$step.log"
+  printf 'advance: serial-build %s, step %s (%s) for %s\n' "$plugin_version" "$n" "$step" "$gate" > "$log"
   _model=$(step_model) _mcp=$(step_mcp)
   # shellcheck disable=SC2086
   # The session knows its step and gate (SB_STEP, SB_GATE), so a project's own write guard can
@@ -717,7 +721,7 @@ run_step() {
     && { has_arg --output-format || set -- "$@" --output-format json; } \
     && { [ -z "$_model" ] || set -- "$@" --model "$_model"; } \
     && { [ -z "$_mcp" ] || set -- "$@" --strict-mcp-config --mcp-config "$_mcp"; } \
-    && exec "$claude" "$@") > "$log.out" 2> "$log" < /dev/null &
+    && exec "$claude" "$@") > "$log.out" 2>> "$log" < /dev/null &
   _pid=$!
   # A session that hangs is stopped after SB_STEP_TIMEOUT seconds; stock macOS has no timeout(1).
   _limit=${SB_STEP_TIMEOUT:-7200} _t=0 timed_out=
@@ -756,7 +760,7 @@ usage_line() {
     printf 'advance: the %s session for %s used %s turns over %s min; tokens by model (uncached in / cache write / cache read / out): %s. It measures use; nothing counts or caps it.\n' \
       "$step" "$gate" "$_turns" "$(( (${_ms:-0} + 30000) / 60000 ))" "${_words:-none reported}" | tee -a "$log"
     printf '%s\n' "$_rows" | awk -v e="$(date +%s)" -v d="$(sb_today)" -v g="$gate" -v s="$step" -v t="$_turns" -v ms="$_ms" \
-      'NF == 5 { printf "%s\t%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\t%s\t%s\n", e, d, g, s, $1, t, ms / 1000, $2, $3, $4, $5 }' >> "$logs/usage.tsv"
+      -v pv="$plugin_version" 'NF == 5 { printf "%s\t%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\t%s\t%s\t%s\n", e, d, g, s, $1, t, ms / 1000, $2, $3, $4, $5, pv }' >> "$logs/usage.tsv"
   else
     cat "$log.out" >> "$log" 2>/dev/null
   fi
@@ -981,8 +985,8 @@ held_tail() { [ -z "$held" ] || printf '\nBefore anything ships, the owner also 
 # step was recorded; it is printed before the run's last line (left_summary).
 time_note() {
   if [ "$1" = 2 ]; then
-    mkdir -p "$logs" && printf '%s\t%s\t%s\t%s\t%s\n' "$(date +%s)" "$(sb_today)" "${gate:--}" "${step:--}" \
-      "$(printf '%s' "${why:-}" | tr '\t\n' '  ' | cut -c 1-200)" >> "$logs/stops.tsv"
+    mkdir -p "$logs" && printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(date +%s)" "$(sb_today)" "${gate:--}" "${step:--}" \
+      "$(printf '%s' "${why:-}" | tr '\t\n' '  ' | cut -c 1-200)" "$plugin_version" >> "$logs/stops.tsv"
   fi
   case $1 in 0|2) ;; *) return 0 ;; esac
   _shown=$(cat "$statedir/time-report-shown" 2>/dev/null); case "$_shown" in ''|*[!0-9]*) _shown=0 ;; esac
@@ -992,11 +996,56 @@ time_note() {
 }
 [ -n "$dry" ] || trap 'sb_rc=$?; time_note "$sb_rc"; left_summary' EXIT
 n=0 seen='|'
+# The plugin version this run is on. A plugin that auto-updates can gain a newer version in its
+# cache while the driver runs for hours, and every step after that would start a session on the new
+# version while this script, and what it reads of the ledger, stays on the old one. So before each
+# step after the first, the driver looks for a newer installed copy (newer_install) and, when there
+# is one, starts itself again on it (exec, between steps, never during one): the steps left under
+# --max-steps, this run's budget and the start its spend is counted from carry over, and a
+# standing order carries over on disk. A run on a copy outside a plugin cache never looks.
+if [ -n "${SB_ADVANCE_FROM:-}" ]; then
+  printf 'advance: serial-build updated from %s to %s mid-run; the driver goes on, on %s.\n' "$SB_ADVANCE_FROM" "$plugin_version" "$plugin_version"
+  unset SB_ADVANCE_FROM
+fi
+# newer_install: the folder of a newer copy of this plugin installed beside this one (SB_INSTALLED_PLUGIN
+# names it instead, for tests), or nothing.
+newer_install() {
+  if [ -n "${SB_INSTALLED_PLUGIN:-}" ]; then _ni=$SB_INSTALLED_PLUGIN
+  else
+    case "${SB_PLUGIN%/*}" in */cache/*) ;; *) return 0 ;; esac
+    _ni= _nv=$plugin_version
+    for _d in "${SB_PLUGIN%/*}"/*/; do
+      _d=${_d%/}; [ -f "$_d/scripts/advance.sh" ] || continue
+      _v=$(sb_plugin_version "$_d"); [ -n "$_v" ] && sb_newer "$_v" "$_nv" && _ni=$_d _nv=$_v
+    done
+  fi
+  [ -n "$_ni" ] && [ -f "$_ni/scripts/advance.sh" ] || return 0
+  _v=$(sb_plugin_version "$_ni"); [ -n "$_v" ] && sb_newer "$_v" "$plugin_version" && printf '%s\n' "$_ni"
+}
+# reexec_if_updated: between steps, start this run again on a newer installed copy.
+reexec_if_updated() {
+  [ -z "$dry" ] && [ "$n" -gt 0 ] || return 0
+  _new=$(newer_install); [ -n "$_new" ] || return 0
+  _left=
+  if [ -n "$max" ]; then
+    [ "$max" -gt "$n" ] || return 0
+    _left=$((max - n))
+  fi
+  printf 'advance: serial-build %s is installed (this run is on %s); the driver starts again on it, between steps.\n' "$(sb_plugin_version "$_new")" "$plugin_version"
+  trap - EXIT
+  SB_ADVANCE_FROM=$plugin_version SB_ADVANCE_SINCE=$since; export SB_ADVANCE_FROM SB_ADVANCE_SINCE
+  set --
+  [ -z "$_left" ] || set -- --max-steps "$_left"
+  # A standing order is on disk and carries its own budget; a plain run passes on its own.
+  if ! sb_order_live && [ -n "$budget" ]; then set -- "$@" --budget "$budget"; fi
+  exec sh "$_new/scripts/advance.sh" "$@"
+}
 # An order the run starts with, or one whose gate is already gone: the loop's first check
 # reports how it ended, so a later run never inherits it silently.
 had_order=
 [ -f "$order" ] && had_order=1
 while :; do
+  reexec_if_updated
   if [ -n "$had_order" ] && ! sb_order_live; then
     if [ -n "$dry" ]; then
       printf 'advance: the standing order to build until %s has ended (the gate is no longer in the roadmap); a real run reports it and removes it.\n' "$SB_ORDER_GATE"; exit 0

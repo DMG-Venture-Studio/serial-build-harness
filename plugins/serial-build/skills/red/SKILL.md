@@ -147,7 +147,7 @@ red-file.sh reads mechanically.
 
 Launch the `serial-build:red-breaker` agent with that one line as its prompt and no worktree
 isolation: the brief already names the clone it works in, and a worktree would only be a second,
-empty checkout to clean up. Nothing it does there reaches the project or its `.git`. Whether the
+empty checkout to clean up. Nothing it does there reaches the project or its `.git`. Pass as the Agent call's `model` whatever `sh "${CLAUDE_PLUGIN_ROOT}/scripts/agent-model.sh" red-breaker` prints (the project's pick under `agents`); when it prints nothing, pass none. Whether the
 harness runs it in the foreground or the background, this session and every other may go on
 working in the project meanwhile.
 
@@ -364,7 +364,8 @@ A run with findings is not handed back to the owner to `/clear` and type the nex
 those waits measured longer than the breaker runs themselves. This session chains the loop,
 holding only file paths and verdicts, never the code, and every agent it launches starts fresh:
 
-1. **Fix.** Launch the `serial-build:red-fixer` agent in the project (no worktree), with the one
+1. **Fix.** Launch the `serial-build:red-fixer` agent in the project (no worktree; its model as
+   `agent-model.sh red-fixer` prints, if anything), with the one
    line "Fix the red findings in docs/plan.md's Red section, following your instructions." It is
    a fresh builder, never the breaker. It fixes each kind once, in the one place the class should
    be handled, with one table-driven test that enumerates the class (for a write that can be cut
@@ -400,7 +401,7 @@ holding only file paths and verdicts, never the code, and every agent it launche
    stopping rule the project's process rules set for adversarial rounds on check code: two fold
    rounds, then the owner's one-line choice, never a third fold.
 5. **After a structural change.** When the owner chooses it, launch the `serial-build:red-fixer`
-   agent once more, with the line "Fix the red findings in docs/plan.md's Red section, following
+   agent once more (its model as `agent-model.sh red-fixer` prints, if anything), with the line "Fix the red findings in docs/plan.md's Red section, following
    your instructions. The owner chose a structural change: '<their choice, verbatim>'." It makes
    that change instead of a per-kind fix. Read its report as in 2, route every test it lists, and
    run `red-status.sh`, which must read clear. No delta run follows, and no further red run is due

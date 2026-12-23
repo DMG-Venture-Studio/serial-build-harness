@@ -50,6 +50,31 @@ From a local clone (before it is pushed, or to try a change):
 The same commands work from a shell as `claude plugin marketplace add ...` and
 `claude plugin install ...`. Add `--scope project` to install for one repository only.
 
+**Keep it current.** Claude Code updates a plugin from a GitHub marketplace only when that
+marketplace has auto-update on, and it is off by default. Turn it on once in the repository's
+committed `.claude/settings.json`, so every clone gets it:
+
+```json
+{
+  "extraKnownMarketplaces": {
+    "serial-build-harness": {
+      "source": { "source": "github", "repo": "DMG-Venture-Studio/serial-build-harness" },
+      "autoUpdate": true
+    }
+  },
+  "enabledPlugins": { "serial-build@serial-build-harness": true }
+}
+```
+
+A session then installs a new release in the background, and the next session loads it. A
+session that runs an older plugin than the marketplace publishes is told so at its start, with
+the update command when auto-update is off. The driver (`advance.sh`) records the version each
+step ran under, in each step's log and in `usage.tsv` and `stops.tsv`. When a newer copy is
+installed while it runs, it starts itself again on that copy between two steps, so a long run
+never mixes versions; the steps left under `--max-steps`, the budget and the standing order carry
+over. `/serial-build:doctor` checks the whole setup on a Mac: the config, the plugin switched on,
+the version, auto-update, and the copies of the plugin's scripts the project's CI runs.
+
 Installing it user-wide is safe for other repositories. For any file outside a folder holding a
 `.claude/serial-build.json` file (the per-project config, described below), every hook exits at
 once and silently. The one exception is the fence around the plugin's own red-breaker agent,
@@ -233,6 +258,7 @@ next command, so the loop works by hand exactly as before.
 | `/serial-build:status` | Says where the project stands from `status.sh`, and on request writes a roadmap update (backlog, in flight, staged and why, in production) or a product update for users, drafted as an email only when asked. | Saying what is in production, what is waiting on staging and why, and what is being built should take one command, not an afternoon of reading. |
 | `/serial-build:release` | Leads a release, agent-led: checks staging served the commit, proposes to the owner the version, the commit (the newest with no gate in flight), the gates it carries with their acceptance as release notes, and what it leaves out because it is still being built. Tags and pushes only on the owner's yes in that session; the pushed tag starts the project's release workflow, which re-checks the commit. The driver says when a release is ready after a gate ships, and never tags. | The tip of main usually holds a gate nobody has accepted yet, so "release main" would ship it. |
 | `/serial-build:advance` | Starts the driver in the background and reports where it stopped. The driver runs every step that needs no owner (writing out the next gate, drafting its plan, building, the red lane, the demo brief's refresh), each in a fresh headless session, and stops for a plan to approve, a demo to run, or a question a builder parked. With `until <gate>` it takes the sticks until that gate ships, approving clean plan drafts on the way, within a budget; a gate whose approved plan says `Demo by: agent` it ships on its proofs, with or without an order. Only the owner can start it; a session never does on its own judgement. | The owner clears the context and types the next command at every step, and waits on that, not on a decision. |
+| `/serial-build:doctor` | Checks a project's setup on this Mac (the config, the plugin switched on, the installed version against the published one, auto-update, the copies of the plugin's scripts its CI runs, and the fleet when the config sends work to it) through `doctor.sh`, and makes the fixes the owner picks. | A guard that silently does not fire, or a Mac left versions behind, is found by accident, weeks later. |
 | `/serial-build:handoff` | Re-runs every proof in done through `run-proofs.sh`, moving a gate whose proof fails back to the roadmap. Checks the red lane's record and ships an accepted gate through the ship-gate script: on the owner's sentence, or, for a `Demo by: agent` gate, on its proofs (`--by-proof`). Records the owner's demo of a finished stage. After a ship, starts drafting the next gate's plan in the background without asking (the owner still approves the plan when it is taken), and names the next command. | "Done" stays done on faith, and the next session re-reads the whole chat to find out where things are. |
 
 ### Agents
@@ -243,6 +269,9 @@ next command, so the loop works by hand exactly as before.
 | `red-breaker` | The red lane's attacker. It did not build the gate and trusts no claim that it works. It attacks neighbours (a valid input beside a broken one), boundaries, order and repetition, the environment, and the acceptance sentence taken literally. It returns failing tests with the command that reproduces each one, or "nothing found" with every attempt listed, and never writes the fix. A finding counts only when the product gives or serves a wrong answer, loses or half-writes data, breaks a floor, leaves work in a state the next run does not repair, or makes something a user depends on fail or hang. How a failure is worded (a traceback where a one-line refusal was meant), and a failure that needs a setup outside the project's threat model, get no test; they go under "For intake, not findings", which is never filed as a finding. | See `/serial-build:red`. |
 | `demo-runner` | Runs a gate's demo the way a newcomer would, launched by `/serial-build:demo-brief` once the brief is refreshed, for a gate the owner demos: the brief's mechanical steps (a `Demo by: agent` gate has no brief and is accepted on its proofs, so it is never launched for one). It reads only the brief and what the product shows, never the source or the tests, has no tools that edit, and reports each step as expected against seen, pass or fail. It never says whether the gate is good. | Demos stressed gates well, but many of the owner's steps were checks a script could make; the owner's time is for what needs judgement. |
 | `red-fixer` | Fixes the findings of a red run from a fresh context, launched by `/serial-build:red`. It fixes each kind of bug once, in the one place the class should be handled, with one table-driven test that enumerates the class, and never edits the Red section or a red test of the gate in flight, which is pinned until the gate ships; a test a fix must change, or a finding that looks wrong (including one only a setup outside the threat model can reach, or one that is only about how a failure is worded, which it does not fix), it reports instead. A shipped gate's red test is an ordinary test it may change like any other. | Each fix round patches the reported cases one by one, and the next run finds the next neighbour: in the source project, three rounds over four and a half hours before one class fix closed five findings at once. |
+
+Each agent's file names its model. A project picks another for any of them under `agents` in its
+config (`"agents": {"demo-runner": "sonnet"}`); the skills pass that pick when they launch it.
 
 ### Hooks
 

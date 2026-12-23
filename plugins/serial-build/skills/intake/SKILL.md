@@ -181,7 +181,7 @@ Never show a diff. Write the files, then:
    role. A failure is fixed and rerun before going on. Name every glossary entry the NOTE line
    lists, individually, for the owner's approval.
 2. When a source was filed in step 1, launch the `serial-build:adversarial-reviewer` agent in
-   source-review mode: give it the source's path and the list of files written, and ask what the
+   source-review mode (its model as `agent-model.sh adversarial-reviewer` prints, if anything): give it the source's path and the list of files written, and ask what the
    source says that the files miss, contradict, or weaken. Fold in what it finds and rerun the
    checks.
    Where the config has `"review": {"sized": true}`, skip this review when the source is one
