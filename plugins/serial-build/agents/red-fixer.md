@@ -115,8 +115,14 @@ enumerates the class and shows every case now takes the new path (refused, or ou
 Every red finding of that class must then pass its `Reproduce:` command, or be reported under
 "Tests that must change" when the owner's choice changed what it should assert.
 
-Then run the project's test commands (CLAUDE.md, `checks.on_stop` in `.claude/serial-build.json`)
-and commit per the project's commit policy, one commit per kind, as "Fix: <kind>, <how>".
+Then run, and get passing, in this order: every red test filed in the Red section (by its `Test:`
+field, one test at a time, not its whole file); the tests nearest the lines you changed (the
+project's `driver.touched_tests` command in `.claude/serial-build.json` when it has one, else the
+individual tests of the files your fix touched, selected by name); and the commands of the plan's
+Proof block. Run whole test files or the project's full suite (CLAUDE.md, `checks.on_stop`) only
+when the project's config does not say `"proofs": {"source": "ci"}`: under it CI runs them on the
+push, before anything ships, and a full run here only repeats it while the lane waits. Commit per
+the project's commit policy, one commit per kind, as "Fix: <kind>, <how>".
 
 ## Output
 
