@@ -256,7 +256,10 @@ spawn() {
   # shellcheck disable=SC2086
   # A hangup is ignored, and stays ignored across exec, so the session outlives the driver's
   # terminal (nohup cannot detach everywhere macOS runs it).
+  # Its reviewer agents may run in the background: the session waits for them (claude -p stops
+  # them 10 minutes after its last turn otherwise), bounded by SB_STEP_TIMEOUT as below.
   (trap '' HUP; cd "$3" && set -f && SB_STEP=$1 SB_GATE=$2 && export SB_STEP SB_GATE \
+    && export CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS="${CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS:-0}" \
     && set -- ${SB_CLAUDE_ARGS:-} -p "$4" \
     && { [ -z "$_model" ] || set -- "$@" --model "$_model"; } \
     && { [ -z "$_mcp" ] || set -- "$@" --strict-mcp-config --mcp-config "$_mcp"; } \

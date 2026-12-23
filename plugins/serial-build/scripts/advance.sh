@@ -713,9 +713,13 @@ run_step() {
   _model=$(step_model) _mcp=$(step_mcp)
   # shellcheck disable=SC2086
   # The session knows its step and gate (SB_STEP, SB_GATE), so a project's own write guard can
-  # tell a build from an acceptance.
+  # tell a build from an acceptance. claude -p stops a session's background tasks 10 minutes after
+  # its last turn unless CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS is 0, and a red session ends its turn
+  # while its red-breaker agents run in the background: so the session waits for them, bounded by
+  # SB_STEP_TIMEOUT below (a value the caller set is kept).
   (cd "$1" && set -f \
     && SB_STEP=$step SB_GATE=$gate && export SB_STEP SB_GATE \
+    && export CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS="${CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS:-0}" \
     && export BASH_DEFAULT_TIMEOUT_MS="${BASH_DEFAULT_TIMEOUT_MS:-$((bash_default * 1000))}" BASH_MAX_TIMEOUT_MS="${BASH_MAX_TIMEOUT_MS:-$((bash_max * 1000))}" \
     && set -- ${SB_CLAUDE_ARGS:-} -p "$2" \
     && { has_arg --output-format || set -- "$@" --output-format json; } \
