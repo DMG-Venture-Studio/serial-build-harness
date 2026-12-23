@@ -139,4 +139,8 @@ echo 0 > "$own/tools/state"; commit "$own" again >/dev/null; : > "$FAKE_LOG"
 (cd "$own" && SB_CLAUDE="$WORK/fakeclaude" "$SHELL_UNDER_TEST" "$S/advance.sh" --max-steps 5) > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out")
 check "a run from a checkout, outside any plugin cache, never restarts" '! printf "%s" "$out" | grep -q "starts again" && [ "$(grep -c session "$FAKE_LOG")" -eq 3 ]' "$out"
 
+
+echo "-- the red-fixer runs what its fix needs, and leaves whole files to CI when CI runs them"
+check "it runs the filed red tests one at a time, the tests nearest its change and the plan's proofs" 'grep -q "every red test filed in the Red section" "$P/agents/red-fixer.md" && grep -q "driver.touched_tests" "$P/agents/red-fixer.md" && grep -q "Proof block" "$P/agents/red-fixer.md"' ""
+check "and whole files or the full suite only when proofs do not come from CI" 'grep -q "\"proofs\": {\"source\": \"ci\"}" "$P/agents/red-fixer.md"' ""
 finish
