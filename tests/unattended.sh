@@ -78,6 +78,7 @@ check "the advance skill is the model's to start, unattended being the default" 
 ci="$P/skills/check-in/SKILL.md"
 check "the check-in skill exists, cuts waste before it reports, and replies in five lines" '[ -f "$ci" ] && grep -q "^name: check-in" "$ci" && grep -q "Waste first, before reporting anything" "$ci" && grep -q "at most five lines" "$ci"'
 check "it restarts a driver stopped for an environment reason through autostart.sh, and cuts process without asking, floors included" 'grep -q "An environment reason" "$ci" && grep -q "scripts/autostart.sh" "$ci" && grep -q "loosens a floor too" "$ci"'
+check "a project's stricter rule on cuts that loosen a floor wins over the check-in's own" 'grep -q "A project.s own rule that is stricter wins" "$ci"'
 check "new projects are scoped to run unattended" 'grep -q "\"demos\": \"run\"" "$P/skills/scope/SKILL.md"'
 
 finish
