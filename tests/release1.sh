@@ -85,6 +85,36 @@ hook "$sc" stop-checks.sh '{"session_id":"nomarker","stop_hook_active":false}'
 check "a session with no record of its start is held to every change, as before" '[ "$code" -eq 0 ] || [ "$code" -eq 2 ]' "$code"
 rm -f "$sc/src/c.py"; git -C "$sc" checkout -q -- src
 
+echo "-- while a driver runs, a session that is not its step checks only what its edit tools wrote"
+dr="$WORK/dr"; project "$dr" "$CHECKED"
+printf 'echo "red test meant to fail"; exit 1\n' > "$dr/tests/check.sh"; commit "$dr" "the tests fail on any change"
+hook "$dr" session-start.sh '{"session_id":"watch","source":"startup"}'
+echo 'x = 2' >> "$dr/src/a.py"
+hook "$dr" touch-record.sh "{\"session_id\":\"watch\",\"tool_name\":\"Edit\",\"tool_input\":{\"file_path\":\"$dr/docs/open.md\"}}"
+sd=$(dirname "$(find "${TMPDIR:-/tmp}/serial-build-$(id -u)" -name touched-watch 2>/dev/null | head -n 1)")
+sleep 600 & dpid=$!
+echo "$dpid" > "$sd/driver.pid"
+hook "$dr" stop-checks.sh '{"session_id":"watch","stop_hook_active":false}'
+expect "the driver's half-finished change alone is not run, and the turn may end" 0 "not run: a driver runs for this project (pid $dpid)"
+check "(the suite did not run, and no stamp was written)" '! printf "%s" "$out" | grep -q "red test meant" && [ ! -f "$sd/stop-0" ]' "$out $(ls "$sd")"
+SB_STEP=build; export SB_STEP
+hook "$dr" stop-checks.sh '{"session_id":"step","stop_hook_active":false}'
+unset SB_STEP
+check "a driver step's own session still runs the check" 'printf "%s%s" "$out" "$err" | grep -q "red test meant"' "$out $err"
+rm -f "$sd/stop-0" "$sd/stop-0.why"
+echo 'y = 2' >> "$dr/src/b.py"
+hook "$dr" touch-record.sh "{\"session_id\":\"watch\",\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"$dr/src/b.py\"}}"
+hook "$dr" stop-checks.sh '{"session_id":"watch","stop_hook_active":false}'
+expect "a change its own edit tools made is still checked, and names only that file" 2 "This session changed src/b.py."
+check "(not the driver's file)" '! printf "%s" "$err" | grep -q "src/a.py"' "$err"
+echo 'x = 3' >> "$dr/src/a.py"
+hook "$dr" stop-checks.sh '{"session_id":"watch","stop_hook_active":false}'
+expect "(the driver changing its own files again does not run the suite again)" 0 "still fails on these unchanged files"
+kill "$dpid" 2>/dev/null; wait "$dpid" 2>/dev/null
+rm -f "$sd/stop-0"
+hook "$dr" stop-checks.sh '{"session_id":"watch","stop_hook_active":false}'
+check "once the driver is gone, every change is checked as before" 'printf "%s%s" "$out" "$err" | grep -q "red test meant"' "$out $err"
+
 echo "-- \"unpushed\": true counts commits not yet on the remote (issue 74)"
 up="$WORK/up"; project "$up" "$(printf '%s' "$CHECKED" | sed 's/"run":"sh tests\/check.sh"/&,"unpushed":true/')"
 git init -q --bare "$WORK/up.git"; git -C "$up" remote add origin "$WORK/up.git"; git -C "$up" push -q origin HEAD:main 2>/dev/null; git -C "$up" fetch -q origin
