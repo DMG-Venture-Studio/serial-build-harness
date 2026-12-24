@@ -2,8 +2,8 @@
 # SessionStart: tells the new session where the work stands, so it picks up the
 # gate ledger instead of re-deriving it: the active plan's gate, or the next
 # roadmap gate to plan; the inbox items waiting to be moved home; and a broken
-# config, which otherwise switches every hook off without a word; and a plugin older than the
-# one its marketplace publishes. Stdout becomes
+# config, which otherwise switches every hook off without a word; a plugin older than the
+# one its marketplace publishes; and a driver running, so the check-in is scheduled again. Stdout becomes
 # session context. A session started above every project (a monorepo's root)
 # is told which projects it found, then this for each, tagged with its folder.
 # No project: exit 0, silent.
@@ -35,6 +35,11 @@ report() (
     printf 'serial-build: this is the worktree where the one-line gate %s is written out ahead, outside the project. The work here is /serial-build:intake writing out %s, committed on this branch and pushed nowhere; the driver brings the commit into the project.\n' "$_g" "$_g"
     exit 0 ;;
   esac
+  # A driver running here: a /loop lasts only as long as the session that made it, so a new
+  # session is told to schedule the half-hourly check-in again.
+  if _dp=$(sb_driver_pid); then
+    printf 'serial-build: a driver runs for this project (pid %s, logs in %s/advance). If no check-in is scheduled in this session, schedule it now, without asking: /loop 30m /serial-build:check-in\n' "$_dp" "$(sb_state_dir)"
+  fi
   # Where the ledger is, when it is not where the skills' own words put it.
   if sb_files_layout; then
     printf 'serial-build: this project keeps its ledger as %s. Where a skill or a rule names the ledger as %s, the file meant is the one of those. For the exact paths and how each is written: sh "%s/scripts/ledger.sh" paths; to read a whole part as one text: sh "%s/scripts/ledger.sh" show roadmap|plan|done|open\n' "$(sb_layout_words files)" "$(sb_layout_words single)" "$SB_PLUGIN" "$SB_PLUGIN"

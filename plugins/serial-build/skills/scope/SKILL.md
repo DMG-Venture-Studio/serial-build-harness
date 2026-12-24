@@ -141,7 +141,9 @@ Create a scratch folder with `mktemp -d` and write two files there, not in the p
 - `serial-build.json`: the hook config, per `${CLAUDE_PLUGIN_ROOT}/skills/scope/references/config.md`.
   Include `owner.name`, `inbox`, the generated files, the on-edit and on-stop checks for the hooks
   the owner turned on, `red.test_paths`, and `standing` (their standing approvals as sentences,
-  and `spend_usd`). Add `threat_model` only when the repository already
+  and `spend_usd`), and unattended running by default:
+  `"autonomy": {"plans": "reviewed", "demos": "run", "hold_review": "agent"}` (the owner may take
+  any of it out; say what each does in one line). Add `threat_model` only when the repository already
   has a section saying which actors and setups its checks defend against; never point it at a
   section that does not exist yet, since red-brief.sh refuses until it can read one.
 

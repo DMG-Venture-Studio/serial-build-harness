@@ -461,7 +461,7 @@ if [ "${1:-}" = --stage-demo ]; then
   stage=${2:-}
   [ -n "$stage" ] && [ "${3:-}" = --accepted ] && [ -n "${4:-}" ] || refuse 'usage: ship-gate.sh --stage-demo "<stage name>" --accepted "<the owner'"'"'s words, verbatim>"'
   accepted=$4
-  case "$accepted" in "Standing order of "*|"$SB_AUTO_ACCEPT"*|"Demo by: agent"*|"Lane: short"*)
+  case "$accepted" in "Standing order of "*|"$SB_AUTO_ACCEPT"*|"$SB_RUN_ACCEPT"*|"Demo by: agent"*|"Lane: short"*)
     refuse "a stage's demo is the owner's own: it is recorded only on words they said after running it, never on a standing order or on proofs" ;;
   esac
   sb_stages_owed | grep -qxF -- "$stage" \
@@ -710,7 +710,7 @@ active=$(awk '/^# /{print substr($0, 3); exit}' "$plan")
 # anything is written; a gate accepted on its proofs with no order waits for the owner to read.
 hold=$(sb_review_hold) unread=
 if [ -f "$hold" ]; then
-  case "$accepted" in "Standing order of "*|"$SB_AUTO_ACCEPT"*)
+  case "$accepted" in "Standing order of "*|"$SB_AUTO_ACCEPT"*|"$SB_RUN_ACCEPT"*)
     sb_hold_hard "$hold" || unread=$(awk -F '\t' 'NF { printf "%s%s", (n++ ? "; " : ""), $NF }' "$hold") ;;
   esac
   [ -n "$unread" ] || refuse "$slug does not ship yet: a build session changed what only the owner decides, and nobody has said the owner read it:
@@ -787,6 +787,9 @@ case "$accepted" in
   "$SB_AUTO_ACCEPT"*)
     [ "$nstep" = accept ] && [ "$(printf '%s\n' "$ns" | sed -n 's/^accepted: //p')" = "$accepted" ] \
       || refuse "these words name the project's setting \"autonomy\": {\"demos\": \"agent\"}, but next-step.sh does not say the setting accepts $slug with them (its step: ${nstep:-none}, because $nwhy)" ;;
+  "$SB_RUN_ACCEPT"*)
+    [ "$nstep" = accept ] && [ "$(printf '%s\n' "$ns" | sed -n 's/^accepted: //p')" = "$accepted" ] \
+      || refuse "these words name the project's setting \"autonomy\": {\"demos\": \"run\"}, but next-step.sh does not say the agent's whole demo accepts $slug with them (its step: ${nstep:-none}, because $nwhy)" ;;
   "Demo by: agent"*)
     [ "$nstep" = accept ] && [ "$(printf '%s\n' "$ns" | sed -n 's/^accepted: //p')" = "$accepted" ] \
       || refuse "these words say $slug is accepted on its proofs under Demo by: agent, but next-step.sh does not say so with them (its step: ${nstep:-none}, because $nwhy)" ;;
@@ -903,6 +906,7 @@ owner=; sb_load_config && owner=$(sb_get "$SB_CFG" owner.name) || owner=
 case "$accepted" in
   "Standing order of "*) by="${owner:-the owner}, through a standing order" ;;
   "$SB_AUTO_ACCEPT"*) by="${owner:-the owner}, through the project's setting that every gate is accepted on its proofs" ;;
+  "$SB_RUN_ACCEPT"*) by="${owner:-the owner}, through the project's setting that the demo-runner agent's passed run of the whole demo accepts each gate" ;;
   "Demo by: agent"*) by="${owner:-the owner}, through the approved plan's Demo by: agent" ;;
   "Lane: short"*) by="${owner:-the owner}, through the approved plan's Lane: short" ;;
   *) by=${owner:-the owner} ;;

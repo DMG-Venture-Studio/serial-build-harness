@@ -685,7 +685,10 @@ sb_roadmap_gate() {
 # red record is clear, with no demo of the owner's and no order brief listing it; the owner
 # demos a finished stage.
 sb_auto_plans() { [ "$(_sb_auto plans)" = reviewed ]; }
-sb_auto_demos() { [ "$(_sb_auto demos)" = agent ]; }
+sb_auto_demos() { case "$(_sb_auto demos)" in agent|run) true ;; *) false ;; esac; }
+# sb_demos_run: "autonomy.demos": "run", where the demo-runner agent runs each gate's whole demo
+# in the owner's place (every step, judgement and break step included) and a pass accepts the gate.
+sb_demos_run() { [ "$(_sb_auto demos)" = run ]; }
 _sb_auto() { _sb_au=$(sb_flatten < "${SB_ROOT:-.}/.claude/serial-build.json" 2>/dev/null) && sb_get "$_sb_au" "autonomy.$1" 2>/dev/null; }
 # sb_auto_hold: the files of the project that match a pattern under "autonomy": {"hold": [...]},
 # one per line. A build's or commit's change to one stops the driver until the owner has read
@@ -712,6 +715,7 @@ sb_auto_held() {
 # The words that open an acceptance made by that setting (next-step.sh writes them, ship-gate.sh
 # knows them).
 SB_AUTO_ACCEPT='Project setting autonomy.demos = agent'
+SB_RUN_ACCEPT='Project setting autonomy.demos = run'
 
 # The proof marker's path, for SB_ROOT, beside the red lock for the same reason.
 # A script that re-runs proofs holds it, because a proof may change the tree on
@@ -1571,4 +1575,17 @@ sb_behind_note() {
 sb_agent_model() {
   _sb_am=$(sb_get "${SB_CFG:-}" "agents.$1" 2>/dev/null) || return 0
   case "$_sb_am" in sonnet|opus|haiku|fable|inherit) printf '%s\n' "$_sb_am" ;; esac
+}
+
+# sb_driver_pid: the pid of the advance.sh driver running for this project, from the marker it
+# writes in the state folder, or nothing (status 1) when none runs. A marker whose process is gone
+# is stale and read as none; it is left alone (a sandboxed shell cannot see another's processes,
+# so a process it cannot see is not proof the driver is gone), and the next driver overwrites it.
+sb_driver_pid() {
+  _sb_dp_f="$(sb_state_dir)/driver.pid"
+  [ -f "$_sb_dp_f" ] || return 1
+  _sb_dp=$(head -n 1 "$_sb_dp_f" 2>/dev/null)
+  case "$_sb_dp" in ''|*[!0-9]*) return 1 ;; esac
+  kill -0 "$_sb_dp" 2>/dev/null || return 1
+  printf '%s\n' "$_sb_dp"
 }

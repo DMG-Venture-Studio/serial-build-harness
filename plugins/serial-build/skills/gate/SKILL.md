@@ -417,11 +417,14 @@ question to `docs/open.md` under its slug, and run
 `sh "${CLAUDE_PLUGIN_ROOT}/scripts/check-canon.sh"`, fixing each FAIL.
 Commit it per the project's commit policy, as "Plan: <gate-slug>, <what it builds>".
 
-Then name the next step in one line, to run after `/clear` or in a new session, since the plan
-holds everything the builder needs: "next: `/clear`, then build `docs/plan.md`". Name the driver
-beside it: `/serial-build:advance` builds the plan, runs the red lane and refreshes the demo brief
-(or, for a `Demo by: agent` gate, runs its proofs and ships it), each in a fresh headless
-session, and stops when it needs the owner.
+Then start the build unattended, without asking (the owner made unattended the default on
+2026-12-24): run `sh "${CLAUDE_PLUGIN_ROOT}/scripts/autostart.sh"` from the project root, which
+starts the driver detached (it builds the plan, runs the red lane and the demo, and ships, each in
+a fresh headless session, stopping when it needs the owner) once this Mac has room, and then
+schedule the check-in in this session: `/loop 30m /serial-build:check-in`. Say in one line that
+it started, and where its log is. Where the project's config says `"driver": {"autostart": false}`,
+or autostart says the driver would stop at once, name the next step instead: "next: `/clear`, then
+build `docs/plan.md`", or `/serial-build:advance`.
 
 ## When the gate ships
 
