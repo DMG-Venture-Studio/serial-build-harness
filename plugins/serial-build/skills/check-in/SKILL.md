@@ -65,7 +65,9 @@ driver.
    without asking: in the project's config, rules, hooks or check tooling, the pull request saying
    what the step cost and what still catches its failure (that text is the record). The owner
    settled on 2026-12-24 that this covers a cut that loosens a floor too: make it, and name it in
-   the reply. A cut the plugin itself needs (a step of the harness, not of the project) goes to
+   the reply. A project's own rule that is stricter wins: where its CLAUDE.md says the owner is
+   asked before a cut loosens a floor (or a rule it names, such as keeping one user's data from
+   another), put that cut to the owner and make the rest. A cut the plugin itself needs (a step of the harness, not of the project) goes to
    the harness as an issue or a message to its session, with the same numbers. A cut that would
    take over an hour and blocks no gate waits until it does.
 
