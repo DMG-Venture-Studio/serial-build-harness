@@ -230,6 +230,7 @@ no_demo() {
   [ -f "$plan" ] || return 0
   [ "$(sb_lane < "$plan")" != short ] || refuse "$plan puts the gate in the short lane, so there is no $1: such a gate has no demo and is accepted on its proofs once the red lane is clear (next-step.sh names the step)."
   [ "$(sb_demo_by < "$plan")" = agent ] || return 0
+  sb_demos_run && return 0
   refuse "$plan says Demo by: agent, so there is no $1: such a gate is accepted on its proofs once the red lane is clear (next-step.sh names the step). A demo is the owner's call, made by changing that line."
 }
 
@@ -350,13 +351,15 @@ mark() {
 }
 
 if [ "$mode" = mark-agent-demo ]; then
-  case "${1:-}" in passed|failed) ;; *) refuse 'usage: next-step.sh mark-agent-demo passed|failed' ;; esac
+  case "${1:-}" in passed|failed) ;; *) refuse 'usage: next-step.sh mark-agent-demo passed|failed [--whole]' ;; esac
+  whole=; [ "${2:-}" != --whole ] || whole=" (whole demo)"
   no_demo "demo-runner run to mark"
   [ -f "$plan" ] && grep -qx '## Agent demo' "$plan_demo" 2>/dev/null || refuse "$plan_demo has no \"## Agent demo\" section holding the demo-runner's report"
   [ -n "$(fresh 'Refreshed: red clear at')" ] || refuse "the demo brief is not marked fresh on this code; refresh it and run mark-brief first, so the agent ran the brief the owner reads"
   if in_git; then at=$(git rev-parse HEAD); else at=no-commit; fi
-  mark "## Agent demo" "Agent demo ran at " "Agent demo ran at $at: $1."
-  echo "next-step: the agent demo (its mechanical steps) is marked as $1 at $at."
+  mark "## Agent demo" "Agent demo ran at " "Agent demo ran at $at: $1$whole."
+  if [ -n "$whole" ]; then echo "next-step: the agent demo (the whole demo, every step) is marked as $1 at $at."
+  else echo "next-step: the agent demo (its mechanical steps) is marked as $1 at $at."; fi
   exit 0
 fi
 
@@ -571,7 +574,9 @@ if [ -f "$plan" ]; then
   fi
   acc=$(top | sed -n 's/^Acceptance:[[:space:]]*//p' | head -n 1)
   acc=${acc:-the acceptance sentence in the plan}
-  if [ "$demo_by" = agent ]; then
+  # Under "autonomy.demos": "run" every gate outside the short lane has an agent demo, whatever
+  # its Demo by line says: the demo-runner runs the whole brief once before it ships.
+  if [ "$demo_by" = agent ] && { [ "$lane" = short ] || ! sb_demos_run; }; then
     # No demo brief and no demo-runner: the Proof block's commands are what shows the gate
     # working, so a plan without one has nothing a script could accept it on.
     if [ -z "$(top | sb_plan_proofs)" ]; then
@@ -632,6 +637,7 @@ if [ -f "$plan" ]; then
   # A run marked "(whole demo)", as a plan has it that was once Demo by: agent with a demo-runner
   # run of every step, counts like any other.
   if [ -z "$(fresh 'Agent demo ran at' ': [a-z]*\( (whole demo)\)\{0,1\}')" ]; then
+    sb_demos_run && say agent-demo no "the demo brief is fresh, and under the project's setting \"autonomy\": {\"demos\": \"run\"} the demo-runner agent runs the whole demo (every step, the break step included), which it has not on this code" "/serial-build:demo-brief"
     say agent-demo no "the demo brief is fresh, and the demo-runner agent has not run its mechanical steps on this code" "/serial-build:demo-brief"
   fi
   if grep '^Agent demo ran at ' "$planv" | tail -n 1 | grep -q ': failed'; then
@@ -640,6 +646,23 @@ if [ -f "$plan" ]; then
       "A newcomer agent ran the demo and a step failed; its report is under \"## Agent demo\" in $plan_demo. Is the brief wrong, or the product?"
   fi
   owner_left=$(sb_unticked < "$plan" | sed -n 's/^(owner)[[:space:]]*//p')
+  # "autonomy.demos": "run": the demo-runner's run of the whole brief stands in for the owner's
+  # demo. A run of only the mechanical steps is not enough; a passed whole run accepts the gate.
+  if sb_demos_run && [ -z "$owner_left" ]; then
+    if ! grep '^Agent demo ran at ' "$planv" | tail -n 1 | grep -q ': passed (whole demo)\.$'; then
+      say agent-demo no "the demo brief is fresh, and under the project's setting \"autonomy\": {\"demos\": \"run\"} the demo-runner agent runs the whole demo (every step, the break step included), which it has not on this code" "/serial-build:demo-brief"
+    fi
+    hold=$(sb_review_hold)
+    if [ -f "$hold" ] && sb_hold_hard "$hold"; then
+      say unread yes "the agent's whole demo passed, but a build changed what only the owner decides and nobody has said the owner read it" \
+        "the owner reads the change (git diff and git log on docs/); on their word that they read it: sh \"$SB_PLUGIN/scripts/advance.sh\" --reviewed --max-steps 0" \
+        "Before $gate ships on the agent's demo, read what a build changed of what only you decide: $(awk -F '\t' 'NF { printf "%s%s", (n++ ? "; " : ""), $NF }' "$hold")."
+    fi
+    if in_git; then at=$(git rev-parse HEAD); else at=no-commit; fi
+    accepted="$SB_RUN_ACCEPT: the owner settled in the project's config that the demo-runner agent runs each gate's whole demo in their place, and it passed at $at, every step of the brief, the break step included, with the red lane's record clear, so the gate is accepted on that run. The owner did not run it."
+    say accept no "the red lane is clear and the agent's whole demo passed on this code; the project's setting \"autonomy\": {\"demos\": \"run\"} accepts the gate on it, once every command in its Proof block passes" \
+      "/serial-build:handoff --by-proof"
+  fi
   if [ -n "$owner_left" ]; then
     say owner-task yes "the gate is built, attacked and briefed, and $(printf '%s\n' "$owner_left" | grep -c .) task(s) only the owner can do are not ticked" \
       "the owner does each, then ticks it in $plan (or says the result, and a session records it and ticks it)" \

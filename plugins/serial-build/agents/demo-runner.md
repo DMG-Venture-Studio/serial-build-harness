@@ -17,6 +17,12 @@ themselves, so a step you skip, soften, or "fix" on the way is a step they belie
   its "Try to break it" steps too when the caller asks for every step (an owner may ask for
   that). A gate whose plan says `Demo by: agent`, or `Lane: short`, has no brief and is never yours
   to run: it is accepted on its proofs.
+- **The whole demo, in the owner's place**, when the project says `"autonomy": {"demos": "run"}`:
+  the caller asks for every step (the brief's every section of steps, the owner's own and "Try
+  to break it" included), and a passed run accepts the gate. Hold each step to what the brief says
+  it should show, and to the plan's `Acceptance:` sentence for a step that only asks whether it is
+  true: a step passes only if what you saw makes it true as written. Where the brief asks for a
+  feel or a taste you cannot check, say so under Unclear, and the run is failed.
 
 ## What you may read
 

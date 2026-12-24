@@ -33,7 +33,7 @@ dn=$(sb_get "$cfg" driver.next) || dn=
 [ -n "$dn" ] && say "driver: asks \`$dn\` what is next, in place of next-step.sh, and gives each session only the run line it prints"
 # The driver's per-step model, its sessions' MCP servers, and the build's touched-tests command.
 for k in $(printf '%s\n' "$cfg" | sed -n 's/^driver\.\([A-Za-z_]*\).*/\1/p' | sort -u); do
-  case "$k" in next|models|mcp_config|touched_tests|draft_ahead) ;; *) warn "\"driver\" has an unknown key \"$k\" (next, models, mcp_config, touched_tests, draft_ahead), which is ignored" ;; esac
+  case "$k" in next|models|mcp_config|touched_tests|draft_ahead|autostart) ;; *) warn "\"driver\" has an unknown key \"$k\" (next, models, mcp_config, touched_tests, draft_ahead, autostart), which is ignored" ;; esac
 done
 if printf '%s\n' "$cfg" | grep -q '^driver\.models'; then
   if sb_get "$cfg" driver.models >/dev/null 2>&1 || printf '%s\n' "$cfg" | grep -q '^driver\.models\.[0-9#]'; then
@@ -65,6 +65,11 @@ if mc=$(sb_get "$cfg" driver.mcp_config); then
   fi
 fi
 # How many plans the driver drafts ahead at once: measured, under a ceiling when one is set.
+case "$(sb_get "$cfg" driver.autostart 2>/dev/null)" in
+  false) say "driver: not started by itself; the owner starts it with /serial-build:advance (driver.autostart is false)" ;;
+  ''|true) say "driver: started unattended, detached, by the session that approves a plan (autostart.sh, once this Mac has room), with the half-hourly /serial-build:check-in scheduled beside it" ;;
+  *) err "\"driver.autostart\" is true or false, or leave it out (true)" ;;
+esac
 if da=$(sb_get "$cfg" driver.draft_ahead); then
   case "$da" in
     0) say "driver: drafts no plan ahead (driver.draft_ahead is 0); a gate is drafted when it is next, or by the red lane's and the handoff's own draft of the next gate" ;;
@@ -498,7 +503,8 @@ if printf '%s\n' "$cfg" | grep -q '^autonomy\.'; then
   case "$_ad" in
     '') ;;
     agent) say "autonomy.demos: every gate whose plan says Demo by: agent is approved and shipped on its proofs once its red record is clear, with no brief listing it and past a build's change to the docs the owner has not read (its done entry lists them); the owner demos a finished stage. A question marked \"Owner only\", a parked question, an (owner) task, the red lane's stop after two fix rounds, spend past the allowance and a change to what an approved plan decides still stop the driver" ;;
-    *) err "\"autonomy.demos\" is \"$_ad\": \"agent\", or leave it out (the owner demos each gate whose plan does not say Demo by: agent)" ;;
+    run) say "autonomy.demos: run: the demo-runner agent runs each gate's whole demo in the owner's place (every step of the brief, the break step included), and a passed run accepts the gate, whatever its Demo by line says; a gate in the short lane still ships on its proofs, and a failed agent demo, an (owner) task and a change to what only the owner decides still stop the driver. The owner demos a finished stage" ;;
+    *) err "\"autonomy.demos\" is \"$_ad\": \"agent\" or \"run\", or leave it out (the owner demos each gate whose plan does not say Demo by: agent)" ;;
   esac
 fi
 

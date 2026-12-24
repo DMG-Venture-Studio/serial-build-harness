@@ -37,7 +37,7 @@ The plan's top block says whether the gate has a demo. `Demo by: owner`, or no l
 owner runs the steps that need them, and this skill is for that gate. `Demo by: agent` means the
 owner agreed, when they approved the plan, that the gate needs no judgement of theirs (an early or
 programmatic gate: no UI, no agent to talk to, nothing judged by feel): **it has no demo brief
-and no demo-runner run.** Its Proof block carries the live commands, and it is accepted by script
+and no demo-runner run** (unless the project says `"autonomy": {"demos": "run"}`, below). Its Proof block carries the live commands, and it is accepted by script
 once the red lane's record is clear and every one of them passes. Asked for such a gate, write no
 brief and launch no agent (`next-step.sh mark-brief` and `mark-agent-demo` refuse it): say so in
 one line and name the step `sh "${CLAUDE_PLUGIN_ROOT}/scripts/next-step.sh"` shows, which is
@@ -45,6 +45,15 @@ one line and name the step `sh "${CLAUDE_PLUGIN_ROOT}/scripts/next-step.sh"` sho
 it is the owner's call, and an unattended run that changes it stops for them. An owner who wants
 to demo such a gate after all says so, the line becomes `Demo by: owner` on their words, and this
 skill then runs as for any gate they demo.
+
+Under `"autonomy": {"demos": "run"}` in `.claude/serial-build.json` (the owner's choice that
+unattended builds never stop for a gate's demo), every gate outside the short lane gets a brief
+and an agent demo, whatever its `Demo by:` line says, and the agent runs the **whole** demo in the
+owner's place: tell the demo-runner to run every step of the brief, the owner's steps and "Try to
+break it" included, mark its run with `next-step.sh mark-agent-demo passed --whole` (or `failed
+--whole`), and a passed whole run accepts the gate (`next-step.sh` then shows `accept`, shipped by
+`/serial-build:handoff --by-proof`). The brief still gets every step a person would run, written so
+an agent can hold what it sees to it.
 
 ## When it runs
 
@@ -73,7 +82,8 @@ summary of the build, no hint of what should pass. Pass as the Agent call's `mod
 1. Write its report, verbatim, under `## Agent demo` in `docs/plan.md` (after the brief, before
    `## Red`), replacing any earlier report.
 2. Run `sh "${CLAUDE_PLUGIN_ROOT}/scripts/next-step.sh" mark-agent-demo passed` when its report
-   ends `Result: passed`, else `mark-agent-demo failed`, and commit the plan.
+   ends `Result: passed`, else `mark-agent-demo failed`, and commit the plan. Under
+   `"autonomy": {"demos": "run"}` add `--whole`: the agent ran every step.
 3. A failed step is either a brief that was wrong (a stale fact, a step written unclearly) or a
    product that is wrong. Fix a wrong brief and run the agent demo again, once. A product that is
    wrong is a red finding: write it through `/serial-build:red`, never fix it here. With no owner

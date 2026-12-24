@@ -259,6 +259,7 @@ next command, so the loop works by hand exactly as before.
 | `/serial-build:release` | Leads a release, agent-led: checks staging served the commit, proposes to the owner the version, the commit (the newest with no gate in flight), the gates it carries with their acceptance as release notes, and what it leaves out because it is still being built. Tags and pushes only on the owner's yes in that session; the pushed tag starts the project's release workflow, which re-checks the commit. The driver says when a release is ready after a gate ships, and never tags. | The tip of main usually holds a gate nobody has accepted yet, so "release main" would ship it. |
 | `/serial-build:advance` | Starts the driver in the background and reports where it stopped. The driver runs every step that needs no owner (writing out the next gate, drafting its plan, building, the red lane, the demo brief's refresh), each in a fresh headless session, and stops for a plan to approve, a demo to run, or a question a builder parked. With `until <gate>` it takes the sticks until that gate ships, approving clean plan drafts on the way, within a budget; a gate whose approved plan says `Demo by: agent` it ships on its proofs, with or without an order. Only the owner can start it; a session never does on its own judgement. | The owner clears the context and types the next command at every step, and waits on that, not on a decision. |
 | `/serial-build:doctor` | Checks a project's setup on this Mac (the config, the plugin switched on, the installed version against the published one, auto-update, the copies of the plugin's scripts its CI runs, and the fleet when the config sends work to it) through `doctor.sh`, and makes the fixes the owner picks. | A guard that silently does not fire, or a Mac left versions behind, is found by accident, weeks later. |
+| `/serial-build:check-in` | The half-hourly check-in on an unattended run, scheduled by itself as `/loop 30m /serial-build:check-in` once a driver starts: stops and cuts waste first (step budgets, hung commands, whole suites CI already runs), restarts a driver stopped for an environment reason through `autostart.sh`, ships and starts what is ready, cuts process that catches nothing in one small pull request without asking, and replies in five lines. | An unattended run that stalls, or a step that costs more than it catches, goes unnoticed until someone looks. |
 | `/serial-build:handoff` | Re-runs every proof in done through `run-proofs.sh`, moving a gate whose proof fails back to the roadmap. Checks the red lane's record and ships an accepted gate through the ship-gate script: on the owner's sentence, or, for a `Demo by: agent` gate, on its proofs (`--by-proof`). Records the owner's demo of a finished stage. After a ship, starts drafting the next gate's plan in the background without asking (the owner still approves the plan when it is taken), and names the next command. | "Done" stays done on faith, and the next session re-reads the whole chat to find out where things are. |
 
 ### Agents
@@ -501,6 +502,16 @@ the full red lane (`red-status.sh` no longer accepts the short run) and the owne
 short gate is still shown in its stage's one demo by the owner.
 
 ## No stop at a plan, no demo per gate
+
+**Unattended is the default (0.40.0).** The session that approves a plan starts the driver itself,
+detached, through `scripts/autostart.sh`: it waits while `fleet status --can-start` says this Mac
+is too loaded, refuses a second driver for the same project (the driver keeps its pid in the
+state folder), and the session then schedules `/loop 30m /serial-build:check-in`. A loop lasts only
+as long as its session, so a session that starts while a driver runs is told to schedule the
+check-in again. `"driver": {"autostart": false}` turns it off. New projects are scoped with
+`"autonomy": {"plans": "reviewed", "demos": "run", "hold_review": "agent"}`: under `demos: "run"`
+the demo-runner agent runs each gate's whole demo, break step included, in the owner's place, and a
+passed run accepts the gate. A failed agent demo still stops the driver.
 
 Two keys settle for every gate what a standing order and its brief settle gate by gate. They
 are the owner's to set, in the project's config:

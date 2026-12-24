@@ -1404,6 +1404,32 @@ expect "the demo-runner's run is not marked on such a plan, so no mark says \"wh
 check "(the mark of the earlier mechanical run is left as it was)" 'grep -q "^Agent demo ran at [0-9a-f]*: passed\.$" "$ns/docs/plan.md"'
 sed 's/^Demo by: agent/**Demo by:** owner/' "$ns/docs/plan.md" > "$WORK/p" && cp "$WORK/p" "$ns/docs/plan.md"
 step; check "Demo by: owner, written in bold, keeps the owner running their steps" 'printf "%s" "$out" | grep -q "^ask: Run the steps left for you"' "$out"
+echo "-- autonomy.demos: run: the agent runs the whole demo in the owner's place, and a pass accepts the gate (0.40.0)"
+cp "$ns/.claude/serial-build.json" "$WORK/ns-cfg"
+sed 's/^{/{"autonomy":{"demos":"run"},/' "$WORK/ns-cfg" > "$ns/.claude/serial-build.json"; commit "$ns" "demos run"
+script "$ns" next-step.sh mark-brief; commit "$ns" "Demo brief, refreshed" >/dev/null
+step; expect "a mechanical run is not enough: the demo-runner runs the whole demo, with no owner" 0 "step: agent-demo"
+check "(and the step says why)" 'printf "%s" "$out" | grep -q "the demo-runner agent runs the whole demo (every step, the break step included)"' "$out"
+script "$ns" next-step.sh mark-agent-demo passed --whole
+expect "the whole run is marked as such" 0 "the whole demo, every step"
+check "(its mark says whole demo)" 'grep -q "^Agent demo ran at [0-9a-f]*: passed (whole demo)\.$" "$ns/docs/plan.md"' "$(grep "^Agent demo ran" "$ns/docs/plan.md")"
+commit "$ns" "Agent demo, whole, passed"
+step; expect "a passed whole demo accepts the gate on it, with no owner stop" 0 "step: accept"
+check "its accepting words name the setting and say the owner did not run it" 'printf "%s" "$out" | grep -q "^accepted: Project setting autonomy.demos = run: .*The owner did not run it\.$"' "$out"
+sed 's/^\*\*Demo by:\*\* owner/Demo by: agent/' "$ns/docs/plan.md" > "$WORK/p" && cp "$WORK/p" "$ns/docs/plan.md"; commit "$ns" "Demo by: agent"
+step; expect "under run, a Demo by: agent gate is accepted on the agent's whole demo too, not on its proofs alone" 0 "accepted: Project setting autonomy.demos = run"
+script "$ns" check-config.sh
+check "check-config says what run does" 'printf "%s" "$out" | grep -q "autonomy.demos: run: the demo-runner agent runs each gate.s whole demo"' "$out"
+nsr="$WORK/nsr"; cp -R "$ns" "$nsr"; acc=$(printf '%s\n' "$out" | sed -n 's/^accepted: //p')
+step; acc=$(printf '%s\n' "$out" | sed -n 's/^accepted: //p')
+script "$nsr" ship-gate.sh first-gate --accepted "$acc"
+expect "ship-gate ships on the setting's words" 0
+check "and the done entry says who accepted it, through the setting" 'grep -q "through the project.s setting that the demo-runner agent.s passed run of the whole demo accepts each gate" "$nsr/docs/done.md"' "$(cat "$nsr/docs/done.md" 2>/dev/null) $out"
+sed 's/^Demo by: agent/**Demo by:** owner/' "$ns/docs/plan.md" > "$WORK/p" && cp "$WORK/p" "$ns/docs/plan.md"
+cp "$WORK/ns-cfg" "$ns/.claude/serial-build.json"; commit "$ns" "demos back to the owner"
+script "$ns" next-step.sh mark-brief; commit "$ns" "Demo brief, refreshed" >/dev/null
+script "$ns" next-step.sh mark-agent-demo passed; commit "$ns" "Agent demo, passed" >/dev/null
+step; check "(with the setting gone, the owner demos it again)" 'printf "%s" "$out" | grep -q "step: demo"' "$out"
 script "$ns" red-status.sh; expect "marking the brief leaves the red record clear" 0 "Clear to hand off"
 echo 'x = 2' > "$ns/src/app.py"; commit "$ns" "a late fix"
 step; expect "code changed after the refresh: the brief is stale and is refreshed again" 0 "step: demo-brief"
@@ -3028,7 +3054,7 @@ check "the scaffolded rules carry the threat model and the stopping rule" 'grep 
 check "the red skill lets a run brief only some lanes, by a standing rule, recorded with --skipped" 'grep -q "A run may brief only some lanes" "$P/skills/red/SKILL.md" && grep -q -- "--skipped" "$P/skills/red/SKILL.md"'
 check "the owner types no command between a clean red run and the brief, or between their acceptance and the ship" '! grep -q "disable-model-invocation" "$P/skills/handoff/SKILL.md" && grep -q "run ./serial-build:handoff. yourself, at once" "$P/skills/demo-brief/SKILL.md" && grep -q "mark-brief" "$P/skills/demo-brief/SKILL.md" && grep -q "run ./serial-build:demo-brief. now, in this session" "$P/skills/red/SKILL.md"'
 check "the demo brief lists the choices the build made, for the owner to read before accepting" 'grep -q "Choices the build made" "$P/skills/demo-brief/SKILL.md"'
-check "only the owner starts the driver, and the gate skill names it" 'grep -q "^disable-model-invocation: true" "$P/skills/advance/SKILL.md" && grep -q "/serial-build:advance" "$P/skills/gate/SKILL.md" && grep -q "/serial-build:advance" "$P/skills/handoff/SKILL.md"'
+check "the driver starts unattended by default (0.40.0), and the gate and handoff skills name it" '! grep -q "^disable-model-invocation: true" "$P/skills/advance/SKILL.md" && grep -q "scripts/autostart.sh" "$P/skills/gate/SKILL.md" && grep -q "/serial-build:advance" "$P/skills/gate/SKILL.md" && grep -q "/serial-build:advance" "$P/skills/handoff/SKILL.md"'
 check "a headless red run never commits failing tests to the default branch: it uses the gate's own branch" 'grep -q "never commit failing tests to the" "$P/skills/red/SKILL.md" && grep -q "gate/<gate-slug>" "$P/skills/red/SKILL.md"'
 check "the demo-runner is a newcomer that cannot edit: no Write or Edit, never the source, never a verdict" 'grep -q "^tools: \[\"Read\", \"Grep\", \"Glob\", \"Bash\"\]$" "$P/agents/demo-runner.md" && grep -q "Not the source code, the" "$P/agents/demo-runner.md" && grep -q "You never say whether the" "$P/agents/demo-runner.md"'
 check "the brief splits mechanical steps from the owner's, caps the owner's, and runs the demo-runner before the owner" 'grep -q "Checked for you" "$P/skills/demo-brief/SKILL.md" && grep -q "at most five" "$P/skills/demo-brief/SKILL.md" && grep -q "mark-agent-demo passed" "$P/skills/demo-brief/SKILL.md" && grep -q "launch the .demo-runner. agent" "$P/skills/demo-brief/SKILL.md"'

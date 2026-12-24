@@ -140,7 +140,10 @@ marked) takes the same path: `/serial-build:demo-brief`, then ship.
   the same way: it has no demo, `next-step.sh` shows `accept` once the red lane's one run is
   clear, and its `accepted:` line opens `Lane: short` (or names the standing order, which covers
   such a gate without its brief listing it); the done entry gains a `Lane: short (...)` line.
-  Write no demo brief and launch no demo-runner. When the driver
+  Under the project's setting `"autonomy": {"demos": "run"}` a gate the agent demoed whole ships
+  the same way: `next-step.sh` shows `accept` once the demo-runner's run of the whole brief passed,
+  and its `accepted:` line opens `Project setting autonomy.demos = run`.
+  Otherwise write no demo brief and launch no demo-runner. When the driver
   ran this skill, do not start drafting the next gate in the background: the driver drafts it
   next. If a proof fails, quote it and stop; the gate is not done.
 

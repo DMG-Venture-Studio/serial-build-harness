@@ -1,8 +1,7 @@
 ---
 name: advance
-description: Run the gate loop unattended: each step that needs no owner in a fresh headless session, stopping when the owner is needed. Use when the owner asks to advance, build unattended, build until a gate, or for advice on what to drive.
+description: Run the gate loop unattended: each step that needs no owner in a fresh headless session, stopping when the owner is needed. Unattended is the default - use it, without the owner having to say "auto mode", whenever there is work to build and they ask to build, advance, keep going, build until a gate, or for advice on what to drive.
 argument-hint: Optional "until <gate>" to build until that gate has shipped (after a brief the owner confirms), "advise" for a recommendation of what to run autonomously, --budget USD, --max-steps N, --dry-run to see the first step only, or --reviewed once the owner has read a change the driver stopped on
-disable-model-invocation: true
 ---
 
 Arguments: "$ARGUMENTS" (empty means run until the owner is needed).
@@ -112,8 +111,11 @@ nothing, and notifies nobody.
 
 ## 2. Start it
 
-Run `sh "${CLAUDE_PLUGIN_ROOT}/scripts/advance.sh" $ARGUMENTS` in the background (it can run for
-hours), and wait for it; never run a second one for the same project. A headless session cannot
+Run `sh "${CLAUDE_PLUGIN_ROOT}/scripts/autostart.sh" $ARGUMENTS`: it starts the driver detached
+(it can run for hours), waits while `fleet status --can-start` says this Mac is too loaded, and
+refuses a second driver for the same project. Then schedule the check-in in this session, without
+asking: `/loop 30m /serial-build:check-in`. Read the driver's log (autostart prints its path) when
+the check-in or the owner asks how it stands. A headless session cannot
 answer a permission prompt, so if the owner has not set `SB_CLAUDE_ARGS` (the extra arguments
 every headless run gets), say so before starting, and name the usual choice,
 `--permission-mode acceptEdits --permission-prompts none`, without choosing it for them.

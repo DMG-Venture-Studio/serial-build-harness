@@ -2,7 +2,8 @@
 # The driver: runs the loop's unattended steps one after another, each in its own
 # headless Claude Code process (so each starts with a fresh context and nobody
 # types /clear), and stops as soon as the next step needs the product owner.
-# The owner starts it; it never starts itself.
+# The owner starts it, or the session that approves a plan does (autostart.sh); a running
+# driver never starts a second one.
 #
 #   advance.sh [--dry-run] [--max-steps N] [--reviewed] [--budget USD]
 #   advance.sh --until <gate> [--said "<the owner's words>"] [--brief <path>] [--budget USD] [...]
@@ -998,7 +999,17 @@ time_note() {
   _p=$(sh "$SB_PLUGIN/scripts/time-report.sh" --brief 2>/dev/null) && [ -n "$_p" ] || return 0
   printf 'advance: %s\n' "$_p"; date +%s > "$statedir/time-report-shown"
 }
-[ -n "$dry" ] || trap 'sb_rc=$?; time_note "$sb_rc"; left_summary' EXIT
+# The driver's marker: its pid in the state folder, so autostart.sh, the check-in and the session
+# start know a driver runs here, and a second driver for the same project is refused. A re-exec
+# on a newer plugin keeps the pid, and so the marker.
+if [ -z "$dry" ]; then
+  if _other=$(sb_driver_pid) && [ "$_other" != $$ ]; then
+    printf 'advance: a driver already runs for this project (pid %s); a second one would race it for the same steps. Nothing was run.\n' "$_other" >&2
+    exit 1
+  fi
+  mkdir -p "$statedir" && echo $$ > "$statedir/driver.pid"
+  trap 'sb_rc=$?; rm -f "$statedir/driver.pid"; time_note "$sb_rc"; left_summary' EXIT
+fi
 n=0 seen='|'
 # The plugin version this run is on. A plugin that auto-updates can gain a newer version in its
 # cache while the driver runs for hours, and every step after that would start a session on the new
