@@ -14,6 +14,14 @@
 # because re-running a suite that holds a committed red-lane test would otherwise
 # block every turn. Never blocks while stop_hook_active is set, so it cannot loop.
 # The failure is kept for the session-start hook, so the next session is told.
+# While a driver runs for the project (advance.sh's marker names a live pid) and this
+# session is not one of its steps (no SB_STEP), only the files this session's own edit
+# tools wrote count: the driver's build or red-fix step has the tree half-finished, and
+# running the suite on it at every turn end of the session that watches the driver finds
+# nothing the step's own stop check and the gate's proofs would not, while it competes
+# with the driver for the machine. With none of its own, the rule is skipped and no stamp
+# is written; with some, the rule runs, remembered by those files alone, and a failure
+# names only them.
 # While a proof run holds the proof marker (run-proofs.sh, ship-gate.sh), it
 # runs nothing: a proof may have the tree half-changed on purpose until it ends.
 # Paths are relative to the project, which may be a subfolder of a larger
@@ -42,6 +50,11 @@ one() (
     printf 'serial-build: proofs are running (pid %s) and may have the tree half-changed on purpose, so the stop checks wait for a turn end after they finish.\n' "$pid"
     exit 0
   fi
+
+  # A driver mid-step in this checkout, seen from a session that is not one of its steps.
+  dpid=
+  [ -z "${SB_STEP:-}" ] && dpid=$(sb_driver_pid) || dpid=
+  touched=$(sb_touched_file "${session:-none}")
 
   changed=$(sb_changed_files)
   # Commits not yet pushed count only for a rule that asks for them (issue 74).
@@ -72,6 +85,16 @@ one() (
     fi
     matched=$(printf '%s\n' "$files" | sb_filter "$SB_CFG" "$rule.paths")
     [ -n "$matched" ] || continue
+    if [ -n "$dpid" ]; then
+      own=
+      [ -n "$session" ] && [ -f "$touched" ] && own=$(printf '%s\n' "$matched" | while IFS= read -r f; do
+        [ -n "$f" ] && grep -qxF -- "$f" "$touched" && printf '%s\n' "$f"; done)
+      if [ -z "$own" ]; then
+        printf '%s not run: a driver runs for this project (pid %s) and its step has these changes half-finished; this session'"'"'s edit tools wrote none of them, so the step'"'"'s own check and the gate'"'"'s proofs cover them.\n' "$name" "$dpid"
+        continue
+      fi
+      matched=$own
+    fi
     # The commit is part of what was checked when unpushed commits are: a new one checks again.
     fingerprint=$( { printf '%s\n%s\n%s\n' "$run" "$at" "$matched"
       printf '%s\n' "$matched" | (cd "$SB_ROOT" && tr '\n' '\0' | xargs -0 cksum 2>/dev/null); } | sb_hash)
@@ -88,7 +111,7 @@ one() (
     else
       printf '%s\n' "$fingerprint:fail" > "$stamp"
       { printf '%s failed at the last turn end (command: %s):\n' "$name" "$run"; tail -n 10 "$out"; } > "$stamp.why"
-      mine=$(printf '%s\n' "$matched" | sb_mine "$session")
+      if [ -n "$dpid" ]; then mine=$matched; else mine=$(printf '%s\n' "$matched" | sb_mine "$session"); fi
       if [ -z "$mine" ]; then
         # Not this session's changes: it is told, and its turn may end.
         printf '%s failed (command: %s), but on changes this session did not make: another session in this checkout (a driver'"'"'s build, say) may be mid-task. This turn may end; leave that work to its session. The changes: %s\n%s\n' "$name" "$run" "$(printf '%s' "$matched" | tr '\n' ' ')" "$(tail -n 20 "$out")"
