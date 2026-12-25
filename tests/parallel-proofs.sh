@@ -293,6 +293,6 @@ for bad in 0 '"fast"' -2 1.5 '"03"'; do
   expect "proofs.jobs $bad is refused" 1 "\"proofs.jobs\" is "
 done
 printf '{"version":1,"owner":{"name":"Ada"},"proofs":{"jobs":2,"speed":"max"}}\n' > "$p/.claude/serial-build.json"; script "$p" check-config.sh
-expect "an unknown key under proofs is refused" 1 "\"proofs\" has an unknown key \"speed\" (jobs, alone, runner, local, rerun, source)"
+expect "an unknown key under proofs is refused" 1 "\"proofs\" has an unknown key \"speed\" (jobs, alone, runner, local, rerun, source, docs_only, head_checks)"
 
 finish

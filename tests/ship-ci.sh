@@ -19,8 +19,8 @@ case "\$1 \$2" in
   "pr view") [ -f "$WORK/gh.pr" ] && cat "$WORK/gh.pr" || { echo "no pull requests found for branch" >&2; exit 1; } ;;
   "pr create") printf '%s\n' "\$*" > "$WORK/gh.create"; echo "https://github.com/o/r/pull/7" ;;
   "api "*) case "\$2" in
-      */check-runs*) printf '%s\n' "\$2" | sed 's|.*/commits/||; s|/.*||' > "$WORK/gh.sha"
-        if [ -f "$WORK/gh.runs" ]; then cat "$WORK/gh.runs"; else echo '{"total_count":0,"check_runs":[]}'; fi ;;
+      */check-runs*) _s=\$(printf '%s\n' "\$2" | sed 's|.*/commits/||; s|/.*||'); printf '%s\n' "\$_s" > "$WORK/gh.sha"
+        if [ -f "$WORK/gh.runs.\$_s" ]; then cat "$WORK/gh.runs.\$_s"; elif [ -f "$WORK/gh.runs" ]; then cat "$WORK/gh.runs"; else echo '{"total_count":0,"check_runs":[]}'; fi ;;
       */status) if [ -f "$WORK/gh.status" ]; then cat "$WORK/gh.status"; else echo '{"state":"pending","statuses":[]}'; fi ;;
       *) exit 1 ;;
     esac ;;
@@ -77,7 +77,9 @@ ship() {
 }
 entry() { awk -v h="## $2" '$0 == h { on = 1 } on && /^<!-- ship-gate/ { exit } on' "$1"; }
 clean() { [ -z "$(git -C "$1" status --porcelain)" ]; }
-reset_gh() { rm -f "$WORK/gh.pr" "$WORK/gh.create" "$WORK/gh.runs" "$WORK/gh.status" "$WORK/gh.sha" "$WORK/ran"; }
+reset_gh() { rm -f "$WORK/gh.pr" "$WORK/gh.create" "$WORK/gh.runs" "$WORK/gh.runs".* "$WORK/gh.status" "$WORK/gh.sha" "$WORK/ran"; }
+# runs_at SHA <status> <conclusion>...: the check runs of commit SHA alone.
+runs_at() { _at=$1; shift; runs "$@"; mv "$WORK/gh.runs" "$WORK/gh.runs.$_at"; }
 
 p="$WORK/p"; project "$p" "$CI"
 
@@ -191,5 +193,53 @@ reset_gh; ready "$lp" g1; runs completed failure
 ship "$lp" g1
 expect "the local default runs the proof here and never asks the CI" 0 "proof passes: sh tests/check.sh"
 check "(the proof ran, nothing was pushed, and the entry has no CI line)" '[ -f "$WORK/ran" ] && [ ! -f "$WORK/gh.sha" ] && ! git -C "$lp.origin" rev-parse -q --verify gate >/dev/null && ! entry "$lp/docs/done.md" g1 | grep -q "^CI:"' "$out"
+
+echo "-- proofs.docs_only: a head that changed only docs since a green run takes that run (ci-tested.sh)"
+DOCS='{"version":1,"owner":{"name":"Ada"},"red":{"test_paths":["tests/**"]},"proofs":{"source":"ci","local":["live"],"docs_only":["docs/**"]}}'
+dp="$WORK/dp"; project "$dp" "$DOCS"
+script "$dp" check-config.sh
+expect "check-config explains the key" 0 "proofs.docs_only: a head that changed only files matching \"docs/**\""
+ct() { (cd "$1" && SB_CI_WAIT=0 SB_CI_POLL=0 "$SHELL_UNDER_TEST" "$S/ci-tested.sh" "${2:-HEAD}") > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out"); }
+reset_gh
+echo 'x = 2' > "$dp/src/app.py"; commit "$dp" "code"; tested=$(git -C "$dp" rev-parse HEAD)
+runs_at "$tested" completed success completed skipped
+ready "$dp" g1; runs in_progress null
+ct "$dp"
+expect "docs changed alone since a green run that really ran: the head takes it" 0 "takes the green CI run on $(git -C "$dp" rev-parse --short=12 "$tested")"
+check "(it passes over commits whose run is still pending, and gives the done entry's words)" 'printf "%s" "$out" | grep -q "^ciline: green on $(git -C "$dp" rev-parse --short=12 "$tested"), 2 check(s): https://ci.example/run/0; docs only since, shipped at $(git -C "$dp" rev-parse --short=12 HEAD)$"' "$out"
+head=$(git -C "$dp" rev-parse HEAD)
+ship "$dp" g1
+expect "ship-gate takes it, with no wait for the head's own run" 0 "ci-tested: $(git -C "$dp" rev-parse --short=12 "$head") takes the green CI run"
+check "the done entry names the commit tested and the one shipped" 'entry "$dp/docs/done.md" g1 | grep -qx "CI: green on $(git -C "$dp" rev-parse --short=12 "$tested"), 2 check(s): https://ci.example/run/0; docs only since, shipped at $(git -C "$dp" rev-parse --short=12 "$head"); pull request https://github.com/o/r/pull/7"' "$(entry "$dp/docs/done.md" g1 | grep '^CI')"
+script "$dp" check-canon.sh
+expect "(the entry passes the canon check)" 0 "PASS  every done entry is as ship-gate.sh wrote it"
+ct "$dp"
+expect "the done entry pushed after the ship is docs too, so a merge step can ask the same question" 0 "takes the green CI run on $(git -C "$dp" rev-parse --short=12 "$tested")"
+echo 'x = 3' > "$dp/src/app.py"; commit "$dp" "code under docs"; echo more >> "$dp/docs/design.md"; commit "$dp" "docs on top"
+ct "$dp"
+expect "a code change under a later docs commit is never missed" 1 "src/app.py changed since"
+git -C "$dp" reset -q --hard HEAD~2
+runs completed failure
+ct "$dp"
+expect "a check that failed on the head itself refuses" 1 "a check on $(git -C "$dp" rev-parse --short=12 HEAD) itself failed: check 0 (failure)"
+runs in_progress null; runs_at "$tested" completed skipped
+ct "$dp"
+expect "a green run where every check was skipped is not a run that tested the code (the search goes on, to the code change)" 1 "src/app.py changed since"
+runs_at "$tested" completed failure
+ct "$dp"
+expect "a failed run on the earlier commit ends the search" 1 "the CI run on $(git -C "$dp" rev-parse --short=12 "$tested") failed (check 0)"
+runs_at "$tested" completed cancelled
+ct "$dp"
+expect "(a cancelled one is passed over, and the search goes on to the code change)" 1 "src/app.py changed since"
+runs_at "$tested" completed success
+sed 's/"docs_only":\["docs\/\*\*"\]/&,"head_checks":["check 0"]/' "$dp/.claude/serial-build.json" > "$WORK/hc.json" && cp "$WORK/hc.json" "$dp/.claude/serial-build.json"
+ct "$dp" HEAD
+expect "a check proofs.head_checks names is waited for on the head itself" 1 "the check check 0 had not passed on"
+runs completed success
+ct "$dp" HEAD
+expect "(and once it passes there, the head takes the earlier run)" 0 "check 0 passed on $(git -C "$dp" rev-parse --short=12 HEAD) itself"
+git -C "$dp" checkout -q -- .claude/serial-build.json
+ct "$p"
+expect "with no proofs.docs_only, it says no and changes nothing" 1 "sets no \"proofs.docs_only\""
 
 finish

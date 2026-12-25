@@ -1599,3 +1599,30 @@ sb_driver_pid() {
   kill -0 "$_sb_dp" 2>/dev/null || return 1
   printf '%s\n' "$_sb_dp"
 }
+
+# sb_ci_checks SHA: one line per CI check of commit SHA, "<ok|pend|fail><TAB><name><TAB><url><TAB>
+# <conclusion>", from its check runs and its commit statuses, sorted by name, through SB_GH (gh).
+# ok is success, neutral or skipped; conclusion is the raw word (success, skipped, cancelled, ...,
+# or a status's state), so a caller can tell a check that ran from one skipped. Status 1 when gh
+# cannot be asked. For ship-gate.sh and ci-tested.sh.
+sb_ci_checks() {
+  _sb_cr=$("${SB_GH:-gh}" api "repos/{owner}/{repo}/commits/$1/check-runs?per_page=100" 2>/dev/null) || return 1
+  _sb_cs=$("${SB_GH:-gh}" api "repos/{owner}/{repo}/commits/$1/status" 2>/dev/null) || _sb_cs='{}'
+  { printf '%s\n' "$_sb_cr" | sb_flatten; printf '%s\n' "$_sb_cs" | sb_flatten | sed 's/^/S/'; } | LC_ALL=C awk -F '\t' '
+    $1 ~ /^check_runs\.[0-9]+\./ { split($1, k, "."); i = k[2]; f = k[3]; seen[i] = 1; r[i, f] = $2; next }
+    $1 ~ /^Sstatuses\.[0-9]+\./ { split($1, k, "."); i = k[2]; f = k[3]; sseen[i] = 1; t[i, f] = $2; next }
+    END {
+      for (i in seen) {
+        c = r[i, "conclusion"]
+        if (r[i, "status"] != "completed") { v = "pend"; c = r[i, "status"] }
+        else if (c == "success" || c == "neutral" || c == "skipped") v = "ok"
+        else v = "fail"
+        printf "%s\t%s\t%s\t%s\n", v, r[i, "name"], (r[i, "details_url"] != "" ? r[i, "details_url"] : r[i, "html_url"]), c
+      }
+      for (i in sseen) {
+        s = t[i, "state"]
+        v = (s == "success") ? "ok" : (s == "pending") ? "pend" : "fail"
+        printf "%s\t%s\t%s\t%s\n", v, t[i, "context"], t[i, "target_url"], s
+      }
+    }' | LC_ALL=C sort -t "$(printf '\t')" -k 2
+}
