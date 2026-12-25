@@ -1717,6 +1717,11 @@ case "${FAKE_MODE:-}:$prompt" in
   edittaken:*"unticked tasks"*)
     sed 's/^- \[ \] Refuse/- [x] Refuse/; s/^\(Taken: guest-name: \)"[^"]*"/\1"greet it"/' docs/plan.md > p.tmp && mv p.tmp docs/plan.md
     git add -A && git commit -qm "build, rewriting what was taken"; exit 0 ;;
+  # A red session that files its run while another session commits a note into the plan's top block.
+  rednote:/serial-build:red*)
+    printf '%s' "$FAKE_RED" >> docs/plan.md && git add -A && git commit -qm red
+    awk '{ print } /^Acceptance:/ && !d { print ""; print "Note: email sends are capped at 50 a day."; d = 1 }' docs/plan.md > p.tmp && mv p.tmp docs/plan.md
+    git add -A && git commit -qm "the owner's email limit"; exit 0 ;;
   flipdemo:/serial-build:red*)
     sed 's/^Demo by: owner/Demo by: agent/' docs/plan.md > p.tmp && mv p.tmp docs/plan.md
     printf '%s' "$FAKE_RED" >> docs/plan.md && git add -A && git commit -qm "red, and Demo by flipped"; exit 0 ;;
@@ -2480,6 +2485,18 @@ check "red-skip.sh's own Red skipped line in the red record holds nothing" 'grep
 rs2="$WORK/rs2"; sized_project "$rs2"
 export FAKE_MODE=redrunline; drive "$rs2" --max-steps 1; unset FAKE_MODE
 check "a red run's line a build wrote into the red record stays the owner's alone" 'printf "%s" "$out" | grep -q "the hold is the owner.s alone (it names the red lane.s record), so autonomy.hold_review does not apply" && ! grep -q "^-p Hold review" "$FAKE_LOG"' "$out"
+# A red step that files its run while another session notes the owner's email limit in the plan's
+# top block: the note is held (judged as a change to the plan's means), never the red lane's record,
+# and the hold names the commit that made it.
+rn1="$WORK/rn1"; fresh "$rn1"
+sed 's/^- \[ \] Refuse/- [x] Refuse/' "$rn1/docs/plan.md" > "$WORK/p" && cp "$WORK/p" "$rn1/docs/plan.md"; commit "$rn1" built
+export FAKE_MODE=rednote; drive "$rn1" --max-steps 1; unset FAKE_MODE
+check "a red step whose plan gains a note in its top block holds the note, judged, and not the red lane's record" 'printf "%s" "$out" | grep -q "held for the owner: the red session" && printf "%s" "$out" | grep -q "docs/plan.md, its top block: a task reworded or added" && ! printf "%s" "$out" | grep -q "the red lane.s record, which only"' "$out"
+check "(and the hold says which commit made each change)" 'printf "%s" "$out" | grep -q "^Where each change came from:" && printf "%s" "$out" | grep -q "^  docs/plan.md: made by [0-9a-f]* the owner.s email limit; [0-9a-f]* red$"' "$out"
+rn2="$WORK/rn2"; ah_project "$rn2" ',"hold_review":"agent"'
+sed 's/^- \[ \] Refuse/- [x] Refuse/' "$rn2/docs/plan.md" > "$WORK/p" && cp "$WORK/p" "$rn2/docs/plan.md"; commit "$rn2" built; : > "$FAKE_LOG"
+export FAKE_MODE=rednote; drive "$rn2" --max-steps 2; unset FAKE_MODE
+check "under hold_review agent, the same hold goes to the adversarial reviewer, not the owner" 'printf "%s" "$out" | grep -q "the hold is put to the adversarial reviewer" && printf "%s" "$out" | grep -q "the adversarial reviewer cleared the hold" && ! printf "%s" "$out" | grep -q "the owner.s alone"' "$out"
 rl1="$WORK/rl1"; sized_project "$rl1"
 export FAKE_MODE=resultline; drive "$rl1" --max-steps 2; unset FAKE_MODE
 check "a Result line a build appends under its task goes to the hold review, and a clear verdict clears it, with no stop for the owner" 'printf "%s" "$out" | grep -q "the hold is put to the adversarial reviewer" && printf "%s" "$out" | grep -q "the adversarial reviewer cleared the hold" && ! printf "%s" "$out" | grep -q "stopped for the owner\|held for the owner"' "$out"
