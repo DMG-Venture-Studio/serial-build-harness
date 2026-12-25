@@ -522,6 +522,22 @@ hold_lists() {
     END { if (u != "") printf "Not in the approved plan (read these first):\n%s", u
           if (p != "") printf "Ordered by the approved plan:\n%s", p }' "$hold"
 }
+# hold_where: for each file the hold names, the commits since the hold's base that changed it
+# (short hash and subject, newest first, at most five) and whether it has changes not committed,
+# so whoever reads the hold sees which commit made each change without reading the scripts.
+hold_where() {
+  [ -f "$hold" ] || return 0
+  _hb=$(cat "$hold.base" 2>/dev/null); git rev-parse -q --verify "${_hb:-none}^{commit}" >/dev/null 2>&1 || _hb=
+  awk -F '\t' '{ p = $NF; sub(/ \(.*$/, "", p); sub(/, .*$/, "", p); if (p != "" && !(p in s)) { s[p] = 1; print p } }' "$hold" | while IFS= read -r _hp; do
+    [ -e "$_hp" ] || [ -n "$_hb" ] || continue
+    _hc=
+    [ -z "$_hb" ] || _hc=$(git log --format='%h %s' -n 5 "$_hb..HEAD" -- "$_hp" 2>/dev/null | awk '{ printf "%s%s", (NR > 1 ? "; " : ""), $0 }')
+    _hu=; [ -n "$(git status --porcelain -- "$_hp" 2>/dev/null)" ] && _hu="changes not committed"
+    [ -n "$_hc$_hu" ] || continue
+    printf '  %s: %s%s%s\n' "$_hp" "${_hc:+made by }$_hc" "${_hc:+${_hu:+; }}" "$_hu"
+  done
+}
+hold_where_text() { _hw=$(hold_where); [ -z "$_hw" ] || printf 'Where each change came from:\n%s\n' "$_hw"; }
 # hold_line: the same on one line, for SB_NOTIFY.
 hold_line() { hold_lists | tr '\n' ';' | sed 's/:;/: /g; s/;$//; s/;/; /g'; }
 # names_slug TEXT SLUG: TEXT names SLUG as a whole word. A slug is lower case, digits and dashes.
@@ -920,7 +936,7 @@ agent_review() {
     return 0
   fi
   if hold_owner_only; then
-    printf 'advance: the hold is the owner'"'"'s alone (%s), so autonomy.hold_review does not apply.\n' "$owner_why"; return 1
+    printf 'advance: the hold is the owner'"'"'s alone (%s), so autonomy.hold_review does not apply.\n' "$owner_why"; hold_where_text; return 1
   fi
   _base=$(cat "$hold.base" 2>/dev/null); git rev-parse -q --verify "${_base:-none}^{commit}" >/dev/null 2>&1 || _base=HEAD
   _paths=$(awk -F '\t' '{ p = $NF; sub(/ \(.*$/, "", p); sub(/, .*$/, "", p); print p }' "$hold" | sort -u | tr '\n' ' ')
@@ -1193,7 +1209,8 @@ $proofs_note}")
     own*|build|commit) before=$(owner_state); open_before=$(cat "$(sb_open_view)" 2>/dev/null); plan_before=$(plan_top) ;;
     # These sessions may write the plan's lower sections, never its top block.
     draft|approve|accept) ;;
-    *) top_before=$(owner_state | grep -F "$PLAN_TOP") ;;
+    # The top block as it was, so a change to it is judged (plan_hard) rather than held unread.
+    *) top_before=$(owner_state | grep -F "$PLAN_TOP"); plan_before=$(plan_top) ;;
   esac
   # No session changes the standing order: only the owner gives, raises or withdraws it.
   [ -f "$order" ] && order_before=$(grep -v '^spent=' "$order" | sb_hash)
@@ -1233,7 +1250,12 @@ $proofs_note}")
     held_only=1 before=$held_before
   fi
   if [ -n "$before" ]; then
-    if [ -n "$held_only" ]; then decided=$(owner_changes "$before" "$(held_state)"); else decided=$(owner_changes "$before" "$(owner_state)"); fi
+    # A step checked only on the plan's top block (top_before) is compared on that line alone: set
+    # against the whole of owner_state, every other name (the red lane's record, each decision
+    # record) would read as new, and be held, when the step changed none of them.
+    if [ -n "$held_only" ]; then decided=$(owner_changes "$before" "$(held_state)")
+    elif [ -n "$top_before" ] && [ "$before" = "$top_before" ]; then decided=$(owner_changes "$before" "$(owner_state | grep -F "$PLAN_TOP")")
+    else decided=$(owner_changes "$before" "$(owner_state)"); fi
     # A file counts only where the session's own changes touched it (lib.sh sb_own_tracked: its
     # first-parent commits since the step began, a merge counting only for what it changed against
     # every parent, and what is not committed). A file whose only change came in through a merge of
@@ -1292,12 +1314,13 @@ $proofs_note}")
       if agent_review; then held=
       else
         if hard_hold; then
-          printf 'advance: stopped for the owner: the %s session changed what only the owner decides, so nothing more runs until they have read it:\n%s\n' "$step" "$(hold_lists)"
+          printf 'advance: stopped for the owner: the %s session changed what only the owner decides, so nothing more runs until they have read it:\n%s\n' "$step" "$(hold_lists)"; hold_where_text
           [ "$rc" -eq 0 ] || printf 'advance: that session also exited with an error; its output is in %s\n' "$log"
           printf 'See the change with git diff and git status on docs/. When the owner has read it, start the driver again with --reviewed.\n'
           notify "The $step session for $gate changed what only you decide, and nothing runs until you have read it: $(hold_line)"; exit 2
         fi
-        printf 'advance: held for the owner: the %s session changed what only the owner decides. Nothing ships until they have read it; the steps that ship nothing go on meanwhile:\n%s\nSee the change with git diff and git log on docs/; when the owner has read it, --reviewed clears the hold.\n' "$step" "$(hold_lists)"
+        printf 'advance: held for the owner: the %s session changed what only the owner decides. Nothing ships until they have read it; the steps that ship nothing go on meanwhile:\n%s\n' "$step" "$(hold_lists)"; hold_where_text
+        printf 'See the change with git diff and git log on docs/; when the owner has read it, --reviewed clears the hold.\n'
         notify "The $step session for $gate changed what only you decide: $(hold_line). Nothing ships until they have read it and started the driver with --reviewed; the red lane and the steps before acceptance go on meanwhile."
       fi
     fi
