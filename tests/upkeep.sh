@@ -53,6 +53,28 @@ check "a plugin as new as the marketplace's says nothing of versions" '! printf 
 hook "$proj" session-start.sh '{"session_id":"u5","source":"startup"}'
 check "nor does a plugin run from a checkout, outside any plugin cache" '! printf "%s" "$out" | grep -q "is published"' "$out"
 sed 's/"version": *"[^"]*"/"version": "0.2.0"/' "$P/.claude-plugin/plugin.json" > "$clone/plugins/serial-build/.claude-plugin/plugin.json"
+echo "-- session start says restart when the session loaded an older plugin than the one installed"
+ij="$cfgd/plugins/installed_plugins.json"
+printf '{"version":2,"plugins":{"serial-build@mk":[{"scope":"project","projectPath":"%s","version":"0.2.0"}]}}\n' "$proj" > "$ij"
+ihook session-start.sh '{"session_id":"u6","source":"compact"}'
+check "a session on 0.1.0 whose project has 0.2.0 installed is told to restart to pick it up" \
+  'printf "%s" "$out" | grep -q "restart to pick up serial-build 0.2.0: this session loaded plugin 0.1.0, and 0.2.0 is installed for this project"' "$out"
+check "(and not told to update, since 0.2.0 is all the marketplace has)" '! printf "%s" "$out" | grep -q "is published"' "$out"
+printf '{"version":2,"plugins":{"serial-build@mk":[{"scope":"project","projectPath":"%s/other","version":"0.2.0"},{"scope":"project","projectPath":"%s","version":"0.1.0"}]}}\n' "$WORK" "$proj" > "$ij"
+ihook session-start.sh '{"session_id":"u7","source":"startup"}'
+check "another project's newer install says nothing of a restart here" '! printf "%s" "$out" | grep -q "restart to pick up"' "$out"
+check "(the update line still comes)" 'printf "%s" "$out" | grep -q "0.2.0 is published"' "$out"
+printf '{"version":2,"plugins":{"serial-build@mk":[{"scope":"project","projectPath":"%s/","version":"0.2.0"}]}}\n' "$WORK" > "$ij"
+ihook session-start.sh '{"session_id":"u8","source":"startup"}'
+check "an install for a folder that holds the project counts for it" 'printf "%s" "$out" | grep -q "restart to pick up serial-build 0.2.0"' "$out"
+printf '{"version":2,"plugins":{"serial-build@mk":[{"scope":"user","version":"0.2.0"}]}}\n' > "$ij"
+ihook session-start.sh '{"session_id":"u9","source":"startup"}'
+check "and so does a user-scope install" 'printf "%s" "$out" | grep -q "restart to pick up serial-build 0.2.0"' "$out"
+check "(said once)" '[ "$(printf "%s\n" "$out" | grep -c "restart to pick up")" -eq 1 ]' "$out"
+printf '{"version":2,"plugins":{"serial-build@mk":[{"scope":"user","version":"0.2.0"},{"scope":"project","projectPath":"%s","version":"0.1.0"}]}}\n' "$proj" > "$ij"
+ihook session-start.sh '{"session_id":"u10","source":"startup"}'
+check "the project's own install wins over the user-scope one" '! printf "%s" "$out" | grep -q "restart to pick up"' "$out"
+rm -f "$ij"
 (
   SB_PLUGIN=$P; . "$S/lib.sh"
   sb_newer 0.10.0 0.9.9 && ! sb_newer 0.9.9 0.10.0 && ! sb_newer 1.2.0 1.2.0 && sb_newer 1.0 0.99.99

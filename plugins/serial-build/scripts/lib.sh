@@ -1567,11 +1567,41 @@ sb_autoupdate_on() {
   [ "$(sb_flatten < "$_sb_cfgd/plugins/known_marketplaces.json" 2>/dev/null | sb_get_stdin "$_sb_mn.autoUpdate")" = true ]
 }
 sb_get_stdin() { LC_ALL=C awk -v k="$1" -f "$SB_SCRIPTS/json-decode.awk" -f "$SB_SCRIPTS/json-get.awk"; }
-# sb_behind_note DIR: one line when this plugin is older than its marketplace's copy, else nothing.
+# sb_installed_version DIR: the version Claude Code has installed of this plugin for the project at
+# DIR, from installed_plugins.json beside the plugin cache: the project-scope install whose folder
+# is DIR or holds it (the nearest), else the user-scope one; nothing when neither is recorded.
+sb_installed_version() {
+  _sb_mn=$(sb_marketplace_name); [ -n "$_sb_mn" ] || return 0
+  _sb_v=${SB_PLUGIN%/}; _sb_p=${_sb_v%/*}; _sb_c=${_sb_p%/*}; _sb_c=${_sb_c%/*}
+  _sb_ij="${_sb_c%/cache}/installed_plugins.json"
+  [ -f "$_sb_ij" ] || return 0
+  _sb_d=$(cd "$1" 2>/dev/null && pwd -P) || _sb_d=$1
+  sb_flatten < "$_sb_ij" 2>/dev/null | awk -F '\t' -v key="plugins.${_sb_p##*/}@$_sb_mn." -v dir="$_sb_d" '
+    index($1, key) == 1 { r = substr($1, length(key) + 1); i = r; sub(/\..*/, "", i); f = r; sub(/^[^.]*\./, "", f)
+      if (f == "scope") sc[i] = $2; else if (f == "projectPath") pp[i] = $2; else if (f == "version") ver[i] = $2 }
+    END { best = ""; bl = -1
+      for (i in ver) {
+        if (sc[i] == "user" && bl < 0) { best = ver[i]; bl = 0 }
+        p = pp[i]; sub(/\/+$/, "", p)
+        if (sc[i] != "user" && p != "" && (dir == p || index(dir, p "/") == 1) && length(p) > bl) { best = ver[i]; bl = length(p) }
+      }
+      if (best != "") print best }'
+}
+
+# sb_behind_note DIR: one line when this session loaded an older plugin than the one installed for
+# the project at DIR (it is told to restart), and one when the plugin is older than its
+# marketplace's copy; else nothing.
 sb_behind_note() {
+  _sb_have=$(sb_plugin_version "$SB_PLUGIN")
+  [ -n "$_sb_have" ] || return 0
+  _sb_inst=$(sb_installed_version "$1")
+  if [ -n "$_sb_inst" ] && sb_newer "$_sb_inst" "$_sb_have"; then
+    printf 'serial-build: restart to pick up serial-build %s: this session loaded plugin %s, and %s is installed for this project. Restart the session (or run /reload-plugins) so its hooks and scripts are the installed ones; a running driver starts itself again on %s between steps.\n' "$_sb_inst" "$_sb_have" "$_sb_inst" "$_sb_inst"
+  else _sb_inst=$_sb_have
+  fi
   _sb_mp=$(sb_marketplace_plugin); [ -n "$_sb_mp" ] || return 0
-  _sb_have=$(sb_plugin_version "$SB_PLUGIN") _sb_pub=$(sb_plugin_version "$_sb_mp")
-  [ -n "$_sb_have" ] && [ -n "$_sb_pub" ] && sb_newer "$_sb_pub" "$_sb_have" || return 0
+  _sb_pub=$(sb_plugin_version "$_sb_mp")
+  [ -n "$_sb_pub" ] && sb_newer "$_sb_pub" "$_sb_inst" || return 0
   _sb_mn=$(sb_marketplace_name); _sb_mn=${_sb_mn:-serial-build-harness}
   if sb_autoupdate_on "$1"; then
     printf 'serial-build: this session runs plugin %s; %s is published. Auto-update is on, so Claude Code installs it in the background, and the next session (or /reload-plugins) loads it.\n' "$_sb_have" "$_sb_pub"
