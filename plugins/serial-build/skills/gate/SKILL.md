@@ -77,7 +77,8 @@ the active one:
    is the one making it). Run steps 2 to 4 for the named gate without plan mode (nobody is
    there to approve, and the worktree is not the project), writing the draft to `docs/plan.md`
    in the worktree. Then run `plan-draft.sh save <gate-slug>`, which commits it on the draft's
-   branch with the commit it was reviewed against. Never call ExitPlanMode or ask the owner; end
+   branch with the commit it was reviewed against (it refuses a "New open questions" list it cannot
+   read: fix the list, one bullet per question or "none" after the colon, and save again). Never call ExitPlanMode or ask the owner; end
    with one line naming the gate and the review result.
    Commit the draft as you go: run `plan-draft.sh keep <gate-slug>` once the draft is first
    written and again after each review pass is folded in, so a session stopped part way (a usage

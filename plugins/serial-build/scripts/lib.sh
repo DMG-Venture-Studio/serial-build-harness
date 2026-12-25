@@ -1071,6 +1071,12 @@ sb_plan_questions() {
       else if (slug == "-") why = "its slug cannot be read"
       printf "Q\t%s\t%s\t%s\t%s\t%s\n", kind, slug, (why == "" ? "take" : "stop"), (why == "" ? "-" : why), (r == "" ? "-" : r)
     }
+    # newhead V: the "New open questions" heading V, read to its colon, opens the list.
+    function newhead(v) {
+      innew = 1
+      if (v ~ /:/) sub(/^[^:]*:[ \t]*/, "", v); else v = ""
+      if (isnone(v)) read = 1; else if (v != "") { cur = v; flush() }
+    }
     function flush(   slug) {
       if (cur == "") return
       slug = "-"; if (match(cur, /^[a-z0-9][a-z0-9-]*:/)) slug = substr(cur, 1, RLENGTH - 1)
@@ -1086,6 +1092,10 @@ sb_plan_questions() {
     /^## / { body = 1 }
     body { next }
     { t = clean($0) }
+    # A heading that wraps before its colon goes on until the line that has one; a blank line
+    # or a bullet ends it as it stands.
+    inhead && NF && $0 !~ /^[ \t]*[-+*][ \t]+/ { hv = hv " " t; if (hv ~ /:/) { inhead = 0; newhead(hv) } next }
+    inhead { inhead = 0; newhead(hv) }
     innew && !NF { next }
     innew && /^[ \t]*[-+*][ \t]+/ { flush(); cur = $0; sub(/^[ \t]*[-+*][ \t]+/, "", cur); cur = clean(cur); if (isnone(cur)) { cur = ""; read = 1 } next }
     innew && /^[ \t]/ && cur != "" { cur = cur " " t; next }
@@ -1094,13 +1104,13 @@ sb_plan_questions() {
     inblk { inblk = 0 }
     t ~ /^Blocking open questions:/ { haveb = 1; blk = t; sub(/^[^:]*:[ \t]*/, "", blk); inblk = 1; next }
     t ~ /^New open questions/ {
-      haven = 1; innew = 1; v = t
-      if (v ~ /:/) sub(/^[^:]*:[ \t]*/, "", v); else v = ""
-      if (isnone(v)) read = 1; else if (v != "") { cur = v; flush() }
+      haven = 1
+      if (t ~ /:/) newhead(t); else { inhead = 1; hv = t }
       next
     }
     asked($0) { ask = 1 }
     END {
+      if (inhead) newhead(hv)
       flush()
       if (haveb) {
         print "LIST\tblocking"

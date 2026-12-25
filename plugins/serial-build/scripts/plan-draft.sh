@@ -162,6 +162,11 @@ case "$mode" in
     if [ "$(sb_demo_by < "$file")" = agent ] && [ -z "$(sb_plan_proofs < "$file")" ]; then
       refuse "$file says Demo by: agent, and its Proof block holds no command; such a gate has no demo and is accepted on its proofs, so put the commands that show its acceptance sentence on the running product in the Proof block, or make it Demo by: owner"
     fi
+    # A question list nothing can read stops the driver for the owner later; refuse it now,
+    # while the draft session can fix it.
+    if sb_plan_questions < "$file" | grep -q "	the list says neither none nor a question that can be read	"; then
+      refuse "$file has a \"New open questions\" list that says neither none nor a question that can be read: put each question on a bullet of its own (\"- slug: the question. Recommendation: ...\"), or write \"none\" after the heading's colon"
+    fi
     base=$(base_of); [ -n "$base" ] || base=$(cut_of)
     [ "$file" = "$wt/$draftpath" ] || { mkdir -p "$(dirname "$wt/$draftpath")" && cp "$file" "$wt/$draftpath"; } || refuse "could not copy $file into the draft worktree"
     git -C "$wt" add -- "$draftpath" && git -C "$wt" commit -q -m "Draft plan: $gate

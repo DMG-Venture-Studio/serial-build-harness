@@ -1923,6 +1923,7 @@ for q in 'New open questions (written to docs/open.md on approval):\n- guest-nam
   export FAKE_PLAN="$(printf "%s\n\n$q\n" "$order_plan")"
   drive "$dq" --until first-gate --budget 5
   expect "a draft whose new open questions read \"$(printf "$q" | head -n 1 | cut -c 1-30)...\" is never approved by the order (review)" 2 "stopped for the owner at gate"
+  check "(and says why it did not approve itself)" 'printf "%s" "$out" | grep -q "it did not approve itself: guest-name: it carries no recommendation"' "$out"
   script "$dq" plan-draft.sh drop first-gate
 done
 dq="$WORK/dq"; rm -rf "$dq"; ns_project "$dq"; : > "$FAKE_LOG"
@@ -2089,7 +2090,12 @@ for q in '- guest-name: greet an empty name as a guest? Recommendation: refuse i
   dq="$WORK/dq"; rm -rf "$dq"; ns_project "$dq"; : > "$FAKE_LOG"
   export FAKE_PLAN="$(q_plan none "$(printf -- "$q")")"
   drive "$dq" --until first-gate --budget 5
-  expect "a draft whose new questions read \"$(printf -- "$q" | tail -n 1 | cut -c 1-44)...\" still stops for the owner" 2 "stopped for the owner at gate"
+  if [ "$q" = 'Recommendation: none needed' ]; then
+    # 0.40.3: plan-draft.sh save refuses a list nothing can read, so the draft is never saved.
+    check "a draft whose new questions read \"Recommendation: none needed\" is refused at save, so never approved" '[ "$code" -ne 0 ] && [ ! -f "$dq/docs/plan.md" ]' "$out"
+  else
+    expect "a draft whose new questions read \"$(printf -- "$q" | tail -n 1 | cut -c 1-44)...\" still stops for the owner" 2 "stopped for the owner at gate"
+  fi
   check "(nothing was approved or recorded as taken)" '[ ! -f "$dq/docs/plan.md" ] && ! git -C "$dq" log --format=%s | grep -q "recommendations taken"'
   script "$dq" plan-draft.sh drop first-gate; script "$dq" advance.sh --stop-order
 done
@@ -2279,6 +2285,18 @@ check "the config check says what each key lets through, and what still stops" '
 printf '{"version":1,"owner":{"name":"Ada"},"autonomy":{"plans":"all","demo":"agent"},"red":{"test_paths":["tests/**"]}}\n' > "$WORK/au-bad.json"
 script "$au" check-config.sh "$WORK/au-bad.json"
 check "a value or key it does not know is an error, so nothing is switched on by a misspelling" '[ "$code" = 1 ] && printf "%s" "$out" | grep -q "\"autonomy.plans\" is \"all\"" && printf "%s" "$out" | grep -q "unknown key \"demo\""' "$out"
+aw="$WORK/aw"; au_project "$aw" '"plans":"reviewed","demos":"agent"'
+export FAKE_PLAN="$(printf '%s\n' "$order_plan" | sed 's/^New open questions (written to docs\/open.md on approval):$/New open questions (written to docs\/open.md on approval, each\
+with a recommendation):/; s/^- none$/- trim-name: trim spaces around a name? Recommendation: yes./')"
+drive "$aw"
+expect "a New open questions heading that wraps onto a second line is read to its colon, and the draft approves itself" 2 "stopped for the owner at stage-demo"
+ur="$WORK/ur"; ns_project "$ur"
+script "$ur" plan-draft.sh start first-gate
+printf '# first-gate\n\nAcceptance: it works.\n\nBlocking open questions: none\nNew open questions (see below)\n\nWe raise one, about names.\n' > "$WORK/unread.md"
+script "$ur" plan-draft.sh save first-gate "$WORK/unread.md"
+expect "plan-draft.sh save refuses a question list nothing can read, while the draft session can fix it" 1 "says neither none nor a question that can be read: put each question on a bullet"
+script "$ur" plan-draft.sh drop first-gate
+export FAKE_PLAN="$order_plan"
 au2="$WORK/au2"; au_project "$au2" '"plans":"reviewed","demos":"agent"'
 export FAKE_PLAN="$(q_plan none "$(printf -- '- delete-old: delete the old greetings table? Owner only (destructive): it cannot be put back. Recommendation: delete it.')")"
 drive "$au2"
