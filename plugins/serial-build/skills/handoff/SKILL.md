@@ -39,7 +39,11 @@ neither `--plan` nor the audit: commit everything, and `ship-gate.sh` pushes the
 opens or finds its pull request into the default branch, and takes a green CI run on the exact head
 commit as the proof pass; quote what it prints. A failed or cancelled check is a proof of the gate
 failing (it does not ship, and nothing is moved back); a plan proof that `proofs.local` names reads
-`not run`, since the CI does not run it.
+`not run`, since the CI does not run it. With `proofs.docs_only` set, a head that changed only those files
+since a green run takes that run (`ci-tested.sh` says so); when this project's own rules then have
+you merge the pull request after the done entry is pushed, run `sh "${CLAUDE_PLUGIN_ROOT}/scripts/ci-tested.sh"`
+first: exit 0 means the code was tested green and only docs changed since, so merge without waiting
+for the full run again (the project's branch protection still decides what GitHub requires).
 When the driver started this session to ship a gate on its proofs, it has usually run
 `run-proofs.sh --plan` itself just before, with no model, and the session's prompt says so,
 whether every proof passed, and the file holding the whole output: quote that file for this step

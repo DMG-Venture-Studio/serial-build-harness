@@ -214,29 +214,8 @@ ci_default() {
   for _cd in main master; do git rev-parse -q --verify "refs/remotes/origin/$_cd" >/dev/null 2>&1 && { echo "$_cd"; return; }; done
   echo main
 }
-# ci_checks SHA: one line per check of the commit, "<ok|pend|fail><TAB><name><TAB><url>", from its
-# check runs and its commit statuses. Status 1 when gh cannot be asked.
-ci_checks() {
-  _cr=$("$gh" api "repos/{owner}/{repo}/commits/$1/check-runs?per_page=100" 2>/dev/null) || return 1
-  _cs=$("$gh" api "repos/{owner}/{repo}/commits/$1/status" 2>/dev/null) || _cs='{}'
-  { printf '%s\n' "$_cr" | sb_flatten; printf '%s\n' "$_cs" | sb_flatten | sed 's/^/S/'; } | LC_ALL=C awk -F '\t' '
-    $1 ~ /^check_runs\.[0-9]+\./ { split($1, k, "."); i = k[2]; f = k[3]; seen[i] = 1; r[i, f] = $2; next }
-    $1 ~ /^Sstatuses\.[0-9]+\./ { split($1, k, "."); i = k[2]; f = k[3]; sseen[i] = 1; t[i, f] = $2; next }
-    END {
-      for (i in seen) {
-        c = r[i, "conclusion"]
-        if (r[i, "status"] != "completed") v = "pend"
-        else if (c == "success" || c == "neutral" || c == "skipped") v = "ok"
-        else v = "fail"
-        printf "%s\t%s\t%s\n", v, r[i, "name"], (r[i, "details_url"] != "" ? r[i, "details_url"] : r[i, "html_url"])
-      }
-      for (i in sseen) {
-        s = t[i, "state"]
-        v = (s == "success") ? "ok" : (s == "pending") ? "pend" : "fail"
-        printf "%s\t%s\t%s\n", v, t[i, "context"], t[i, "target_url"]
-      }
-    }' | LC_ALL=C sort -t "$TAB" -k 2
-}
+# ci_checks SHA: lib.sh sb_ci_checks, through this script's gh.
+ci_checks() { SB_GH=$gh sb_ci_checks "$1"; }
 # ci_wait SHA: waits, within SB_CI_WAIT seconds (3600), polling every SB_CI_POLL (30), for the
 # CI's checks on commit SHA. 0: green (every check completed with success, neutral or skipped, and
 # at least one), with ci_n checks and ci_url, a check's URL; 1: a check failed, was cancelled or
@@ -330,17 +309,29 @@ ci_pass() {
     [ -n "$prurl" ] || { cat "$out.err" >&2; refuse "proofs.source is ci, and no pull request for $branch into $base could be opened (above)"; }
     echo "ci: pushed $branch at $(git rev-parse --short "$sha"); opened its pull request into $base: $prurl"
   fi
+  # proofs.docs_only: a head that changed only docs since a green run of the same code takes that
+  # run (ci-tested.sh), so the gate does not wait for a second full run of identical code.
+  _tsha=$sha _ct= _cw=
+  if sb_get "$SB_CFG" 'proofs.docs_only.#' >/dev/null 2>&1; then
+    _ct=$(cd "$SB_ROOT" && SB_GH=$gh sh "$SB_PLUGIN/scripts/ci-tested.sh" "$sha" 2>&1) && _cw=0 || _cw=
+    printf '%s\n' "$_ct" | grep -v '^ciline: '
+  fi
+  if [ "$_cw" = 0 ]; then
+    ciline="CI: $(printf '%s\n' "$_ct" | sed -n 's/^ciline: //p'); pull request $prurl"
+    _tsha=$(printf '%s\n' "$_ct" | sed -n 's/^ciline: green on \([0-9a-f]*\),.*/\1/p')
+  else
   ci_wait "$sha"; _cw=$?
+  fi
   case $_cw in
     1) refuse "a proof fails now, so $slug does not ship: the CI run on $(git rev-parse --short "$sha") failed (above; $prurl). Fix the product, or the proof where the proof is what is wrong, push, and ship again. This is not a regression: nothing is moved back." ;;
     2) refuse "the CI run on $(git rev-parse --short "$sha") had not finished after $ci_waited seconds ($ci_pending check(s) still pending; $prurl), so $slug does not ship yet: ship again once it has (SB_CI_WAIT sets the wait)" ;;
     3) refuse "no CI check appeared on $(git rev-parse --short "$sha") within $ci_waited seconds ($prurl), so $slug does not ship: the CI may not run on pull requests into $base, or on this branch. Check the workflows' triggers, or ship with \"proofs.source\" local" ;;
   esac
-  ciline="CI: green on $(git rev-parse --short=12 "$sha"), $ci_n check(s)${ci_url:+: $ci_url}; pull request $prurl"
+  [ -n "$ciline" ] || ciline="CI: green on $(git rev-parse --short=12 "$sha"), $ci_n check(s)${ci_url:+: $ci_url}; pull request $prurl"
   printf '%s\n' "$all" | while IFS= read -r _cmd; do
     [ -n "$_cmd" ] || continue
     if ci_local "$_cmd"; then echo "not run: $_cmd (proofs.source is ci, and the CI does not run it: proofs.local names it)"
-    else echo "proof passed in CI at $(git rev-parse --short "$sha"): $_cmd"; fi
+    else echo "proof passed in CI at $(git rev-parse --short "$_tsha"): $_cmd"; fi
   done
   _nr=$(printf '%s\n' "$all" | while IFS= read -r _cmd; do [ -n "$_cmd" ] && ci_local "$_cmd" && printf '`%s`\n' "$_cmd"; done | awk 'NF { printf "%s%s", (n++ ? ", " : ""), $0 }')
   [ -z "$_nr" ] || ciline="$ciline; not run (proofs.local, which the CI does not run): $_nr"
