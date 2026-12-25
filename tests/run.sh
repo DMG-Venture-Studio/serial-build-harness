@@ -1340,9 +1340,14 @@ step; expect "only one-line gates are left: intake writes the next one out, and 
 git -C "$ns" reset -q --hard HEAD~1
 step; expect "a written-out gate with no plan and no draft: its plan is drafted, and no owner is needed" 0 "step: draft"
 script "$ns" plan-draft.sh start first-gate
+nsd=$(printf "%s" "$out" | sed -n 's/^plan-draft: the draft of first-gate will be written in \(.*\), on the branch .*/\1/p')
 step; expect "a draft still being written: nothing to run, wait for it" 3 "step: wait"
-printf '# first-gate\n\nAcceptance: Ada can say it greets her.\n' > "$WORK/draft.md"
-script "$ns" plan-draft.sh save first-gate "$WORK/draft.md"
+printf '# first-gate\n\nAcceptance: Ada can say it greets her.\n' > "$nsd/docs/plan.md"
+script "$ns" plan-draft.sh keep first-gate
+script "$ns" plan-draft.sh save first-gate
+expect "a save straight after a keep, with no edit between, saves the draft (the file is committed already)" 0 "is saved on"
+(cd "$ns" && SB_PLUGIN="$P" "$SHELL_UNDER_TEST" -c '. "$SB_PLUGIN/scripts/lib.sh"; sb_plan_questions docs/plan.md first-gate' < /dev/null) > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out")
+expect "sb_plan_questions given the plan as its first argument refuses at once, never waiting on stdin" 2 "is a plan; give the plan on stdin"
 step; expect "a saved draft stops for the owner, who alone approves a plan" 2 "step: gate"
 check "the approval is put to the owner as a question" 'printf "%s" "$out" | grep -q "^owner: yes" && printf "%s" "$out" | grep -q "^ask: Approve the plan for first-gate"'
 script "$ns" plan-draft.sh drop first-gate

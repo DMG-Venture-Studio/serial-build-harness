@@ -1019,6 +1019,11 @@ sb_abs_path() {
 # GATE is not given, when it names GATE itself, or when the gate it names is not a gate of the
 # roadmap that has yet to ship: nothing is let through on a slug that names nothing to stop at.
 sb_plan_questions() {
+  # The plan is read from stdin, never named: a plan given as the first argument (where the open
+  # questions file goes) would leave awk waiting on stdin for ever, as a session once found.
+  case "${1:-}" in *plan.md|*/plans/*.md)
+    printf 'sb_plan_questions: %s is a plan; give the plan on stdin (sb_plan_questions [OPEN [GATE]] < PLAN)\n' "$1" >&2; return 2 ;;
+  esac
   _sb_pq_others=
   [ -z "${2:-}" ] || _sb_pq_others=$(_sb_pending_gates | grep -vxF -- "$2")
   _sb_pq_floor=; [ "$(_sb_auto floor_changes)" = agent ] && _sb_pq_floor=1

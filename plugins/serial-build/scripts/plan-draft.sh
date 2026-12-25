@@ -169,7 +169,9 @@ case "$mode" in
     fi
     base=$(base_of); [ -n "$base" ] || base=$(cut_of)
     [ "$file" = "$wt/$draftpath" ] || { mkdir -p "$(dirname "$wt/$draftpath")" && cp "$file" "$wt/$draftpath"; } || refuse "could not copy $file into the draft worktree"
-    git -C "$wt" add -- "$draftpath" && git -C "$wt" commit -q -m "Draft plan: $gate
+    # --allow-empty: after a keep with no edit since, the file is committed already, and the save is
+    # still the commit that carries Draft-base.
+    git -C "$wt" add -- "$draftpath" && git -C "$wt" commit -q --allow-empty -m "Draft plan: $gate
 
 Draft-base: $base" -- "$draftpath" || refuse "could not commit the draft"
     echo "plan-draft: the draft of $gate is saved on $branch, reviewed against $(git rev-parse --short "$base"). /serial-build:gate takes it once $gate is next."
