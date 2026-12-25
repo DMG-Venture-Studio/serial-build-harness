@@ -769,8 +769,16 @@ if [ -n "$first" ]; then
                         "The plan for $first proposes Demo by: agent, so it would be accepted on its proofs, with no demo and without you; $(if sb_order_live; then echo "the brief you confirmed did not list it"; else echo "no brief you confirmed lists it, and the project's config does not say it of every gate"; fi). Approve that, or should it be yours?" ;;
            esac
          fi
+         # Why it did not approve itself, when a setting or an order could have: the reader's reasons.
+         notself=
+         [ -z "$questions" ] || notself=$(printf '%s\n' "$questions" | awk -F '\t' '
+           $1 == "LIST" { have[$2] = 1 } $1 == "ASK" { r[++n] = "it has an \"Ask first\" line" }
+           $1 == "Q" && $4 != "take" { r[++n] = ($3 == "-" ? "its " $2 " questions" : $3) ": " $5 }
+           END { if (!have["blocking"]) r[++n] = "it has no \"Blocking open questions:\" line"
+                 if (!have["new"]) r[++n] = "it has no \"New open questions\" list"
+                 for (i = 1; i <= n; i++) printf "%s%s", (i > 1 ? "; " : ""), r[i] }')
          stage_demo "the reviewed draft of the plan for $first also waits for their approval (/serial-build:gate), which need not wait for the demo"
-         say gate yes "a reviewed draft of the plan for $first is saved; only the owner approves a plan" "/serial-build:gate$garg" \
+         say gate yes "a reviewed draft of the plan for $first is saved; only the owner approves a plan${notself:+ (it did not approve itself: $notself)}" "/serial-build:gate$garg" \
            "Approve the plan for $first: /serial-build:gate shows the reviewed draft." ;;
       2) say wait no "a draft of the plan for $first was started and is not saved: a session is still writing it, or one died before saving" \
            "wait for it; once no session is writing it, keep what it wrote for the next draft step to resume: sh \"$SB_PLUGIN/scripts/plan-draft.sh\" stop $first (or drop it to start over: plan-draft.sh drop $first)" ;;
