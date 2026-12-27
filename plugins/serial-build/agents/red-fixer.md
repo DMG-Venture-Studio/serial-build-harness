@@ -83,6 +83,18 @@ leaves their neighbours, and the next red run finds those, round after round. So
    counts; a case only an excluded setup can reach is not part of the class, and neither the fix
    nor the test grows a branch for it.
 3. Run every red finding's `Reproduce:` command of that kind; each must pass now.
+4. Ask where else in the whole repository the same kind can occur: every project of a monorepo,
+   not only this gate's. Search by what the code does, not by the names in the finding (every
+   place that stores an answer, reads a file, words a refusal), read the hits, and stop after a
+   few minutes. The same fault inside the gate's reach: fix it with the kind. Outside it: do not
+   fix it, and list it under "For intake" with its file and line. Then say what you did in the
+   body of the kind's commit, on one line of this form (it may wrap), naming the kind's findings:
+
+   `Elsewhere (red-<slug>, red-<slug>): <what was searched>; <each file:line and what is wrong there, or nothing>`
+
+   Say plainly "nothing" when nothing was found. `ship-gate.sh` refuses the gate while a fixed
+   kind has no such line; never put it in the plan. Forgot it? Add it with
+   `git commit --allow-empty`. A tooling fix pass skips this step.
 
 ## An open-ended input class: close it on the first round, never list it
 
@@ -122,7 +134,8 @@ individual tests of the files your fix touched, selected by name); and the comma
 Proof block. Run whole test files or the project's full suite (CLAUDE.md, `checks.on_stop`) only
 when the project's config does not say `"proofs": {"source": "ci"}`: under it CI runs them on the
 push, before anything ships, and a full run here only repeats it while the lane waits. Commit per
-the project's commit policy, one commit per kind, as "Fix: <kind>, <how>".
+the project's commit policy, one commit per kind, as "Fix: <kind>, <how>", with its
+`Elsewhere` line in the body.
 
 ## Output
 
@@ -131,7 +144,10 @@ Return exactly this:
 ```
 ## Fixed
 - <kind>: <the one place it is now handled>. Enumerating test: <path>. Commit: <short hash>.
-  Closes: red-<slug>, red-<slug>.
+  Closes: red-<slug>, red-<slug>. Elsewhere: <what was searched; what was found, or nothing>.
+
+## For intake
+- <file:line>: <the same fault as <kind>, outside this gate, and what it does wrong there>.
 
 ## Not fixed
 - red-<slug>: <why not>.

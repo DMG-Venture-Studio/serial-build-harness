@@ -9,7 +9,8 @@
 #     (then, as red-file.sh writes them: "Delta run." or "Partial run.", the lanes
 #     skipped, "Cut from `<commit>`." naming the commit the run is a verdict on,
 #     "Code moved while it ran: ..." when the project's code differed from that
-#     commit at filing, which makes it a partial run, and its cost)
+#     commit at filing, which makes it a partial run, "Elsewhere due." for a run with
+#     findings, and its cost)
 #
 #   - red-<slug>: <what breaks>. Test: `<path>@<git blob>`. Reproduce: `<command>`.
 #     (a finding may wrap onto indented lines)
@@ -42,7 +43,9 @@
 # is searched only since the current docs/plan.md was added, so a red slug reused
 # from an earlier gate does not collide.
 #
-# Exit 1 when the record is not credible or any finding is open; 0 otherwise.
+# Exit 1 when the record is not credible or any finding is open; 0 otherwise. With
+# every finding resolved it also names, as "ELSEWHERE" lines, each kind that
+# ship-gate.sh will refuse for want of its Elsewhere line (lib.sh, sb_elsewhere_missing).
 #
 # The verdict is remembered for the exact tree it was computed on (the commit, the
 # plan, and every uncommitted file's content), so asking again on an unchanged tree
@@ -316,6 +319,9 @@ if [ "$open" -gt 0 ]; then
   echo "red-status: $gate: $open of $total red findings are open. It does not hand off until each is fixed."
   exit 1
 fi
+sb_elsewhere_missing "$planv" | while IFS="$TAB" read -r kind slugs; do
+  echo "ELSEWHERE $kind ($slugs): no commit says where else in the repository this was looked for; the gate does not ship without that line"
+done
 if [ "$total" -eq 0 ]; then
   echo "red-status: $gate: $runs credible red run(s), no findings. Clear to hand off."
 else
