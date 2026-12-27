@@ -201,6 +201,10 @@ own changes lie outside every lane then gets no red session at all.
   code: when `next-step.sh` names `/serial-build:red --delta` after a clean run, the gate's own
   changes moved product code since it was cut (a catch-up merge of other gates' work never does),
   and the delta run attacks only what moved.
+- `class_fix_ends`: after the fixes (step 9), the loop ends with no delta run once every kind
+  the run found was fixed across the repository and its commit's Elsewhere line says where
+  (`red-skip.sh class-fix`, step 9's item 3). The fixer fixes the kind outside the gate's reach
+  too, shipped code included, instead of leaving it for intake.
 - `red.delta_paths`: after the fixes (step 9), run
   `sh "${CLAUDE_PLUGIN_ROOT}/scripts/red-skip.sh" delta` before a delta run. Exit 0: the fixes
   touch none of the shared paths, so run `red-skip.sh delta --write` instead of the delta run; it
@@ -372,7 +376,9 @@ holding only file paths and verdicts, never the code, and every agent it launche
 1. **Fix.** Launch the `serial-build:red-fixer` agent in the project (no worktree; its model as
    `agent-model.sh red-fixer` prints, if anything), with the one
    line "Fix the red findings in docs/plan.md's Red section, following your instructions." It is
-   a fresh builder, never the breaker. It fixes each kind once, in the one place the class should
+   a fresh builder, never the breaker. With `red.thresholds.class_fix_ends` on, add to that line:
+   "The project ends the loop on a class fix: fix every place the kind occurs in the repository,
+   shipped code too, and run the one test through all of them.". It fixes each kind once, in the one place the class should
    be handled, with one table-driven test that enumerates the class (for a write that can be cut
    short: every step it can stop after, times every entry point that starts it), not one patch
    and one test per reported case. It does not fix how a failure is worded: that was never a
@@ -389,28 +395,36 @@ holding only file paths and verdicts, never the code, and every agent it launche
    owner: a shipped gate's red test is an ordinary test, and the fixer's commit already carries
    the change; name each in the report. "Shipped tests that must change" (a proof a done entry
    still lists that the fix cannot keep passing) go to the owner as the shipped-gate case (below).
-   "Structural choice needed" goes to the owner now, as the one-line choice of step 4 (the
+   "Structural choice needed" goes to the owner now, as the one-line choice of item 5 (the
    closed rule it names, as a structural change, or accepting the risk), without waiting for the
-   STOP. On their structural choice, step 5 applies to that kind.
+   STOP. On their structural choice, item 6 applies to that kind.
    "For intake" is the same fault found outside this gate: file it through `/serial-build:intake`
    when the loop ends, with what the breaker listed for intake; it never holds this gate.
    Then run `red-status.sh`: every finding it reports fixed must read RESOLVED. An `ELSEWHERE`
    line names a kind whose fix commit does not say where else in the repository it was looked
    for, which `ship-gate.sh` refuses: ask the same fixer for that search and its line, which it
    adds with `git commit --allow-empty`.
-3. **Delta run.** Back to step 2, briefed with `red-brief.sh --delta` and filed with
+3. **A class fix ends the loop, where the project says so.** With `red.thresholds.class_fix_ends`
+   on, run `sh "${CLAUDE_PLUGIN_ROOT}/scripts/red-skip.sh" class-fix` once `red-status.sh`
+   reads every finding RESOLVED and no ELSEWHERE line is left. Exit 0: each kind was fixed
+   across the whole repository and its commit says where, so run `red-skip.sh class-fix --write`
+   instead of the delta run; it records and commits the skip, and the loop ends there (step 10).
+   Exit 3 says what is missing; its usual cause is a kind with no Elsewhere line, which the
+   same fixer adds. The owner set this rule: a fix made for the whole kind, everywhere it can
+   occur, with one test through every place, needs no further breaker run.
+4. **Delta run.** Back to step 2, briefed with `red-brief.sh --delta` and filed with
    `red-file.sh --delta`. It is regressions only: what the fixes made newly possible, and cases
    of each fixed kind that the enumerating tests miss, never fresh neighbours in untouched code.
    Its declared attempts may be fewer than the "Tried to break" list, whose minimum the first run
    met.
-4. **Repeat** from 1 while the delta run finds something, with one limit: when red-file.sh prints
+5. **Repeat** from 1 while the delta run finds something, with one limit: when red-file.sh prints
    STOP (the second delta run with findings), do not fix again; a third round patches the next
    neighbour. Put the owner one line: a structural change that removes the whole class (a
    narrower gate, or refusing the class outright), or accepting the risk (each open finding
    demoted on their words, below, and filed through `/serial-build:intake`). This is the same
    stopping rule the project's process rules set for adversarial rounds on check code: two fold
    rounds, then the owner's one-line choice, never a third fold.
-5. **After a structural change.** When the owner chooses it, launch the `serial-build:red-fixer`
+6. **After a structural change.** When the owner chooses it, launch the `serial-build:red-fixer`
    agent once more (its model as `agent-model.sh red-fixer` prints, if anything), with the line "Fix the red findings in docs/plan.md's Red section, following
    your instructions. The owner chose a structural change: '<their choice, verbatim>'." It makes
    that change instead of a per-kind fix. Read its report as in 2, route every test it lists, and

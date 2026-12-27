@@ -18,6 +18,10 @@
 #   red-skip.sh delta [--write]       red.delta_paths: the last run had findings, and nothing
 #       under red.delta_paths (the shared code other gates run through) was moved by the gate's
 #       own changes since the commit it was cut from, so the fixes need no delta run.
+#   red-skip.sh class-fix [--write]   red.thresholds.class_fix_ends: the last run had findings,
+#       the gate's own commits since the commit it was cut from fixed them, and every kind it
+#       found has its Elsewhere line (lib.sh sb_elsewhere_missing): the fix was made across the
+#       whole repository, with one test through every place, so no delta run is due.
 #   red-skip.sh auto                  for next-step.sh: writes the first of no-change and
 #       clean-run that applies.
 #   red-skip.sh lanes                 red.thresholds.untouched_lanes: each lane of red.lanes,
@@ -36,11 +40,11 @@ SB_PLUGIN=$(cd "$(dirname "$0")/.." && pwd)
 . "$SB_PLUGIN/scripts/lib.sh"
 fail() { printf 'red-skip: %s\n' "$1" >&2; exit 1; }
 not() { printf 'red-skip: %s\n' "$1"; exit 3; }
-usage='usage: red-skip.sh no-change|clean-run|delta|auto [--write] | red-skip.sh lanes'
+usage='usage: red-skip.sh no-change|clean-run|delta|class-fix|auto [--write] | red-skip.sh lanes'
 kind=${1:-} write=
 case "${2:-}" in --write) write=1 ;; '') ;; *) fail "$usage" ;; esac
 [ "$kind" = auto ] && write=1
-case "$kind" in no-change|clean-run|delta|auto|lanes) ;; *) fail "$usage" ;; esac
+case "$kind" in no-change|clean-run|delta|class-fix|auto|lanes) ;; *) fail "$usage" ;; esac
 sb_load_config || fail "no usable .claude/serial-build.json here, so this is not a serial-build project"
 cd "$SB_ROOT" || exit 1
 git rev-parse -q --verify HEAD >/dev/null 2>&1 || fail "not a git repository with a commit"
@@ -100,6 +104,20 @@ delta() {
   [ -z "$due" ] || { why="the fixes since $(short "$cut") touch red.delta_paths: $(list "$due"); a delta run is due (/serial-build:red --delta)"; return 1; }
   line="Red skipped: no delta run, since the fixes after the run cut from \`$(short "$cut")\` touch none of red.delta_paths."
 }
+class_fix() {
+  sb_red_threshold class_fix_ends || { why="red.thresholds.class_fix_ends is not on"; return 1; }
+  [ "$runs" -gt 0 ] || { why="no red run is recorded"; return 1; }
+  [ "$(printf '%s\n' "$last" | cut -f 8)" != 0 ] || { why="the last red run found nothing, so there are no fixes to end the loop on"; return 1; }
+  case "$lastline" in
+    *" Elsewhere due."*) ;;
+    *) why="the last red run's line does not say \"Elsewhere due.\" (a run filed before 0.42.0), so no Elsewhere line records that its kinds were fixed across the repository"; return 1 ;;
+  esac
+  [ -n "$cut" ] || { why="the last red run names no commit it was cut from"; return 1; }
+  [ -n "$(sb_red_moved "$cut")" ] || { why="the gate's own changes have moved no product code since the run cut from $(short "$cut"), so its findings are not fixed yet"; return 1; }
+  _miss=$(sb_elsewhere_missing "$planv")
+  [ -z "$_miss" ] || { why="a fixed kind has no Elsewhere line saying where else in the repository it was looked for and fixed: $(printf '%s\n' "$_miss" | awk -F '\t' '{ printf "%s%s", (NR > 1 ? "; " : ""), ($1 == $2 ? $1 : $1 " (" $2 ")") }'); a delta run is due until each has one"; return 1; }
+  line="Red skipped: each kind the run cut from \`$(short "$cut")\` found was fixed across the repository, as its Elsewhere line records, so no delta run is due (red.thresholds.class_fix_ends)."
+}
 
 if [ "$kind" = lanes ]; then
   sb_red_threshold untouched_lanes || not "red.thresholds.untouched_lanes is not on"
@@ -132,6 +150,7 @@ case "$kind" in
   no-change) no_change || not "$why" ;;
   clean-run) clean_run || not "$why" ;;
   delta) delta || not "$why" ;;
+  class-fix) class_fix || not "$why" ;;
   auto) no_change || { w1=$why; clean_run || not "$w1; $why"; } ;;
 esac
 if [ -z "$write" ]; then printf 'red-skip: applies: %s\n' "$line"; exit 0; fi
