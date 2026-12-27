@@ -131,6 +131,10 @@ if printf '%s\n' "$skips" | grep -q '	Red skipped: no delta run, ' && ! skipchec
   problems="${problems}the delta run after the last run's fixes was skipped, and that no longer holds: $_sw
 "
 fi
+if printf '%s\n' "$skips" | grep -q '	Red skipped: each kind the run cut from ' && ! skipcheck class-fix; then
+  problems="${problems}the delta run after the last run's fixes was skipped as a fix across the repository, and that no longer holds: $_sw
+"
+fi
 crows() { printf '%s\n' "$counted" | awk -F '\t' -v k="$1" '$1 == k'; }
 most=0 prev=0
 while IFS="$TAB" read -r kind r n d src has att found runline; do

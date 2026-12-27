@@ -154,6 +154,30 @@ skip "$p" delta; expect "and a delta run is due" 3 "a delta run is due (/serial-
 p2="$WORK/dl2"; project "$p2" "$cfg_off"
 skip "$p2" delta; expect "with no red.delta_paths, the delta rule is as before" 3 "no red.delta_paths"
 
+echo "-- a class fix across the repository ends the loop (class_fix_ends, 0.43.0)"
+cfg_cf=$(printf '%s' "$cfg_on" | sed 's/"untouched_lanes":true/"untouched_lanes":true,"class_fix_ends":true/')
+p="$WORK/cf"; project "$p" "$cfg_cf"
+echo 'w = 2' > "$p/src/web/w.py"; printf 'grep -q fixed src/web/w.py\n' > "$p/tests/red_w.sh"; commit "$p" "build, and the red test"
+blob=$(git -C "$p" hash-object tests/red_w.sh)
+printf '\n## Red\n\nRed run: %s, 1 attempts, 1 findings. Source: `red-thin-gate-%s`. Cut from `%s`. Elsewhere due.\n\n- red-w: it is not fixed. Test: `tests/red_w.sh@%s`. Reproduce: `sh tests/red_w.sh`.\n\nAttempts that found nothing:\n- none\n' "$today" "$today" "$(git -C "$p" rev-parse --short HEAD)" "$blob" >> "$p/docs/plan.md"
+commit "$p" "Red: thin-gate, 1 findings"
+skip "$p" class-fix; expect "with no product code moved since the run, its findings are not fixed yet" 3 "have moved no product code since the run cut from"
+echo 'k = 2  # fixed' > "$p/src/core/kernel/k.py"; echo 'fixed = 1' >> "$p/src/web/w.py"; commit "$p" "the fix, the shared kernel too"
+skip "$p" class-fix; expect "a fixed kind with no Elsewhere line keeps the delta run due" 3 "has no Elsewhere line"
+skip "$p" delta; expect "and the delta_paths rule alone would want a delta run on the kernel" 3 "a delta run is due"
+git -C "$p" commit -q --allow-empty -m "Elsewhere for red-w" -m "Elsewhere (red-w): every writer in both projects; src/core/kernel/k.py:1 had it too, fixed with the kind"
+skip "$p" class-fix; expect "once the kind's Elsewhere line is committed, no delta run is due" 0 "applies: Red skipped: each kind the run cut from"
+skip "$p" class-fix --write; expect "and the skip is recorded" 0 "recorded and committed"
+script "$p" red-status.sh --fresh; expect "the record is clear on the class fix" 0 "1 of 1 red findings resolved"
+p3="$WORK/cf3"; project "$p3" "$cfg_on"
+skip "$p3" class-fix; expect "with class_fix_ends off, the rule is as before" 3 "red.thresholds.class_fix_ends is not on"
+p4="$WORK/cf4"; project "$p4" "$cfg_cf"
+echo 'w = 2' > "$p4/src/web/w.py"; printf 'grep -q fixed src/web/w.py\n' > "$p4/tests/red_w.sh"; commit "$p4" "build, and the red test"
+blob=$(git -C "$p4" hash-object tests/red_w.sh)
+printf '\n## Red\n\nRed run: %s, 1 attempts, 1 findings. Source: `red-thin-gate-%s`. Cut from `%s`.\n\n- red-w: it is not fixed. Test: `tests/red_w.sh@%s`. Reproduce: `sh tests/red_w.sh`.\n\nAttempts that found nothing:\n- none\n' "$today" "$today" "$(git -C "$p4" rev-parse --short HEAD)" "$blob" >> "$p4/docs/plan.md"
+commit "$p4" "Red: thin-gate, 1 findings"; echo 'fixed = 1' >> "$p4/src/web/w.py"; commit "$p4" "the fix"
+skip "$p4" class-fix; expect "a run filed before Elsewhere lines existed cannot end the loop this way" 3 "does not say \"Elsewhere due.\""
+
 echo "-- a red run is scoped to the gate's own code: a catch-up merge of other gates' work moves nothing"
 # other P: a branch off the scope commit (origin/main, as other gates shipped to it) that changes
 # product code of other gates, the shared kernel included.
@@ -263,6 +287,8 @@ printf '%s' "$cfg_on" | sed 's/"clean_run_ends":true/"clean_run_ends":"yes","bog
 script "$WORK/nc" check-config.sh "$WORK/bad.json"
 check "check-config refuses a threshold that is not true or false, an unknown one, and an empty delta_paths" 'printf "%s" "$out" | grep -q "red.thresholds.clean_run_ends\\\" is \\\"yes\\\"" && printf "%s" "$out" | grep -q "unknown key \\\"bogus\\\"" && printf "%s" "$out" | grep -q "red.delta_paths\\\" is empty"' "$out"
 script "$WORK/nc" check-config.sh "$WORK/nc/.claude/serial-build.json"
+script "$WORK/cf" check-config.sh "$WORK/cf/.claude/serial-build.json"
+check "check-config accepts class_fix_ends and describes it" 'printf "%s" "$out" | grep -q "the red loop ends with no delta run" && ! printf "%s" "$out" | grep -q "unknown key"' "$out"
 check "and describes the ones that are on" 'printf "%s" "$out" | grep -q "red threshold: a gate whose own commits touch no product code" && printf "%s" "$out" | grep -q "a delta run is due only when the fixes touch src/core/kernel/\*\*"' "$out"
 
 finish

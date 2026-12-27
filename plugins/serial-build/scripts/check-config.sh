@@ -238,17 +238,18 @@ fi
 # unless it is true here.
 for k in $(printf '%s\n' "$cfg" | sed -n 's/^red\.thresholds\.\([A-Za-z_]*\).*/\1/p' | sort -u); do
   case "$k" in
-    no_product_change|clean_run_ends|untouched_lanes)
+    no_product_change|clean_run_ends|untouched_lanes|class_fix_ends)
       case "$(sb_get "$cfg" "red.thresholds.$k")" in
         true) case "$k" in
             no_product_change) say "red threshold: a gate whose own commits touch no product code (only docs, tests or generated files$( _l=$(sb_count "$cfg" red.lanes); _i=0; _a=$([ "$_l" -gt 0 ] && echo 1); while [ "$_i" -lt "$_l" ]; do sb_get "$cfg" "red.lanes.$_i.paths.#" >/dev/null 2>&1 || _a=; _i=$((_i + 1)); done; [ -z "$_a" ] || echo ", or code outside every red lane's paths")) gets no red run, and no red session: next-step.sh records the skip itself" ;;
             clean_run_ends) say "red threshold: a run that found nothing ends the red lane while no product code changes after it; when some does, only a delta run on what moved" ;;
+            class_fix_ends) say "red threshold: once every kind a run found is fixed across the repository, its Elsewhere line saying where, the red loop ends with no delta run" ;;
             untouched_lanes) say "red threshold: a lane of red.lanes, after the first, whose paths the gate does not touch is skipped" ;;
           esac ;;
         false) ;;
         *) err "\"red.thresholds.$k\" is \"$(sb_get "$cfg" "red.thresholds.$k")\": true or false" ;;
       esac ;;
-    *) err "\"red.thresholds\" has an unknown key \"$k\" (no_product_change, clean_run_ends, untouched_lanes)" ;;
+    *) err "\"red.thresholds\" has an unknown key \"$k\" (no_product_change, clean_run_ends, untouched_lanes, class_fix_ends)" ;;
   esac
 done
 if sb_get "$cfg" red.outside_paths >/dev/null 2>&1 && ! sb_get "$cfg" red.outside_paths.# >/dev/null 2>&1; then

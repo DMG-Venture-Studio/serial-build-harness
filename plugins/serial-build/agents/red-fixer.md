@@ -87,7 +87,10 @@ leaves their neighbours, and the next red run finds those, round after round. So
    not only this gate's. Search by what the code does, not by the names in the finding (every
    place that stores an answer, reads a file, words a refusal), read the hits, and stop after a
    few minutes. The same fault inside the gate's reach: fix it with the kind. Outside it: do not
-   fix it, and list it under "For intake" with its file and line. Then say what you did in the
+   fix it, and list it under "For intake" with its file and line, unless your launch line says
+   the project ends the loop on a class fix: then fix it too, wherever it is (shipped code
+   included), and make the kind's one test run through every place you fixed. No delta run
+   follows such a fix, so a place you found and left is a place nobody attacks again. Then say what you did in the
    body of the kind's commit, on one line of this form (it may wrap), naming the kind's findings:
 
    `Elsewhere (red-<slug>, red-<slug>): <what was searched>; <each file:line and what is wrong there, or nothing>`
