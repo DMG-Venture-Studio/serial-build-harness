@@ -322,7 +322,7 @@ makes:
 
 Voided red run: <YYYY-MM-DD>, <cost>. Why: <what changed>.
 
-Red run: <YYYY-MM-DD>, <n> attempts, <n> findings. Source: `red-<gate-slug>-<YYYY-MM-DD>`.[ Delta run.| Partial run.][ Lanes skipped: <lane>.] Cut from `<commit>`.[ Code moved while it ran: <n> file(s) not attacked as they now are (<files>).] Cost: <duration>, <tokens>.
+Red run: <YYYY-MM-DD>, <n> attempts, <n> findings. Source: `red-<gate-slug>-<YYYY-MM-DD>`.[ Delta run.| Partial run.][ Lanes skipped: <lane>.] Cut from `<commit>`.[ Code moved while it ran: <n> file(s) not attacked as they now are (<files>).][ Elsewhere due.] Cost: <duration>, <tokens>.
 
 - red-<slug>: <what breaks, consequence first>. Kind: `<class>`. Test: `<test file path>@<git blob hash>`. Reproduce: `<command>`.
 
@@ -338,6 +338,8 @@ Attempts that found nothing:
   project's normal checks. `red-pins.sh check <path>` says which a file is.
 - `Cut from` is the commit the run attacked. `Code moved while it ran` names the tracked files
   of the project the gate's own changes moved since it, at filing (step 2).
+- `Elsewhere due` marks a run with findings: before the gate ships, each kind fixed needs its
+  `Elsewhere (red-<slug>):` line, which lives in the body of the fix's commit, never here (step 9).
 - Every attempt is listed: the fruitless ones here and the rest as findings, adding up to at least
   the declared count, which is at least the number of bullets on the plan's "Tried to break" list.
 - A finding may wrap onto indented lines; it is read as one bullet.
@@ -390,7 +392,12 @@ holding only file paths and verdicts, never the code, and every agent it launche
    "Structural choice needed" goes to the owner now, as the one-line choice of step 4 (the
    closed rule it names, as a structural change, or accepting the risk), without waiting for the
    STOP. On their structural choice, step 5 applies to that kind.
-   Then run `red-status.sh`: every finding it reports fixed must read RESOLVED.
+   "For intake" is the same fault found outside this gate: file it through `/serial-build:intake`
+   when the loop ends, with what the breaker listed for intake; it never holds this gate.
+   Then run `red-status.sh`: every finding it reports fixed must read RESOLVED. An `ELSEWHERE`
+   line names a kind whose fix commit does not say where else in the repository it was looked
+   for, which `ship-gate.sh` refuses: ask the same fixer for that search and its line, which it
+   adds with `git commit --allow-empty`.
 3. **Delta run.** Back to step 2, briefed with `red-brief.sh --delta` and filed with
    `red-file.sh --delta`. It is regressions only: what the fixes made newly possible, and cases
    of each fixed kind that the enumerating tests miss, never fresh neighbours in untouched code.

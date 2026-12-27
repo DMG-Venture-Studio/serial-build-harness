@@ -37,7 +37,9 @@
 #      each finding with its test's git blob hash (the pin: the test may not
 #      change until the gate ships), and the fruitless attempts. Runs voided
 #      since the last filing are recorded above it as "Voided red run:" lines,
-#      so the done entry states the true cost.
+#      so the done entry states the true cost. A run with findings says "Elsewhere
+#      due.": ship-gate.sh then asks, for each kind fixed, for the line that says
+#      where else in the repository it was looked for (lib.sh, sb_elsewhere_missing).
 #
 # Only two lanes writing the same test file, or an on-edit rule that changes
 # other files during the import, void a run now (3): that records nothing in the
@@ -355,6 +357,7 @@ na=$(grep -c . "$out.att")
   [ -n "$skipnames" ] && printf ' Lanes skipped: %s.' "$skipnames"
   printf ' Cut from `%s`.' "$(git rev-parse --short "$cut" 2>/dev/null || printf '%s' "$cut")"
   [ "$nmoved" -eq 0 ] || printf ' Code moved while it ran: %s file(s) not attacked as they now are (%s).' "$nmoved" "$(printf '%s\n' "$moved" | sed 's/^ *//' | awk 'NR <= 5 { printf "%s%s", (NR > 1 ? ", " : ""), $0 } END { if (NR > 5) printf ", and %d more", NR - 5 }')"
+  [ "$nf" -eq 0 ] || printf ' Elsewhere due.'
   [ -n "$cost" ] && printf ' Cost: %s.' "$cost"
   printf '\n\n'
   if [ "$nf" -gt 0 ]; then cat "$out.find"; echo; fi

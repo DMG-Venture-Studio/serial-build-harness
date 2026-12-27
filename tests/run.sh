@@ -754,7 +754,7 @@ cat > "$WORK/agent1.md" <<'EOF'
 - tests/red_rf_a.sh
 EOF
 script "$rf" red-file.sh --output "$WORK/agent1.md" --cost "26 min, 1.4M tokens"
-expect "red-file verifies, imports, files the output, and drafts the run, naming the commit it is a verdict on" 0 "Red run: $today, 4 attempts, 2 findings. Source: \`red-rf-gate-$today\`. Cut from \`$(git -C "$rf" rev-parse --short HEAD)\`. Cost: 26 min, 1.4M tokens."
+expect "red-file verifies, imports, files the output, and drafts the run, naming the commit it is a verdict on" 0 "Red run: $today, 4 attempts, 2 findings. Source: \`red-rf-gate-$today\`. Cut from \`$(git -C "$rf" rev-parse --short HEAD)\`. Elsewhere due. Cost: 26 min, 1.4M tokens."
 check "each kept finding carries its test's blob hash" 'grep -q "^- red-empty-statement: an empty statement crashes instead of being refused. Test: \`tests/red_rf_a.sh@$(git -C "$rf" hash-object tests/red_rf_a.sh)\`. Reproduce: \`sh tests/red_rf_a.sh\`." "$rf/docs/plan.md"' "$(cat "$rf/docs/plan.md")"
 check "a finding whose command passes when re-run is recorded as a fruitless attempt" 'grep -q "^- the header row is counted: re-run by red-file.sh, \`sh tests/red_rf_b.sh\` passed, so it is not a finding" "$rf/docs/plan.md"'
 check "the raw output is filed verbatim, the clone is gone, and the run is no longer out" '[ -f "$rf/docs/decisions/sources/red-rf-gate-$today.md" ] && grep -q "red-rf-mirage" "$rf/docs/decisions/sources/red-rf-gate-$today.md" && [ ! -d "$wt3" ] && [ -z "$(git -C "$rf" branch --list "worktree-agent-*")" ] && [ "$(git -C "$rf" worktree list | wc -l | tr -d " ")" = 1 ]'
@@ -858,7 +858,7 @@ expect "--skipped refuses a lane the config does not have" 1 'no lane called "no
 check "and does nothing: the run is still out, its clone kept, and nothing is filed" '[ -d "$ws" ] && [ -n "$(cd "$rs" && "$SHELL_UNDER_TEST" "$S/red-guard.sh" clones)" ] && git -C "$rs" diff --quiet -- docs/plan.md'
 script "$rs" red-file.sh --output "$WORK/s1.md" --skipped "tools: its last pre-push review said Fold and approve" --cost "5 min, 0.2M tokens"
 expect "one lane's output, of two configured, is filed as a run" 0 "2 attempts, 1 findings"
-check "the run line names the skipped lane before its cost, and the filed source says why" 'grep -q "^Red run: .* Lanes skipped: tools\. Cut from \`[0-9a-f]*\`\. Cost: 5 min, 0.2M tokens\.$" "$rs/docs/plan.md" && grep -q "^- tools: its last pre-push review said Fold and approve" "$rs/docs/decisions/sources/red-rf-gate-$today-2.md"' "$(grep '^Red run' "$rs/docs/plan.md")"
+check "the run line names the skipped lane before its cost, and the filed source says why" 'grep -q "^Red run: .* Lanes skipped: tools\. Cut from \`[0-9a-f]*\`\. Elsewhere due. Cost: 5 min, 0.2M tokens\.$" "$rs/docs/plan.md" && grep -q "^- tools: its last pre-push review said Fold and approve" "$rs/docs/decisions/sources/red-rf-gate-$today-2.md"' "$(grep '^Red run' "$rs/docs/plan.md")"
 script "$rs" red-status.sh --record
 expect "a run with a skipped lane is a well-formed record, its cost read whole" 0 "well formed"
 
@@ -1078,7 +1078,7 @@ echo 'moved_during_red = 1' >> "$rf/src/tally/core.py" && git -C "$rf" commit -q
 echo 'and_not_committed = 1' >> "$rf/src/café.py"
 printf '## Findings\n- red-m1: it breaks.\n  Kind: k.\n  Test: tests/red_m1.sh. Reproduce: `sh tests/red_m1.sh`.\n\n## Attempts that found nothing\n- a: nothing.\n- b: nothing.\n' > "$WORK/m1.md"
 script "$rf" red-file.sh --output "$WORK/m1.md" --cost "7 min, 0.3M tokens"
-expect "a run the project's code moved under is filed, not thrown away: a partial run on the commit it was cut from, naming what moved" 0 "Red run: $today, 3 attempts, 1 findings. Source: \`red-rf-gate-$today-2\`. Partial run. Cut from \`$cutm\`. Code moved while it ran: 2 file(s) not attacked as they now are (src/café.py, src/tally/core.py). Cost: 7 min, 0.3M tokens."
+expect "a run the project's code moved under is filed, not thrown away: a partial run on the commit it was cut from, naming what moved" 0 "Red run: $today, 3 attempts, 1 findings. Source: \`red-rf-gate-$today-2\`. Partial run. Cut from \`$cutm\`. Code moved while it ran: 2 file(s) not attacked as they now are (src/café.py, src/tally/core.py). Elsewhere due. Cost: 7 min, 0.3M tokens."
 check "  its finding is recorded with its test, and the filing says which files no run has attacked" 'grep -q "^- red-m1: it breaks" "$rf/docs/plan.md" && [ -f "$rf/tests/red_m1.sh" ] && printf "%s" "$out" | grep -q "the project moved while the run was out; the run is kept" && printf "%s" "$out" | grep -q "^  src/tally/core.py$"' "$out"
 script "$rf" red-status.sh --record
 expect "  the record is well formed, its cost read whole" 0 "well formed"
@@ -1132,6 +1132,7 @@ expect "before its gate ships a red test is pinned: red-pins check refuses an ed
 check "  and a test that is no finding's is not pinned" 'printf "%s" "$out" | grep -q "tests/check.sh is not pinned"' "$out"
 script "$rf" red-pins.sh check "$rf/tests/red_rf_c.sh"
 expect "  a path given whole is read from the project" 1 "tests/red_rf_c.sh is pinned"
+git -C "$rf" commit -q --allow-empty -m "Fix: both" -m "Elsewhere (red-empty-statement, red-rf-neighbour): every reader of a statement; nothing."
 to_demo "$rf"
 cp "$rf/tests/red_rf_a.sh" "$WORK/red_rf_a.keep"
 printf '# edited before the ship\ngrep -q fixed_one src/tally/core.py\n' > "$rf/tests/red_rf_a.sh"

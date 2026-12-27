@@ -820,6 +820,40 @@ sb_red_repros() {
     printf '%s\t%s\t%s\n' "$_sb_s" "$_sb_k" "$_sb_c"
   done
 }
+# sb_elsewhere_missing PLAN: the kinds of finding with no record of where else in the repository the
+# same fault was looked for, as "<kind><TAB><red-slug>, <red-slug>", one per line. The record is a
+# line in the body of a commit made since the plan was added, naming any finding of the kind:
+#   Elsewhere (red-<slug>, red-<slug>): <what was searched>; <each file:line and what is wrong, or nothing>
+# Only that it is there and says something is checked, never what it says. Only findings of runs
+# whose line says "Elsewhere due." count (red-file.sh writes it since 0.42.0; a committed run line
+# cannot change), so a run filed before then owes nothing; nor does a demoted finding.
+sb_elsewhere_missing() {
+  _sb_ea=$(sb_plan_added)
+  [ -n "$_sb_ea" ] || return 0
+  _sb_es=$(git log --format='%n%B' "$_sb_ea..HEAD" 2>/dev/null | LC_ALL=C awk '
+    function flush(   i, s, n, w, k) {
+      i = index(cur, ")"); s = substr(cur, i + 1); sub(/^[ \t]*:/, "", s)
+      if (i && s ~ /[^ \t.;:]/) { n = split(substr(cur, 1, i - 1), w, /[^a-z0-9-]+/); for (k = 1; k <= n; k++) if (w[k] != "") print w[k] }
+      cur = ""
+    }
+    /^[ \t]*Elsewhere \(/ { flush(); cur = $0; sub(/^[^(]*\(/, "", cur); next }
+    /^[ \t]*$/ || /^[A-Z][a-z]*-[A-Za-z-]*: / || /^Closes: / { flush(); next }  # a blank line or a trailer ends it
+    cur != "" { cur = cur " " $0 }
+    END { flush() }')
+  LC_ALL=C awk -f "$SB_SCRIPTS/red-record.awk" "$1" | SAID=$_sb_es awk -F '\t' '
+    BEGIN { n = split(ENVIRON["SAID"], w, "\n"); for (i = 1; i <= n; i++) said[w[i]] = 1 }
+    $1 == "DEMOTE" { dem[$2] = 1 }
+    $1 == "FIND" { f++; r[f] = $2; s[f] = $3; k[f] = $3; if (match($6, /Kind: `[^`]*`/)) k[f] = substr($6, RSTART + 7, RLENGTH - 8) }
+    $1 == "RUN" && $9 ~ / Elsewhere due\./ { due[$2] = 1 }
+    END {
+      for (i = 1; i <= f; i++) {
+        if (!(r[i] in due) || (s[i] in dem)) continue
+        if (!(k[i] in slugs)) { order[++m] = k[i]; slugs[k[i]] = s[i] } else slugs[k[i]] = slugs[k[i]] ", " s[i]
+        if (s[i] in said) ok[k[i]] = 1
+      }
+      for (i = 1; i <= m; i++) if (!(order[i] in ok)) printf "%s\t%s\n", order[i], slugs[order[i]]
+    }'
+}
 # sb_gate_proofs PLAN: every command that must pass before the gate of PLAN ships, one per line:
 # its Proof block's, then each red finding's reproduce command that is a proof of its own
 # (sb_red_repros). ship-gate.sh runs exactly these, and run-proofs.sh --plan records a pass of

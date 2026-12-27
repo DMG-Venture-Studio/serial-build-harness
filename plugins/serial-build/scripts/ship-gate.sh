@@ -7,7 +7,10 @@
 #   ship-gate.sh <gate-slug> --accepted "<the owner's words, verbatim>" [--lower-score "<the owner's words, verbatim>"]
 #     Refuses, writing nothing, unless: docs/plan.md is this gate's plan; the red
 #     lane's record is credible and every finding resolved or demoted
-#     (red-status.sh); the plan has a Proof block or a Manual: line; every proof
+#     (red-status.sh), and each kind of finding fixed has its "Elsewhere (red-<slug>):"
+#     line in a commit since the plan was added, saying where else in the repository
+#     the same fault was looked for (lib.sh, sb_elsewhere_missing: that the line is
+#     there, never what it says; runs filed before 0.42.0 owe none); the plan has a Proof block or a Manual: line; every proof
 #     command passes; and the words that accept it are given. Then it appends the
 #     done entry (date, proof commands plus each red finding's reproduce command,
 #     what the red lane tried, where the plan is filed, the accepting words),
@@ -714,6 +717,14 @@ if ! red=$(sh "$SB_PLUGIN/scripts/red-status.sh" --fresh "$SB_ROOT"); then
   refuse "$slug does not ship while the red lane's record is not clear (above)."
 fi
 printf '%s\n' "$red"
+elsewhere=$(sb_elsewhere_missing "$planv")
+if [ -n "$elsewhere" ]; then
+  refuse "$slug does not ship yet: these kinds of finding were fixed here, and no commit says where else in the repository the same fault can be:
+$(printf '%s\n' "$elsewhere" | awk -F '\t' '{ printf "  %s (%s)\n", $1, $2 }')
+For each, search the whole repository for a few minutes, every project in it, by what the code does, then record it (\"nothing\" is an answer), as:
+$(printf '%s\n' "$elsewhere" | awk -F '\t' '{ printf "  git commit --allow-empty -m \"Elsewhere: %s\" -m \"Elsewhere (%s): <what was searched>; <each file:line and what is wrong there, or nothing>\"\n", $2, $2 }')
+What it finds outside this gate goes to /serial-build:intake and does not hold this ship."
+fi
 
 # Only the plan's top block, before its first "## " section (Demo brief, Red), holds
 # the proof; a line in a later section that happens to start with "Proof" is not one.
