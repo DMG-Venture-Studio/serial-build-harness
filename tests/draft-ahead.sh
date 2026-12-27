@@ -139,6 +139,14 @@ check "a fleet command that fails is left out, and nothing waits on it" '[ "$cod
 fleet 'sleep 30; echo "{\"main\":{\"safe_to_start\":0}}"'; t0=$(date +%s); da "$p" SB_FLEET="$WORK/fleet" slots; t1=$(date +%s)
 check "a fleet that does not answer within 5 seconds is left out" '[ "$(field fleet)" = "not known" ] && [ $((t1 - t0)) -lt 15 ]' "$out"
 
+# With SB_FLEET unset, the fleet on PATH runs once: before 0.43.1 the script's own function named
+# fleet answered "fleet" and called itself in the background without end.
+mkdir -p "$WORK/pathfleet"; rm -f "$WORK/fleet-calls"
+printf '#!/bin/sh\necho x >> "%s"\necho "{\\"main\\":{\\"safe_to_start\\":2}}"\n' "$WORK/fleet-calls" > "$WORK/pathfleet/fleet"; chmod +x "$WORK/pathfleet/fleet"
+(cd "$p" && env -u SB_FLEET PATH="$WORK/pathfleet:$PATH" SB_CLAUDE="$WORK/fakeclaude" SB_AHEAD_CORES=8 SB_AHEAD_LOAD=1.0 SB_AHEAD_FLEET_WAIT=60 "$SHELL_UNDER_TEST" "$S/draft-ahead.sh" slots) > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out")
+sleep 2
+check "with SB_FLEET unset, the fleet command on PATH runs exactly once and caps what starts" '[ "$(grep -c x "$WORK/fleet-calls" 2>/dev/null)" = 1 ] && [ "$(field fleet)" = 2 ] && [ "$(field start)" = 2 ]' "$out; calls: $(grep -c x "$WORK/fleet-calls" 2>/dev/null)"
+
 echo "-- which gates: the next ones in roadmap order with no plan and no draft"
 da "$p" next
 check "the written-out gates after the one in flight, in roadmap order" '[ "$out" = "draft second-gate

@@ -127,13 +127,15 @@ load() {
   case "$_l" in ''|*[!0-9.]*) _l=0 ;; esac
   echo "$_l"
 }
-# fleet: main.safe_to_start from the fleet's own status, as a number, "none" for no cap, or
-# nothing when the fleet says nothing about it. Never waits more than 5 seconds.
-fleet() {
+# fleet_cap: main.safe_to_start from the fleet's own status, as a number, "none" for no cap, or
+# nothing when the fleet says nothing about it. Never waits more than 5 seconds. Never name it
+# fleet: with SB_FLEET unset, "$_f" would call the function itself, and each call starts another
+# in the background without end (0.43.1). "command" runs the program, never a function.
+fleet_cap() {
   _f=${SB_FLEET:-fleet}
   command -v "$_f" >/dev/null 2>&1 || return 0
   _o="$ahead/fleet.$$"
-  ("$_f" status --json --no-refresh > "$_o" 2>/dev/null) > /dev/null 2>&1 < /dev/null &
+  (command "$_f" status --json --no-refresh > "$_o" 2>/dev/null) > /dev/null 2>&1 < /dev/null &
   _p=$! _t=0
   while kill -0 "$_p" 2>/dev/null && [ "$_t" -lt "${SB_AHEAD_FLEET_WAIT:-5}" ]; do sleep 1; _t=$((_t + 1)); done
   if kill -0 "$_p" 2>/dev/null; then kill "$_p" 2>/dev/null; rm -f "$_o"; return 0; fi
@@ -169,7 +171,7 @@ running() {
 
 # slots: the lines "slots" prints; the last is "start: <n>".
 slots() {
-  _cores=$(cores) _load=$(load) _run=$(running) _fl=$(fleet)
+  _cores=$(cores) _load=$(load) _run=$(running) _fl=$(fleet_cap)
   _most=$((_cores - 2)); [ "$_most" -ge 0 ] || _most=0
   _why="a core each, two kept for the driver's own step"
   if [ -n "$cap" ] && [ "$cap" -lt "$_most" ]; then _most=$cap; _why="driver.draft_ahead"; fi
