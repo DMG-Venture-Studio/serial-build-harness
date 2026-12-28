@@ -1605,14 +1605,33 @@ sb_sum() {
 # written into the record as a "Red skipped:" line, and red-status.sh checks its reason again
 # each time, so a skip stops counting once the code it rested on changes. red-skip.sh applies them.
 
+# sb_own_pr_merges BASE [DIFF ARGS...]: the files that each merge on this branch's first-parent line
+# since BASE brought in from the branch itself: GitHub's "Merge pull request #N from
+# <owner>/<this branch>", the gate's own pull request merged into the default branch, which this
+# branch then took back (often by a fast-forward, so the gate's own commits sit behind that
+# merge's second parent). Those are the gate's own changes, not another gate's. DIFF ARGS go to
+# git diff (as "--relative -- ." or "-- ':/'").
+sb_own_pr_merges() {
+  _sb_pb=$(git symbolic-ref -q --short HEAD 2>/dev/null) || return 0
+  _sb_pr=$1; shift
+  git log --first-parent --merges --format='%H %s' "$_sb_pr..HEAD" 2>/dev/null |
+    while read -r _sb_pm _sb_ps; do
+      case "$_sb_ps" in "Merge pull request #"*" from "*/"$_sb_pb"|"Merge pull request #"*" from $_sb_pb") ;; *) continue ;; esac
+      git diff --name-only --no-renames "$_sb_pm^1" "$_sb_pm" "$@" 2>/dev/null
+    done
+}
+
 # sb_own_changes BASE: "<A|M|D><TAB><path>" for each path this branch's own commits changed since
 # BASE, judged by how it differs between BASE and HEAD: each commit on the first-parent line, a
-# merge commit counting only for what it changed against every parent. Then "MERGED<TAB><n>" when
+# merge commit counting only for what it changed against every parent, and a merge of the
+# branch's own pull request for all it brought in (sb_own_pr_merges). Then "MERGED<TAB><n>" when
 # n more paths differ only through what a merge brought in from another branch. Status 1 when git
 # cannot compare.
 sb_own_changes() {
   _sb_net=$(git diff --name-status --no-renames --relative "$1" HEAD -- . 2>/dev/null) || return 1
   _sb_own=$(git log --first-parent --cc --no-renames --relative --format= --name-only "$1..HEAD" -- . 2>/dev/null) || return 1
+  _sb_own="$_sb_own
+$(sb_own_pr_merges "$1" --relative -- .)"
   printf '%s\n' "$_sb_net" | SB_OWN=$_sb_own awk -F '\t' '
     BEGIN { n = split(ENVIRON["SB_OWN"], o, "\n"); for (i = 1; i <= n; i++) if (o[i] != "") own[o[i]] = 1 }
     $0 == "" { next }
@@ -1716,6 +1735,8 @@ sb_red_outside() {
   if [ "$2" = own ]; then
     _sb_on=$(cd "$SB_ROOT" && git diff --name-only --no-renames "$1" HEAD -- ':/' 2>/dev/null) || return 0
     _sb_oo=$(cd "$SB_ROOT" && git log --first-parent --cc --no-renames --format= --name-only "$1..HEAD" -- ':/' 2>/dev/null) || return 0
+    _sb_oo="$_sb_oo
+$(cd "$SB_ROOT" && sb_own_pr_merges "$1" -- ':/')"
     _sb_ol=$(printf '%s\n' "$_sb_on" | SB_OWN=$_sb_oo awk 'BEGIN { n = split(ENVIRON["SB_OWN"], o, "\n"); for (i = 1; i <= n; i++) if (o[i] != "") own[o[i]] = 1 } ($0 in own)')
   else
     _sb_ol=$(cd "$SB_ROOT" && git -c core.quotePath=false diff --name-only --no-renames "$1" -- ':/' 2>/dev/null)

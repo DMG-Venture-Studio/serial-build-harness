@@ -216,6 +216,28 @@ check "and not the files the merges brought in" '! printf "%s" "$out" | grep -q 
 script "$p" red-pack.sh
 check "the context pack lists only the gate's own files, and counts the merged ones" 'printf "%s" "$out" | grep -q "^- src/core/c.py" && ! printf "%s" "$out" | grep -q "^- src/web/w.py" && printf "%s" "$out" | grep -q "2 more file(s) differ only through what a merge brought in"' "$out"
 
+echo "-- the gate's own pull request, merged into main and taken back, is the gate's own change (0.45.2)"
+# prback P BRANCH: the gate's work on BRANCH merges into main as GitHub merges a pull request,
+# and BRANCH fast-forwards to main, so its own commits sit behind the merge's second parent.
+prback() {
+  git -C "$1" checkout -q -b mainline "$(git -C "$1" rev-list --max-parents=0 HEAD)"
+  git -C "$1" merge -q --no-ff -m "Merge pull request #5 from o/$2" "$2" >/dev/null 2>&1
+  git -C "$1" checkout -q "$2"; git -C "$1" merge -q --ff-only mainline
+}
+p="$WORK/pb"; project "$p" "$cfg_on"
+git -C "$p" checkout -q -b claude/thin-gate
+echo 'c = 2' > "$p/src/core/c.py"; commit "$p" "build"
+prback "$p" claude/thin-gate
+check "(the branch's first-parent line now runs through the merge)" '[ "$(git -C "$p" log --first-parent --format=%s -1)" = "Merge pull request #5 from o/claude/thin-gate" ]' "$(git -C "$p" log --oneline --graph -5)"
+skip "$p" no-change; expect "the gate's code that came back through its own pull request counts: a red run is due" 3 "the gate changed product code since"
+script "$p" red-pack.sh
+check "and the context pack lists it as the gate's own file" 'printf "%s" "$out" | grep -q "^- src/core/c.py"' "$out"
+p="$WORK/pb2"; project "$p" "$cfg_on"
+git -C "$p" checkout -q -b claude/other-gate
+echo 'c = 2' > "$p/src/core/c.py"; commit "$p" "another gate's build"
+prback "$p" claude/other-gate; git -C "$p" checkout -q -b claude/thin-gate
+skip "$p" no-change; expect "another branch's pull request merged in is still not this gate's" 0 "applies: Red skipped: no product change since"
+
 echo "-- a clean run the project moved under: only the gate's own moves count"
 p="$WORK/ow2"; project "$p" "$cfg_on"
 echo 'c = 2' > "$p/src/core/c.py"; commit "$p" "build"
