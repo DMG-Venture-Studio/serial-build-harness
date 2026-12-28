@@ -79,12 +79,6 @@ check "a run with no findings does not say the line is due" 'grep -q "^Red run: 
 commit "$n" "Red: el-gate, 0 findings"; to_demo "$n"; ship "$n"
 expect "and its gate ships" 0 "moved to docs/done.md"
 
-echo "-- the mark taken off a committed run is caught"
-c="$WORK/ec"; project "$c"; fixed "$c"
-sed 's/ Elsewhere due\.//' "$c/docs/plan.md" > "$WORK/p" && cp "$WORK/p" "$c/docs/plan.md"; commit "$c" "quietly"
-ship "$c"
-expect "the run line cannot be edited to owe nothing" 1 "changed after it was first committed"
-
 echo "-- the fixer is told to look, and what lies outside goes to intake"
 check "red-fixer searches the whole repository, fixes only inside the gate, and reports the rest for intake" 'grep -q "where else in the whole repository" "$P/agents/red-fixer.md" && grep -q "^## For intake" "$P/agents/red-fixer.md" && grep -q "^   .Elsewhere (red-<slug>, red-<slug>): " "$P/agents/red-fixer.md"' ""
 finish

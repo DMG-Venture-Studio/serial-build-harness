@@ -37,11 +37,12 @@
 #
 # A finding is resolved only when all hold: its test file exists with the content
 # recorded (the latest re-pin's blob, else the finding's: the pin, which holds
-# until the gate ships and no longer, see red-pins.sh); its bullet is unchanged
-# since the commit that recorded it; and its Reproduce command passes. Demote and
-# re-pin lines count only when introduced by a commit their script made. History
-# is searched only since the current docs/plan.md was added, so a red slug reused
-# from an earlier gate does not collide.
+# until the gate ships and no longer, see red-pins.sh); and its Reproduce command
+# passes. Demote and re-pin lines count only when introduced by a commit their
+# script made. History is searched for those only since the current docs/plan.md
+# was added, so a red slug reused from an earlier gate does not collide. A later
+# commit that edits a run's line or a finding's is not caught here: git history
+# and the pull request's diff show it.
 #
 # Exit 1 when the record is not credible or any finding is open; 0 otherwise. With
 # every finding resolved it also names, as "ELSEWHERE" lines, each kind that
@@ -54,8 +55,7 @@
 # a file in the temp folder and the ship must not rest on one. A change outside
 # git's view (an ignored dependency folder) needs --fresh to be seen.
 # --record checks only that the record is well formed, on the uncommitted plan,
-# so a drafted Red run can be fixed before its first commit; after that, any
-# change to a run reopens its findings.
+# so a drafted Red run can be fixed before it is committed.
 # Usage: red-status.sh [--fresh | --record | --uncovered] [project root, default: the working directory]
 set -u
 SB_PLUGIN=$(cd "$(dirname "$0")/.." && pwd)
@@ -191,7 +191,7 @@ if [ -n "$problems" ]; then
   exit 1
 fi
 if [ -n "$record" ]; then
-  echo "red-status: the red record for $gate is well formed; commit it. (A run's line and findings cannot change once committed, so fix them before.)"
+  echo "red-status: the red record for $gate is well formed; commit it."
   exit 0
 fi
 
@@ -234,34 +234,8 @@ if [ -n "$since" ]; then
     exit 1
   fi
 elif git rev-parse -q --verify HEAD >/dev/null 2>&1; then
-  echo "red-status: $gate: $plan has never been committed; its red record counts once committed, so it can be checked against what the red lane recorded."
+  echo "red-status: $gate: $plan has never been committed; its red record counts once committed."
   exit 1
-fi
-# Each run as first committed. Run i is judged against the oldest commit, since
-# the plan was added, whose plan held at least i runs: its "Red run:" line and
-# its findings, in order, must be exactly as they are now. Position, not text,
-# picks the commit, so rewriting a run in one later commit (its run line and its
-# Reproduce commands together) cannot make that commit look like the original.
-signature() { # signature ROWS RUN: the run line and its finding bullets, in order
-  printf '%s\n' "$1" | awk -F '\t' -v r="$2" '$1 == "RUN" && $2 == r { print $9 } $1 == "FIND" && $2 == r { print $6 }'
-}
-doctored=
-if [ -n "$since" ]; then
-  history=$(git log --reverse --format=%H -- $(sb_plan_paths) 2>/dev/null | while IFS= read -r c; do
-    git merge-base --is-ancestor "$since" "$c" 2>/dev/null && printf '%s\n' "$c"
-  done)
-  r=1
-  while [ "$r" -le "$runs" ]; do
-    orig=
-    for c in $history; do
-      sb_plan_at "$c" > "$old" || continue
-      then_rows=$(LC_ALL=C awk -f "$SB_SCRIPTS/red-record.awk" "$old")
-      if [ "$(printf '%s\n' "$then_rows" | grep -c '^RUN')" -ge "$r" ]; then orig=$(signature "$then_rows" "$r"); break; fi
-    done
-    [ "$orig" = "$(signature "$records" "$r")" ] || doctored="$doctored$r
-"
-    r=$((r + 1))
-  done
 fi
 open=0 total=0 demoted=0
 for slug in $(rows FIND | cut -f 3 | awk '!seen[$0]++'); do
@@ -278,16 +252,10 @@ for slug in $(rows FIND | cut -f 3 | awk '!seen[$0]++'); do
     continue
   fi
   why=
-  # A finding in a run whose record changed after it was first committed is open.
-  for r in $(rows FIND | awk -F '\t' -v s="$slug" '$3 == s { print $2 }'); do
-    if printf '%s\n' "$doctored" | grep -qx "$r"; then
-      why="the red run that recorded it (run $r) changed after it was first committed; the recorded test and command stand"
-    fi
-  done
   last=$(rows FIND | awk -F '\t' -v s="$slug" '$3 == s { t = $4; c = $5 } END { print t "\t" c }')
   test=${last%%"$TAB"*} cmd=${last#*"$TAB"}
   repin=$(rows REPIN | awk -F '\t' -v s="$slug" '$2 == s { t = $3; l = $4 } END { if (l != "") print t "\t" l }')
-  if [ -n "$repin" ] && [ -z "$why" ]; then
+  if [ -n "$repin" ]; then
     if made_by "${repin#*"$TAB"}" "serial-build: re-pin $slug"; then
       test=${repin%%"$TAB"*}
     else

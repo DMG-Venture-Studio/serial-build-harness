@@ -313,8 +313,9 @@ first commit, rewrite its bullet under "Attempts that found nothing" in the form
 `- red-`; lower the run line's `<n> findings` by one (the attempts count stays); and remove its
 test file if nothing else uses it. Change nothing else. Then run
 `sh "${CLAUDE_PLUGIN_ROOT}/scripts/red-status.sh" --record`, which checks the uncommitted record,
-and fix the section until it passes. Once committed, a run's line and findings can never change:
-any edit reopens every finding in it.
+and fix the section until it passes. After it is committed, change a run's line or findings only to
+correct a mistake in the record itself, such as a miscounted attempt number, in a commit of its own
+that says what was wrong; never to clear a finding.
 
 ## 7. What the record holds
 
@@ -336,10 +337,9 @@ Attempts that found nothing:
 
 - `<git blob hash>` is `git hash-object <test file path>` at filing: the pin. From filing until
   the gate ships, the handoff reopens a finding whose test file is deleted or changed from that
-  content, or whose line here changes after it is committed; a pinned test is fixed by fixing
-  the code, never the test. When the gate ships the pin is released (`ship-gate.sh` says which
-  tests), and the file is an ordinary test from then on: any later change may edit it under the
-  project's normal checks. `red-pins.sh check <path>` says which a file is.
+  content; a pinned test is fixed by fixing the code, never the test. When the gate ships the pin
+  is released (`ship-gate.sh` says which tests), and the file is an ordinary test from then on:
+  any later change may edit it under the project's normal checks. `red-pins.sh check <path>` says which a file is.
 - `Cut from` is the commit the run attacked. `Code moved while it ran` names the tracked files
   of the project the gate's own changes moved since it, at filing (step 2).
 - `Elsewhere due` marks a run with findings: before the gate ships, each kind fixed needs its
@@ -348,8 +348,10 @@ Attempts that found nothing:
   the declared count, which is at least the number of bullets on the plan's "Tried to break" list.
 - A finding may wrap onto indented lines; it is read as one bullet.
 - A later run adds its own `Red run:` block under the same section; earlier findings stay.
-- Until the gate ships, never edit a recorded finding, its test, or its line. `red-status.sh`
-  compares each against the commit that recorded it and reopens any that changed.
+- Until the gate ships, never edit a finding's test, and never edit its line to clear it.
+  `red-status.sh` compares the test with the recorded hash and reopens the finding when it
+  changed. No script compares the line with what was first committed: the commit and the pull
+  request's diff show the edit.
 
 ## 8. Commit, then check
 
@@ -362,8 +364,8 @@ owner to ask (a headless run, such as one the driver started), never commit fail
 default branch: create the branch `gate/<gate-slug>` from where you stand, commit there, and say
 so in the report's first line, so the owner learns where the gate's work now lives.
 
-Run `sh "${CLAUDE_PLUGIN_ROOT}/scripts/red-status.sh" --record` before this commit, never after:
-a committed run cannot be corrected. After committing, run
+Run `sh "${CLAUDE_PLUGIN_ROOT}/scripts/red-status.sh" --record` before this commit: it
+checks the uncommitted record. After committing, run
 `sh "${CLAUDE_PLUGIN_ROOT}/scripts/red-status.sh"`; its findings are expected to be OPEN until the
 builder fixes them.
 

@@ -449,16 +449,20 @@ mv "$WORK/red_empty.sh" "$proj/tests/red_empty.sh"
 printf 'exit 0\n' > "$proj/tests/red_empty.sh"
 status; expect "weakening the red test reopens the finding" 1 "changed since it was recorded"
 git -C "$proj" checkout -q -- tests/red_empty.sh
-sed 's/Reproduce: `sh tests\/red_empty.sh`/Reproduce: `true`/' "$proj/docs/plan.md" > "$WORK/p" && cp "$WORK/p" "$proj/docs/plan.md"
-(cd "$proj" && git commit -qam "hand edit")
-status; expect "a committed edit to the finding's Reproduce command reopens it" 1 "changed after it was first committed"
-git -C "$proj" reset -q --hard HEAD~1
-sed 's/^\(Red run: .*\)$/\1 /; s/Reproduce: `sh tests\/red_empty.sh`/Reproduce: `true`/' "$proj/docs/plan.md" > "$WORK/p" && cp "$WORK/p" "$proj/docs/plan.md"
-(cd "$proj" && git commit -qam "doctor the run line and its commands together")
-status; expect "rewriting a run line and its commands in one commit reopens the finding (third review, item 1)" 1 "(run 1) changed after it was first committed"
-script "$proj" ship-gate.sh match-one-month --accepted "fine"
-expect "and the gate does not ship on the doctored record" 1 "does not ship while the red lane"
-git -C "$proj" reset -q --hard HEAD~1
+git -C "$proj" checkout -q -- src/tally/core.py
+# A branch cut from an unshipped gate's branch: the merge that brings in the ship (which removes that
+# gate's plan) already holds this gate's plan, so no commit on the branch deletes one and adds the other.
+pm="$WORK/plan-merge"; git clone -q "$proj" "$pm"
+first=$(git -C "$pm" branch --show-current)
+git -C "$pm" checkout -q -b shipped && git -C "$pm" rm -q docs/plan.md && git -C "$pm" commit -qm "the first gate ships"
+git -C "$pm" checkout -q "$first" && git -C "$pm" merge -q --no-ff --no-commit shipped >/dev/null 2>&1
+plan_head | sed 's/^# match-one-month$/# second-gate/' > "$pm/docs/plan.md"; commit "$pm" "Merge the shipped gate; plan second-gate"
+check "(the setup: a merge commit holds the new plan, and the plan is dated from the gate before it)" 'git -C "$pm" rev-parse -q --verify HEAD^2 >/dev/null && [ "$(git -C "$pm" log --diff-filter=A --format=%H -1 -- docs/plan.md)" != "$(git -C "$pm" rev-parse HEAD)" ]'
+red_section 3 1 red-match-one-month-2026-10-02 "$attempts- a statement in another currency: refused, naming the line
+" | sed 's/red-empty-statement/red-second-empty/' >> "$pm/docs/plan.md"
+echo 'refuse_empty = True' >> "$pm/src/tally/core.py"; commit "$pm" "Red: second-gate, 1 findings, fixed"
+script "$pm" red-status.sh --fresh
+expect "a gate whose plan replaced another's inside a merge reads as clear when its red tests pass" 0 "second-gate: 1 of 1 red findings resolved"
 echo 'refuse_empty = True' >> "$proj/src/tally/core.py"
 echo 'Demoted red-empty-statement: "not a bug", approved by Ada.' >> "$proj/docs/plan.md"
 (cd "$proj" && git commit -qam "typed demotion")

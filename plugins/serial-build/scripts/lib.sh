@@ -825,8 +825,8 @@ sb_red_repros() {
 # line in the body of a commit made since the plan was added, naming any finding of the kind:
 #   Elsewhere (red-<slug>, red-<slug>): <what was searched>; <each file:line and what is wrong, or nothing>
 # Only that it is there and says something is checked, never what it says. Only findings of runs
-# whose line says "Elsewhere due." count (red-file.sh writes it since 0.42.0; a committed run line
-# cannot change), so a run filed before then owes nothing; nor does a demoted finding.
+# whose line says "Elsewhere due." count (red-file.sh writes it since 0.42.0), so a
+# run filed before then owes nothing; nor does a demoted finding.
 sb_elsewhere_missing() {
   _sb_ea=$(sb_plan_added)
   [ -n "$_sb_ea" ] || return 0
