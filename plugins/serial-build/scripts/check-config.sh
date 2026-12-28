@@ -19,7 +19,7 @@ if ! cfg=$(sb_flatten < "$file" 2>&1); then
   exit 1
 fi
 
-known="version enabled hooks driver owner inbox generated checks red threat_model standing release ledger short_lane score lanes autonomy review intake proofs agents"
+known="version enabled hooks driver owner inbox generated checks red threat_model standing release ledger short_lane score lanes autonomy review intake proofs agents idle"
 for key in $(printf '%s\n' "$cfg" | cut -f 1 | cut -d . -f 1 | sort -u); do
   case " $known " in *" $key "*) ;; *) warn "unknown key \"$key\" is ignored" ;; esac
 done
@@ -121,6 +121,24 @@ if tp=$(sb_get "$cfg" release.tag_prefix); then
       say "release tags: ${tp}v<version>"
     fi ;;
   esac
+fi
+# The end-of-turn check on idle work (hooks/scripts/idle-stop.sh) and the stages held back.
+for k in $(printf '%s\n' "$cfg" | sed -n 's/^idle\.\([A-Za-z_]*\).*/\1/p' | sort -u); do
+  case "$k" in stop|check_in|held_stages) ;; *) warn "\"idle\" has an unknown key \"$k\" (stop, check_in, held_stages), which is ignored" ;; esac
+done
+case "$(sb_get "$cfg" idle.stop 2>/dev/null)" in
+  true) ic=$(sb_get "$cfg" idle.check_in 2>/dev/null) || ic=check-in
+        say "idle work: a session that runs the check-in (/$ic) may not end a turn unknowingly while nothing is running and a gate is ready: it is shown the list once" ;;
+  ''|false) ;;
+  *) err "\"idle.stop\" is true or false, or leave it out (false)" ;;
+esac
+ih=$(printf '%s\n' "$cfg" | awk -F '\t' '$1 ~ /^idle\.held_stages\.[0-9]+$/ { print $2 }')
+if sb_get "$cfg" idle.held_stages >/dev/null 2>&1; then err "\"idle.held_stages\" is a list of stage names"; fi
+if [ -n "$ih" ]; then
+  say "held stages, whose gates are never the next one: $(printf '%s' "$ih" | tr '\n' ',' | sed 's/,/, /g')"
+  irf="$(dirname "$(dirname "$file")")/$(sb_roadmap_file)"
+  [ ! -f "$irf" ] || printf '%s\n' "$ih" | while IFS= read -r st; do
+    grep -qxF -- "## Stage: $st" "$irf" || printf 'WARN  "idle.held_stages" names "%s", which is no stage of the roadmap, so it holds nothing\n' "$st"; done
 fi
 # How a release reaches production: the ref production deploys from, the command that moves it,
 # and the one that shows production healthy. Read by /serial-build:release and status.sh.

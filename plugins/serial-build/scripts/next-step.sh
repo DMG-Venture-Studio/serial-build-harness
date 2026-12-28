@@ -682,11 +682,21 @@ stage_demo() {
 # stage's "Later:" list: a tooling fix is written as the same kind of bullet.
 # The tooling-fixes section is skipped, not taken as the end: a stage may follow it.
 # A "Later" heading is read loosely ("Later:", "**Later:**", "Later (in order):").
-first=$(awk '/^## Tooling fixes/ { skip = 1; next } /^## / { skip = 0 } !skip && /^### / { print substr($0, 5); exit }' "$roadmapv")
-later=$(awk '/^## Tooling fixes/ { skip = 1; next } /^## / { skip = 0 } skip { next }
-  { t = tolower($0); gsub(/^[ \t*]+/, "", t) }
-  t ~ /^later[ \t]*(\([^)]*\))?[ \t]*:/ { on = 1; next } /^#/ { on = 0 }
-  on && /^- [a-z0-9][a-z0-9-]*: / { sub(/^- /, ""); sub(/:.*/, ""); print; exit }' "$roadmapv")
+# Which gate that is, is not only the first in the list: a one-line gate that waits on another gate,
+# or on a question, hides those behind it that could start, so the first that is ready is taken and
+# what was passed over is said (lib.sh sb_later_pick; status.sh --ready lists them all). A gate held
+# by its line or its stage ("idle.held_stages") is never the next one.
+passed= heldnote=
+if sb_load_config && sb_get "$SB_CFG" idle.held_stages.0 >/dev/null 2>&1; then
+  _me=$(git rev-parse --show-prefix 2>/dev/null); _me=${_me%/}
+  first=$(sb_ready_rows | awk -F '\t' -v p="${_me:-.}" '$1 == p && $3 == "full" && $4 != "held" { print $2; exit }')
+else first=$(awk '/^## Tooling fixes/ { skip = 1; next } /^## / { skip = 0 } !skip && /^### / { print substr($0, 5); exit }' "$roadmapv"); fi
+later=
+if [ -z "$first" ] && [ -z "$own" ]; then
+  later=$(sb_later_pick)
+  passed=$(printf '%s' "$later" | awk -F '\t' '{ print $2; exit }'); later=${later%%"$(printf '\t')"*}
+  [ -n "$later" ] || [ -z "$(_sb_pending_gates)" ] || heldnote=" that is not held"
+fi
 # In a lane the gate is the one SB_GATE names, written out or still one line of a Later list.
 garg=
 if [ -n "$own" ]; then
@@ -782,11 +792,11 @@ fi
 if [ -n "$later" ]; then
   gate=$later
   [ -z "$own" ] || say intake no "$later, the gate this checkout works on (SB_GATE), is one line of a Later list, and a one-line gate is not plannable" "/serial-build:intake Write out the one-line roadmap gate $later in full, with every section."
-  say intake no "no roadmap gate is written out; the next one-line gate is $later" "/serial-build:intake Write out the next one-line roadmap gate, $later, in full, with every section."
+  say intake no "no roadmap gate is written out; the next one-line gate is $later${passed:+ ($passed)}" "/serial-build:intake Write out the next one-line roadmap gate, $later, in full, with every section."
 fi
 fixes=$(awk '/^## Tooling fixes/ { on = 1; next } on && /^## / { on = 0 } on && /^- / { n++ } END { print n + 0 }' "$roadmapv")
 if [ "$fixes" -gt 0 ]; then
   say tooling-fix no "no gate is active and $fixes tooling fixes are queued" "/serial-build:tooling-fix"
 fi
 stage_demo
-say none no "the roadmap has no pending gate" "-"
+say none no "the roadmap has no pending gate$heldnote" "-"

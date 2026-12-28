@@ -536,6 +536,136 @@ sb_gate_unshipped() {
   done
 }
 
+# sb_ready_rows [run]: every pending gate of every project of this repository, written out or one
+# line of a Later list, and the one thing that is true of it now, as tab-separated rows in roadmap
+# order: <project, from the repository's top, "." for one there> <gate> <full|line> <state> <detail>.
+# The states:
+#   running   a lane, a driver or a worktree is on it (only when "run" is asked for)
+#   ready     nothing it names is left to wait for
+#   gate      it waits on the gates named, which have not shipped, in this project or another
+#   owner     it waits on an open question only the owner settles: marked "Owner only" or an owner
+#             task, or with no recommendation; or on the question its plan opens with
+#   question  it waits on an open question that carries a recommendation
+#   unclear   its text names nothing that can be read, so nobody is told it is ready
+#   held      its line opens with "Paused", its text with "Held", or its stage is one the config
+#             lists under "idle.held_stages" (a line there that "waits on nothing" is ready)
+# What a gate waits for is read from its text: a written-out gate's "Depends on:", first sentence,
+# as sb_gate_deps reads it; a line's sentences with "Depends on", "waits on", "cannot start until"
+# or "once the open question" (ready.awk).
+# A gate is seen running by: a lane.sh or lane-remote.sh process naming it; a live driver in the
+# project whose gate in flight it is; or a worktree of this repository, other than this checkout,
+# whose branch is named for it and where something changed in the last SB_READY_QUIET minutes (90).
+# What is not seen: work in a clone or branch that is not named for the gate, or on another machine.
+sb_ready_rows() {
+  _sb_rr=$(cd "${SB_ROOT:-.}" && pwd -P)
+  _sb_rt=$(git -C "$_sb_rr" rev-parse --show-toplevel 2>/dev/null) && _sb_rt=$(cd "$_sb_rt" && pwd -P) || _sb_rt=$_sb_rr
+  { sb_projects "$_sb_rt"; printf '%s\n' "$_sb_rr"; } | awk 'NF && !s[$0]++' | while IFS= read -r _sb_rp; do
+    (
+      unset SB_PROJECT SB_GATE _SB_LY _SB_LY_ROOT; SB_AT=$_sb_rp
+      sb_load_config || exit 0
+      _n=${_sb_rp#"$_sb_rt"}; _n=${_n#/}
+      printf '\001P %s\n' "${_n:-.}"
+      printf '%s\n' "$SB_CFG" | awk -F '\t' '$1 ~ /^idle\.held_stages\.[0-9]+$/ { print "\001H " $2 }'
+      _d=; [ "${1:-}" != run ] || _d=$(sb_driver_pid) || _d=
+      _active=$(sb_active_gate) || _active=
+      sb_plans | while IFS= read -r _g; do
+        _pf=$(sb_in_root "$(sb_plan_file "$_g")")
+        printf '\001X %s\tplan\t\n' "$_g"
+        [ -z "$_d" ] || [ "$_g" != "$_active" ] || printf '\001X %s\trun\ta driver is on it (pid %s)\n' "$_g" "$_d"
+        ! awk '/^## / { exit } { s = tolower($0); gsub(/^[ \t*]+/, "", s) } s ~ /^ask first([:*]|$)/ { f = 1; exit } END { exit !f }' "$_pf" || printf '\001X %s\task\t\n' "$_g"
+        sb_blocking_items < "$_pf" | awk -F '\t' -v g="$_g" '$1 == "ITEM" && $3 != "-" { print "\001X " g "\tblock\t" $3 }'
+      done
+      [ "${1:-}" != run ] || _sb_ready_seen "$_sb_rt"
+      for _k in D:done O:open R:roadmap; do
+        printf '\001%s\n' "${_k%%:*}"
+        _v=$(sb_in_root "$(sb_"${_k#*:}"_view)"); [ ! -f "$_v" ] || { cat "$_v"; echo; }
+      done
+    )
+  done | LC_ALL=C awk -f "$SB_SCRIPTS/ready.awk"
+}
+# _sb_ready_seen TOP: the marks of this project's pending gates that a lane or a worktree is on.
+_sb_ready_seen() {
+  _sb_dn=$(sb_in_root "$(sb_done_view)"); [ -f "$_sb_dn" ] || _sb_dn=/dev/null
+  _sb_pend=$(_sb_pending_names "$_sb_dn"); [ -n "$_sb_pend" ] || return 0
+  ps -axo args= 2>/dev/null | sed -n 's/^[^ ]*sh [^ ]*lane\(-remote\)\{0,1\}\.sh \([a-z0-9][a-z0-9-]*\).*/\2/p' | sort -u | while IFS= read -r _g; do
+    ! printf '%s\n' "$_sb_pend" | grep -qxF -- "$_g" || printf '\001X %s\trun\ta lane is on it\n' "$_g"
+  done
+  git -C "$1" worktree list --porcelain 2>/dev/null | awk '/^worktree / { w = substr($0, 10) } /^branch / { b = $2; sub(/.*\//, "", b); print b "\t" w }' |
+  while IFS="$(printf '\t')" read -r _b _w; do
+    [ "$_w" != "$1" ] && [ -d "$_w" ] || continue
+    # The longest gate, shipped ones too, that the branch's last part is, or begins with: "sign-in"
+    # is not being built by a branch of the shipped gate "sign-in-by-email".
+    _b=${_b#draft-}; _b=${_b#intake-}
+    _g=$({ printf '%s\n' "$_sb_pend"; sed -n 's/^## //p' "$_sb_dn"; } | awk -v b="$_b" '(b == $0 || index(b, $0 "-") == 1) && length($0) > length(m) { m = $0 } END { print m }')
+    [ -n "$_g" ] && printf '%s\n' "$_sb_pend" | grep -qxF -- "$_g" || continue
+    _gd=$(git -C "$_w" rev-parse --absolute-git-dir 2>/dev/null) || continue
+    if { printf '%s\n' "$_gd/logs/HEAD"; git -C "$_w" --no-optional-locks -c core.quotePath=false status --porcelain -uall 2>/dev/null | sed "s|^...|$_w/|; s|.* -> |$_w/|"; } |
+       while IFS= read -r _f; do [ -e "$_f" ] && find "$_f" -prune -mmin "-${SB_READY_QUIET:-90}"; done 2>/dev/null | grep -q .; then
+      printf '\001X %s\trun\ta session is on it in %s\n' "$_g" "$_w"
+    else
+      printf '\001X %s\tquiet\tbegun in %s, where nothing has changed for %s minutes\n' "$_g" "$_w" "${SB_READY_QUIET:-90}"
+    fi
+  done
+}
+# _sb_pending_names DONE: _sb_pending_gates in one pass, given the done record's view.
+_sb_pending_names() {
+  _sb_pn=$(sb_in_root "$(sb_roadmap_view)"); [ -f "$_sb_pn" ] || return 0
+  awk -v donef="$1" 'BEGIN { while ((getline l < donef) > 0) if (l ~ /^## /) done[substr(l, 4)] = 1 }
+    /^## Tooling fixes/ { s = 1; next } /^## / { s = 0 } s { next }
+    /^### / { g = substr($0, 5); if (!(g in done)) print g; next }
+    /^- [a-z0-9][a-z0-9-]*: / { g = substr($0, 3); sub(/:.*/, "", g); if (!(g in done)) print g }' "$_sb_pn"
+}
+# sb_ready_head: the rows on stdin as one line a person can read.
+sb_ready_head() {
+  awk -F '\t' '{ n[$4]++ } END {
+    printf "%d running, %d ready, %d waiting on gates, %d on the owner", n["running"], n["ready"], n["gate"], n["owner"]
+    if (n["question"]) printf ", %d on open questions that carry a recommendation", n["question"]
+    if (n["unclear"]) printf ", %d not saying what they wait for", n["unclear"]
+    if (n["held"]) printf ", %d held", n["held"]
+    print "" }'
+}
+# sb_ready_list: the rows on stdin in words, one gate a line, grouped by state, the held ones named
+# together.
+sb_ready_list() {
+  awk -F '\t' '
+    # A project is named by its last folder, or its whole path where two share one.
+    function name(   b) { if ($1 == ".") return $2; b = $1; sub(/.*\//, "", b); return (last[b] > 1 ? $1 : b) "/" $2 }
+    { r[NR] = $0; b = $1; sub(/.*\//, "", b); if (!($1 in seen)) { seen[$1] = 1; last[b]++ } }
+    END { for (i = 1; i <= NR; i++) { $0 = r[i]; one() }
+      m = split("running ready gate owner question unclear", k, " ")
+      for (i = 1; i <= m; i++) printf "%s", t[k[i]]
+      for (i = 1; i <= no; i++) printf "  held, %s: %s\n", o[i], h[o[i]] }
+    function one(   w) {
+      if ($4 == "held") { h[$5] = h[$5] (h[$5] == "" ? "" : ", ") name(); if (!($5 in s)) { s[$5] = 1; o[++no] = $5 }; return }
+      w = $4 == "gate" ? "waits on " $5 : $4 == "owner" || $4 == "question" ? "waits on the question " $5 : $4 == "unclear" ? $5 : $4 ($5 == "" ? "" : ", " $5)
+      if ($4 == "ready") w = "ready" ($3 == "line" ? ", one line" : ", written out") ($5 == "" ? "" : "; " $5)
+      t[$4] = t[$4] "  " name() ": " w "\n"
+    }'
+}
+# sb_later_order: this project's one-line gates in the order to take them: those ready, or whose
+# line does not say, in roadmap order; then those that wait on something. Held ones are left out.
+# As <gate>TAB<state>TAB<detail>. sb_later_pick: the first of them, and what was passed over for it,
+# as <gate>TAB<words>.
+sb_later_order() {
+  _sb_lo=$(cd "${SB_ROOT:-.}" && pwd -P); _sb_lt=$(git -C "$_sb_lo" rev-parse --show-toplevel 2>/dev/null) && _sb_lt=$(cd "$_sb_lt" && pwd -P) || _sb_lt=$_sb_lo
+  _sb_lo=${_sb_lo#"$_sb_lt"}; _sb_lo=${_sb_lo#/}
+  sb_ready_rows | awk -F '\t' -v p="${_sb_lo:-.}" '$1 != p || $3 != "line" || $4 == "held" { next }
+    $4 == "ready" || $4 == "unclear" { print $2 "\t" $4 "\t" $5; next }
+    { w[++n] = $2 "\t" $4 "\t" $5 } END { for (i = 1; i <= n; i++) print w[i] }'
+}
+sb_later_pick() {
+  _sb_lr=$(sb_later_order); [ -n "$_sb_lr" ] || return 0
+  _sb_lg=$(printf '%s\n' "$_sb_lr" | awk -F '\t' '{ print $1; exit }')
+  # Passed over: the lines that stand before it in the roadmap and wait on something.
+  _sb_ld=$(sb_in_root "$(sb_done_view)"); [ -f "$_sb_ld" ] || _sb_ld=/dev/null
+  # ENVIRON, not -v: some awks refuse a newline there.
+  _sb_pending_names "$_sb_ld" | R=$_sb_lr awk -F '\t' -v g="$_sb_lg" '
+    BEGIN { m = split(ENVIRON["R"], r, "\n"); for (i = 1; i <= m; i++) { split(r[i], x, "\t"); st[x[1]] = x[2]; d[x[1]] = x[3] } }
+    $0 == g { exit }
+    ($0 in st) { out = out (out == "" ? "" : "; ") $0 " (waits on " (st[$0] == "gate" ? "" : "the question ") d[$0] ")" }
+    END { print g "\t" (out == "" ? "" : "passed over: " out) }'
+}
+
 # A per-user, per-project scratch directory for markers and stamps. It lives in
 # the temp directory, never in the project, so nothing needs gitignoring and a
 # reboot only costs one re-run of the checks.
