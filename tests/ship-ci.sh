@@ -238,6 +238,19 @@ expect "a check proofs.head_checks names is waited for on the head itself" 1 "th
 runs completed success
 ct "$dp" HEAD
 expect "(and once it passes there, the head takes the earlier run)" 0 "check 0 passed on $(git -C "$dp" rev-parse --short=12 HEAD) itself"
+# 0.45.1: a head with no check at all and no open pull request for its branch is not waited for.
+rm -f "$WORK/gh.runs" "$WORK/gh.pr"
+(cd "$dp" && SB_CI_WAIT=600 SB_CI_POLL=1 SB_CI_START=0 "$SHELL_UNDER_TEST" "$S/ci-tested.sh") > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out")
+expect "no check on the head and no open pull request for its branch: it says so at once, not after the hour" 1 "no check has started on $(git -C "$dp" rev-parse --short=12 HEAD) after 0s, and its branch gate has no open pull request"
+printf '{"url":"https://github.com/o/r/pull/8","baseRefName":"main","state":"OPEN"}\n' > "$WORK/gh.pr"
+ct "$dp"
+expect "with its pull request open, the check is waited for as before" 1 "the check check 0 had not passed on"
+(cd "$dp" && SB_CI_WAIT=600 SB_CI_POLL=1 "$SHELL_UNDER_TEST" "$S/ci-tested.sh" --now HEAD) > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out")
+expect "--now reads once and never waits" 1 "the check check 0 had not passed on $(git -C "$dp" rev-parse --short=12 HEAD) after 0s"
+runs completed success
+(cd "$dp" && "$SHELL_UNDER_TEST" "$S/ci-tested.sh" --now) > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out")
+expect "(--now with the check passed takes the earlier run)" 0 "check 0 passed on"
+rm -f "$WORK/gh.pr"
 git -C "$dp" checkout -q -- .claude/serial-build.json
 ct "$p"
 expect "with no proofs.docs_only, it says no and changes nothing" 1 "sets no \"proofs.docs_only\""
