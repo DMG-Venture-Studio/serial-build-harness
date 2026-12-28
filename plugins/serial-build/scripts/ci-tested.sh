@@ -14,17 +14,21 @@
 #     a later docs commit is never missed);
 #   - no check on SHA itself has failed so far;
 #   - each check "proofs.head_checks" names (a cheap job such as a secrets scan) has passed on SHA
-#     itself, waited for within SB_CI_WAIT seconds (3600), polled every SB_CI_POLL (30).
+#     itself, waited for within SB_CI_WAIT seconds (3600), polled every SB_CI_POLL (30). When no
+#     check at all has started on SHA after SB_CI_START seconds (120) and its branch has no open
+#     pull request, none will (a CI that runs on pull requests and pushes to the default branch
+#     only): it says no then, rather than wait out the hour. --now never waits: it reads once.
 # Exit 0, printing why and a last line "ciline: <the done entry's CI words>". Exit 1, printing
 # why not: wait for the run on SHA as always. ship-gate.sh uses it before it waits, and a
 # project's merge step after the ship (the done entry, docs alone) can ask it the same question.
 #
-# Usage: ci-tested.sh [SHA]   (from the project root; needs gh logged in)
+# Usage: ci-tested.sh [--now] [SHA]   (from the project root; needs gh logged in)
 set -u
 SB_PLUGIN=$(cd "$(dirname "$0")/.." && pwd)
 . "$SB_PLUGIN/scripts/lib.sh"
 sb_load_config || { echo "ci-tested: no usable .claude/serial-build.json here" >&2; exit 1; }
 no() { echo "ci-tested: no: $*"; exit 1; }
+now=; [ "${1:-}" = --now ] && { now=1; shift; }
 sb_get "$SB_CFG" 'proofs.docs_only.#' >/dev/null 2>&1 || no "the project's config sets no \"proofs.docs_only\""
 sha=$(git -C "$SB_ROOT" rev-parse -q --verify "${1:-HEAD}^{commit}" 2>/dev/null) || no "${1:-HEAD} is not a commit"
 short() { git -C "$SB_ROOT" rev-parse --short=12 "$1"; }
@@ -66,7 +70,8 @@ hn=$(sb_count "$SB_CFG" proofs.head_checks 2>/dev/null) || hn=0
 said_head=
 if [ "${hn:-0}" -gt 0 ]; then
   names=$(i=0; while [ "$i" -lt "$hn" ]; do sb_get "$SB_CFG" "proofs.head_checks.$i"; i=$((i + 1)); done)
-  wait_s=${SB_CI_WAIT:-3600} poll=${SB_CI_POLL:-30} t0=$(date +%s)
+  wait_s=${SB_CI_WAIT:-3600} poll=${SB_CI_POLL:-30} start_s=${SB_CI_START:-120} t0=$(date +%s) pr_seen=
+  [ -z "$now" ] || wait_s=0 start_s=0
   while :; do
     ck=$(sb_ci_checks "$sha") || ck=
     left= failed=
@@ -77,6 +82,14 @@ if [ "${hn:-0}" -gt 0 ]; then
     done
     [ -z "$failed" ] || no "the check $failed failed on $(short "$sha") itself (proofs.head_checks)"
     [ -n "$left" ] || break
+    # No check at all on SHA, and no open pull request for its branch: nothing will start one.
+    if [ -z "$ck" ] && [ -z "$pr_seen" ] && [ $(( $(date +%s) - t0 )) -ge "$start_s" ]; then
+      br=$(git -C "$SB_ROOT" for-each-ref --format='%(refname:short)' --points-at "$sha" refs/heads 2>/dev/null | head -n 1)
+      [ -n "$br" ] || br=$(git -C "$SB_ROOT" symbolic-ref -q --short HEAD 2>/dev/null)
+      _ps=; [ -z "$br" ] || _ps=$("${SB_GH:-gh}" pr view "$br" --json state 2>/dev/null | sb_flatten | sb_get_stdin state 2>/dev/null)
+      [ "$_ps" = OPEN ] || no "no check has started on $(short "$sha") after ${start_s}s, and its branch${br:+ $br} has no open pull request, so the check $left may never run there (a CI that runs on pull requests and on pushes to the default branch only); open its pull request (ship-gate.sh opens one) and ask again"
+      pr_seen=1
+    fi
     [ $(( $(date +%s) - t0 )) -lt "$wait_s" ] || no "the check $left had not passed on $(short "$sha") after ${wait_s}s (proofs.head_checks)"
     sleep "$poll"
   done
