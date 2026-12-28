@@ -28,6 +28,10 @@ says exactly, and may take a few minutes when it re-checks the red lane's tests.
 where shipped gates are is unknown, say once how to fix it (`release.production` in
 `.claude/serial-build.json`).
 
+When the question is what is being built, what is next or what could start, run
+`sh "${CLAUDE_PLUGIN_ROOT}/scripts/status.sh" --ready --all` and quote its first line; never say
+that nothing is running without saying what each pending gate waits for.
+
 For a plain status, also run `sh "${CLAUDE_PLUGIN_ROOT}/scripts/time-report.sh"` (`--days N` for
 another period than the last 7 days, `--json` for the figures alone). It says where the drivers'
 time went: total driver time and tokens against the period before, time by kind of step, the

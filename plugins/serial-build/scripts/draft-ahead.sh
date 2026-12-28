@@ -184,14 +184,10 @@ slots() {
 }
 
 rv=$(sb_in_root "$(sb_roadmap_view)")
-# written: the written-out gates, in roadmap order; later: the one-line ones.
+# written: the written-out gates, in roadmap order; later: the one-line ones, in the
+# order to take them, those that wait on something last (lib.sh sb_later_order).
 written() { [ -f "$rv" ] && awk '/^## Tooling fixes/ { s = 1; next } /^## / { s = 0 } !s && /^### / { print substr($0, 5) }' "$rv"; }
-later() {
-  [ -f "$rv" ] && awk '/^## Tooling fixes/ { s = 1; next } /^## / { s = 0 } s { next }
-    { t = tolower($0); gsub(/^[ \t*]+/, "", t) }
-    t ~ /^later[ \t]*(\([^)]*\))?[ \t]*:/ { on = 1; next } /^#/ { on = 0 }
-    on && /^- [a-z0-9][a-z0-9-]*: / { sub(/^- /, ""); sub(/:.*/, ""); print }' "$rv"
-}
+later() { sb_later_order | cut -f 1; }
 # rank GATE DEPTH: how far GATE is from starting: 0 when every gate it depends on has shipped,
 # else one more than the farthest of those; a gate not written out yet is one away.
 rank() (

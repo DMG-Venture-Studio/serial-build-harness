@@ -7,6 +7,12 @@
 # gate-items.sh, so the answer is the same one the GitHub and Plane mirrors show.
 #
 #   status.sh [project root]
+#   status.sh --ready [--all] [project root]
+#     What could be worked on now, in a second or two: one line that counts the pending gates by
+#     state ("0 running, 6 ready, 9 waiting on gates, 4 on the owner"), then each gate, written out
+#     or one line of a Later list, with the one thing it waits for (lib.sh sb_ready_rows says how
+#     that is read and what counts as running). --all: every project of the repository, from
+#     anywhere in it. Read-only.
 #
 # Where a shipped gate is comes from "release.production" in .claude/serial-build.json: the git
 # ref production deploys from (origin/production when a promote command moves a production
@@ -15,7 +21,24 @@
 set -u
 SB_PLUGIN=$(cd "$(dirname "$0")/.." && pwd)
 . "$SB_PLUGIN/scripts/lib.sh"
+ready= all=
+while :; do case "${1:-}" in --ready) ready=1 ;; --all) all=1 ;; --*) echo "usage: status.sh [--ready [--all]] [project root]" >&2; exit 1 ;; *) break ;; esac; shift; done
 if [ -n "${1:-}" ]; then cd "$1" || exit 1; fi
+if [ -n "$ready" ]; then
+  if [ -n "$all" ]; then SB_ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || { echo "status: $(pwd) is not in a git work tree" >&2; exit 1; }
+  else sb_load_config || { printf 'status: not a serial-build project (no .claude/serial-build.json here).%s --all reads every project of the repository.\n' "$(sb_below_hint)" >&2; exit 1; }; fi
+  rows=$(sb_ready_rows run)
+  if [ -z "$all" ]; then
+    here=$(cd "$SB_ROOT" && git rev-parse --show-prefix 2>/dev/null); here=${here%/}
+    rows=$(printf '%s\n' "$rows" | awk -F '\t' -v p="${here:-.}" '$1 == p')
+  fi
+  if [ -z "$rows" ]; then echo "No gate is pending."; exit 0; fi
+  printf '%s\n' "$rows" | sb_ready_head
+  printf '%s\n' "$rows" | sb_ready_list
+  # A sandboxed shell cannot list other processes.
+  ps -axo args= >/dev/null 2>&1 || echo "  (this shell may not list processes, so a lane or driver running now may not be counted)"
+  exit 0
+fi
 sb_load_config || { printf 'status: not a serial-build project (no .claude/serial-build.json here).%s\n' "$(sb_below_hint)" >&2; exit 1; }
 cd "$SB_ROOT" || exit 1
 prod=$(sb_get "$SB_CFG" release.production 2>/dev/null) || prod=

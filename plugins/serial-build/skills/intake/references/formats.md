@@ -45,6 +45,11 @@ Later:
 The indented `Filed as:` line is optional and belongs to the bullet above it (see below). Intake
 writes a Later gate out in full, as above, before it is planned (class e).
 
+End each line with what it waits for, in a sentence of its own, since `status.sh --ready` and the
+next step are read from it: "It waits on `<gate>` and the open question `<slug>`.", or "It waits on
+nothing." Where only a part of it waits, say which part ("The emails wait on `<gate>`.") beside
+what the rest waits on. A line that says neither is listed as not saying, never as ready.
+
 ## An open question
 
 A `## <slug>` section in `docs/open.md`: the question, why it matters (what breaks or waits

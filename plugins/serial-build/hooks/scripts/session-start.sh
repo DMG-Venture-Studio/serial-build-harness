@@ -61,17 +61,17 @@ report() (
     fi
     printf 'serial-build: for the exact next step and whether the owner is needed, run: sh "%s/scripts/next-step.sh"\n' "$SB_PLUGIN"
   elif [ -f "$roadmap" ]; then
-    # Gates end where the tooling fixes begin, and a one-line gate is a bullet of
-    # a stage's "Later:" list: a tooling fix is written as the same kind of bullet.
+    # Gates end where the tooling fixes begin.
     gate=$(awk '/^## Tooling fixes/ { skip = 1; next } /^## / { skip = 0 } !skip && /^### / { print substr($0, 5); exit }' "$roadmap")
-    later=$(awk '/^## Tooling fixes/ { skip = 1; next } /^## / { skip = 0 } skip { next }
-      { t = tolower($0); gsub(/^[ \t*]+/, "", t) }
-      t ~ /^later[ \t]*(\([^)]*\))?[ \t]*:/ { on = 1; next } /^#/ { on = 0 }
-      on && /^- [a-z0-9][a-z0-9-]*: / { sub(/^- /, ""); sub(/:.*/, ""); print; exit }' "$roadmap")
+    # The first one-line gate that could start, not the first in the list (lib.sh sb_later_pick).
+    later= passed=
+    if [ -z "$gate" ]; then
+      later=$(sb_later_pick); passed=$(printf '%s' "$later" | awk -F '\t' '{ print $2; exit }'); later=${later%%"$(printf '\t')"*}
+    fi
     if [ -n "$gate" ]; then
       printf 'serial-build: no active plan. The next roadmap gate is %s; plan it with /serial-build:gate.\n' "$gate"
     elif [ -n "$later" ]; then
-      printf 'serial-build: no active plan, and no roadmap gate is written out. The next one-line gate is %s; write it out in full with /serial-build:intake, then plan it with /serial-build:gate.\n' "$later"
+      printf 'serial-build: no active plan, and no roadmap gate is written out. The next one-line gate is %s%s; write it out in full with /serial-build:intake, then plan it with /serial-build:gate.\n' "$later" "${passed:+ ($passed)}"
     fi
   fi
 
