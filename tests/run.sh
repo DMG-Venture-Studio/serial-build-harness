@@ -2125,6 +2125,34 @@ drive "$db" --until first-gate --budget 5 --max-steps 3
 expect "a blocking open question that carries a recommendation in docs/open.md is taken, and the build goes on" 1 "limit of 3 steps"
 check "the plan records it and no longer waits on it: the third session is the build" 'grep -q "^Taken: guest-name: \"no, refuse it, as the gate is written.\" Taken on its recommendation" "$db/docs/plan.md" && grep -qx "Blocking open questions: none (taken at approval: guest-name)" "$db/docs/plan.md" && sed -n 3p "$FAKE_LOG" | grep -q "unticked tasks"' "$(cat "$db/docs/plan.md")"
 script "$db" advance.sh --stop-order
+# 0.44.1: the blocking list as a drafting session writes it, as bullets or as a paragraph whose
+# later lines are not indented, is read to the blank line (lib.sh sb_blocking_items).
+bq_project() {
+  rm -rf "$1"; ns_project "$1"; : > "$FAKE_LOG"
+  printf '# Open questions\n\n## guest-name\n\nIs an empty name a guest?\n\n**Recommendation:** no, refuse it.\n\n## trim-name\n\nTrim spaces?\n\nRecommendation: yes.\n\n## pricing\n\nWhat does a seat cost?\n\nOwner only (spend): it is money. Recommendation: free.\n' > "$1/docs/open.md"; commit "$1" "three open questions"
+}
+# bq_plan LINE...: the plan, its "Blocking open questions:" line replaced by the lines given.
+bq_plan() { BQ=$(printf '%s\n' "$@") ns_plan | BQ=$(printf '%s\n' "$@") awk '/^Blocking open questions:/ { print ENVIRON["BQ"]; next } { print }'; printf '\nNew open questions: none\n'; }
+for form in bullets paragraph; do
+  bq="$WORK/bq-$form"; bq_project "$bq"
+  if [ "$form" = bullets ]; then export FAKE_PLAN="$(bq_plan 'Blocking open questions:' '- guest-name: greet an empty name? Recommendation: no.' '- trim-name: trim spaces?')"
+  else export FAKE_PLAN="$(bq_plan 'Blocking open questions: guest-name, whether an empty name is a guest;' 'trim-name, whether spaces are trimmed')"; fi
+  drive "$bq" --until first-gate --budget 5 --max-steps 3
+  expect "a blocking list written as $form, each with a recommendation in docs/open.md, is taken whole" 1 "limit of 3 steps"
+  check "both questions are taken, and the whole list is rewritten as none ($form)" 'grep -q "^Taken: guest-name: " "$bq/docs/plan.md" && grep -q "^Taken: trim-name: \"yes.\"" "$bq/docs/plan.md" && grep -qx "Blocking open questions: none (taken at approval: guest-name, trim-name)" "$bq/docs/plan.md" && ! grep -q "^- guest-name: greet\|^trim-name, whether" "$bq/docs/plan.md"' "$(sed -n 1,30p "$bq/docs/plan.md" 2>/dev/null)"
+  script "$bq" advance.sh --stop-order
+done
+bq="$WORK/bq-owner"; bq_project "$bq"
+export FAKE_PLAN="$(bq_plan 'Blocking open questions: guest-name, whether an empty name is a guest;' 'pricing, what a seat costs')"
+drive "$bq" --until first-gate --budget 5
+expect "an Owner only question on the unindented second line of the list is read, and stops for the owner" 2 "pricing: it is marked Owner only"
+check "(nothing was taken)" '! git -C "$bq" log --format=%s | grep -q "recommendations taken"'
+script "$bq" advance.sh --stop-order
+bq="$WORK/bq-new"; bq_project "$bq"
+export FAKE_PLAN="$(bq_plan 'Blocking open questions:' '- seat-colour: which colour a seat is? Recommendation: blue.')"
+drive "$bq" --until first-gate --budget 5
+check "a bullet that names no open question is refused at save, so the draft is never approved" '[ "$code" -ne 0 ] && [ ! -f "$bq/docs/plan.md" ] && printf "%s" "$out" | grep -q "seat-colour: it is not a question that is open"' "$out"
+script "$bq" advance.sh --stop-order
 unset FAKE_PLAN
 : > "$FAKE_LOG"
 echo "-- spend: the budget covers services and infrastructure, recorded before they are created"

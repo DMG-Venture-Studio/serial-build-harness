@@ -662,15 +662,14 @@ record_taken() {
   else _under="the project's setting autonomy.plans = reviewed, on $(sb_today)" _short="the project's setting autonomy.plans" _yours="the project's setting autonomy.plans"; fi
   _lines=$(printf '%s\n' "$take_rows" | awk -F '\t' -v d="$_under" '{ printf "Taken: %s: \"%s\" Taken on its recommendation under %s; not answered by the owner, who may overrule it through /serial-build:intake.\n", $3, $6, d }')
   _blocking=$(printf '%s\n' "$take_rows" | awk -F '\t' '$2 == "blocking" { printf "%s%s", (n++ ? ", " : ""), $3 }')
-  L=$_lines B=$_blocking awk '
+  # The whole list is replaced, every line of it (lib.sh sb_blocking_items: wrapped or bulleted).
+  _span=$(sb_blocking_items < "$_pf" | awk -F '\t' '$1 == "SPAN" { print $2 " " $3; exit }')
+  L=$_lines B=$_blocking awk -v a="${_span% *}" -v b="${_span#* }" '
     BEGIN { n = split(ENVIRON["L"], line, "\n") }
+    ENVIRON["B"] != "" && a != "" && FNR == a + 0 { print "Blocking open questions: none (taken at approval: " ENVIRON["B"] ")"; next }
+    ENVIRON["B"] != "" && a != "" && FNR > a + 0 && FNR <= b + 0 { next }
     /^## / { body = 1 }
     !put && /^# / { print; for (i = 1; i <= n; i++) if (line[i] != "") { print ""; print line[i] } put = 1; next }
-    !body && ENVIRON["B"] != "" {
-      if (skip && /^[ \t]+[^ \t]/) next
-      skip = 0; t = $0; gsub(/[*`]/, "", t); sub(/^[ \t]+/, "", t)
-      if (t ~ /^Blocking open questions:/) { print "Blocking open questions: none (taken at approval: " ENVIRON["B"] ")"; skip = 1; next }
-    }
     { print }' "$_pf" > "$_pf.sb-tmp" && mv "$_pf.sb-tmp" "$_pf"
   if git rev-parse -q --verify HEAD >/dev/null 2>&1; then
     git add -- "$_pf" && git commit -q -m "serial-build: recommendations taken at approval of $gate" -- "$_pf" \

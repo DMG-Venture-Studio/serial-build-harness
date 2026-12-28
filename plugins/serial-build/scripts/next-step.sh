@@ -421,23 +421,12 @@ if [ -f "$plan" ]; then
       "sh \"$SB_PLUGIN/scripts/next-step.sh\" answer \"<the owner's words, verbatim>\"" "${asked:-see the Ask first line in $plan}"
   fi
   # A blocking open question the plan names, still open: the build waits on the owner.
-  # The line reads "Blocking open questions: <slug, what it is>, <slug, ...> | none"
-  # and may wrap onto indented lines; each item's first word is its slug.
+  # The list reads "Blocking open questions: <slug, what it is>, <slug, ...> | none", or holds
+  # bullets ("- slug: ..."), read to the next blank line (lib.sh sb_blocking_items).
   if [ -f "$openv" ]; then
-    still=$(top | awk -v openf="$openv" '
+    still=$(top | sb_blocking_items | awk -F '\t' -v openf="$openv" '
       BEGIN { while ((getline l < openf) > 0) if (l ~ /^## /) open[substr(l, 4)] = 1 }
-      /^Blocking open questions:/ { v = $0; sub(/^Blocking open questions:[ \t]*/, "", v); on = 1; next }
-      on && /^[ \t]+[^ \t]/ { v = v " " $0; next }
-      on { on = 0 }
-      END {
-        first = v; sub(/^[ \t`*]+/, "", first)
-        if (tolower(first) ~ /^none([^a-z0-9-]|$)/) exit
-        n = split(v, item, /[,;]/)
-        for (i = 1; i <= n; i++) {
-          s = item[i]; sub(/^[ \t`*]+/, "", s)
-          if (match(s, /^[a-z0-9][a-z0-9-]*/)) { s = substr(s, 1, RLENGTH); if (s in open) printf "%s ", s }
-        }
-      }')
+      $1 == "ITEM" && ($3 in open) && !($3 in seen) { seen[$3] = 1; printf "%s ", $3 }')
     if [ -n "$still" ]; then
       say blocked yes "the plan names blocking open questions that are still open: ${still% }" \
         "answer each through /serial-build:intake, which records the decision and closes the question" \
