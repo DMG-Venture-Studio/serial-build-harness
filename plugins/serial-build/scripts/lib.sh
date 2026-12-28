@@ -1030,6 +1030,48 @@ sb_abs_path() {
   printf '%s%s\n' "$(cd "${_sb_ap:-/}" && pwd -P)" "$_sb_at"
 }
 
+# sb_blocking_items: reads a plan's top block (stdin) for its "Blocking open questions:" list, the
+# one reading next-step.sh, advance.sh, plan-draft.sh and sb_plan_questions share. The list runs
+# from that line to the next blank line, "## " heading, or unindented line that opens another
+# field ("Ask first:", "New open questions ...", "Demo by:"; not "Recommendation:"), however its
+# lines are indented. It is written inline ("slug, what it is; slug, ...") or as bullets
+# ("- slug: the question. Recommendation: ..."), or both. Rows, tab-separated:
+#   LIST                              the line is there
+#   NONE                              it says none (and holds no bullet)
+#   ITEM  inline|bullet  <slug or ->  <text>   an inline piece that starts with a slug, or a bullet
+#   SPAN  <first line>  <last line>   the lines the list takes, for a rewrite
+sb_blocking_items() {
+  LC_ALL=C awk '
+    function clean(s) { gsub(/[*`]/, "", s); gsub(/\t/, " ", s); sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
+    function flushb(   g) {
+      if (cur == "") return
+      g = "-"; if (match(cur, /^[a-z0-9][a-z0-9-]*/)) g = substr(cur, 1, RLENGTH)
+      printf "ITEM\tbullet\t%s\t%s\n", g, cur; nb++; cur = ""
+    }
+    function close_(   n, i, x, item) {
+      flushb(); on = 0
+      if (nb == 0 && tolower(inl) ~ /^none([^a-z0-9-]|$)/) print "NONE"
+      else if (tolower(inl) !~ /^none([^a-z0-9-]|$)/) {
+        n = split(inl, item, /[,;]/)
+        for (i = 1; i <= n; i++) { x = item[i]; sub(/^[ \t]+/, "", x); sub(/[ \t]+$/, "", x)
+          if (match(x, /^[a-z0-9][a-z0-9-]*/)) printf "ITEM\tinline\t%s\t%s\n", substr(x, 1, RLENGTH), x }
+      }
+      printf "SPAN\t%d\t%d\n", first, last
+    }
+    /^## / { if (on) close_(); body = 1 }
+    body { next }
+    { t = clean($0) }
+    on {
+      if (!NF) close_()
+      else if ($0 ~ /^[ \t]*[-+*][ \t]+/) { flushb(); cur = t; sub(/^[-+*][ \t]+/, "", cur); last = NR; next }
+      else if ($0 ~ /^[^ \t]/ && t ~ /^[A-Z][A-Za-z ]*:/ && tolower(t) !~ /^recommendation:/) close_()
+      else if (tolower(t) ~ /^(ask first|new open questions)/) close_()
+      else { if (cur != "") cur = cur " " t; else inl = inl " " t; last = NR; next }
+    }
+    !seen && t ~ /^Blocking open questions:/ { seen = 1; on = 1; first = NR; last = NR; inl = t; sub(/^[^:]*:[ \t]*/, "", inl); print "LIST"; next }
+    END { if (on) close_() }'
+}
+
 # sb_plan_questions [OPENFILE [GATE]]: the questions a plan or a plan draft (stdin) puts to the owner in
 # its top block, as tab-separated rows, so the script that decides whether a standing order may
 # approve a draft (next-step.sh) and the one that records what was taken (advance.sh) read them
@@ -1063,7 +1105,10 @@ sb_plan_questions() {
   _sb_pq_floor=; [ "$(_sb_auto floor_changes)" = agent ] && _sb_pq_floor=1
   # The owner reasons, one per line: a floor mark whose question names one still holds.
   _sb_pq_reasons=$(_n=$(_sb_auto 'owner_reasons.#') && _i=0 && while [ "$_i" -lt "${_n:-0}" ]; do _sb_auto "owner_reasons.$_i"; _i=$((_i + 1)); done)
-  SB_PQ_REASONS=$_sb_pq_reasons SB_PQ_OTHERS=$_sb_pq_others awk -v openf="${1:-}" -v oname="$(sb_open_file)" -v flooragent="$_sb_pq_floor" '
+  # The plan is read twice, once for its blocking list (sb_blocking_items), so it is kept.
+  _sb_pq_plan=$(cat)
+  _sb_pq_blk=$(printf '%s\n' "$_sb_pq_plan" | sb_blocking_items)
+  printf '%s\n' "$_sb_pq_plan" | SB_PQ_BLK=$_sb_pq_blk SB_PQ_REASONS=$_sb_pq_reasons SB_PQ_OTHERS=$_sb_pq_others awk -v openf="${1:-}" -v oname="$(sb_open_file)" -v flooragent="$_sb_pq_floor" '
     function asked(s) { s = tolower(s); gsub(/^[ \t*]+/, "", s); return s ~ /^ask first([:*]|$)/ }
     function clean(s) { gsub(/[*`]/, "", s); gsub(/\t/, " ", s); sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
     function isnone(v) { return tolower(v) ~ /^none([^a-z0-9-]|$)/ }
@@ -1139,9 +1184,6 @@ sb_plan_questions() {
     innew && /^[ \t]*[-+*][ \t]+/ { flush(); cur = $0; sub(/^[ \t]*[-+*][ \t]+/, "", cur); cur = clean(cur); if (isnone(cur)) { cur = ""; read = 1 } next }
     innew && /^[ \t]/ && cur != "" { cur = cur " " t; next }
     innew { flush(); innew = 0 }
-    inblk && /^[ \t]+[^ \t]/ { blk = blk " " t; next }
-    inblk { inblk = 0 }
-    t ~ /^Blocking open questions:/ { haveb = 1; blk = t; sub(/^[^:]*:[ \t]*/, "", blk); inblk = 1; next }
     t ~ /^New open questions/ {
       haven = 1
       if (t ~ /:/) newhead(t); else { inhead = 1; hv = t }
@@ -1151,15 +1193,20 @@ sb_plan_questions() {
     END {
       if (inhead) newhead(hv)
       flush()
+      # The blocking list, as sb_blocking_items read it. A bullet whose slug is no open question
+      # is a stop of its own: a question raised in this plan goes under "New open questions".
+      nbk = split(ENVIRON["SB_PQ_BLK"], bk, "\n"); haveb = 0; bnone = 0
+      for (i = 1; i <= nbk; i++) { split(bk[i], f, "\t"); if (f[1] == "LIST") haveb = 1; else if (f[1] == "NONE") bnone = 1 }
       if (haveb) {
         print "LIST\tblocking"
-        if (!isnone(blk)) {
-          n = split(blk, item, /[,;]/)
-          for (i = 1; i <= n; i++) {
-            x = item[i]; sub(/^[ \t]+/, "", x)
-            if (match(x, /^[a-z0-9][a-z0-9-]*/)) { x = substr(x, 1, RLENGTH); if (x in isopen) { found++; row("blocking", x, otext[x]) } }
+        if (!bnone) {
+          for (i = 1; i <= nbk; i++) {
+            if (split(bk[i], f, "\t") < 4 || f[1] != "ITEM") continue
+            x = f[3]
+            if (x in isopen) { if (!(x in done)) { done[x] = 1; found++; row("blocking", x, otext[x] (f[2] == "bullet" ? "\n\n" f[4] : "")) } }
+            else if (f[2] == "bullet") { bad++; printf "Q\tblocking\t%s\tstop\tit is not a question that is open in %s: answer it there, or raise it under New open questions\t-\n", x, oname }
           }
-          if (!found) print "Q\tblocking\t-\tstop\tit names no question that is open in " oname "\t-"
+          if (!found && !bad) print "Q\tblocking\t-\tstop\tit names no question that is open in " oname "\t-"
         }
       }
       if (haven) {

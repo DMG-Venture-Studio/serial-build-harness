@@ -167,6 +167,10 @@ case "$mode" in
     if sb_plan_questions < "$file" | grep -q "	the list says neither none nor a question that can be read	"; then
       refuse "$file has a \"New open questions\" list that says neither none nor a question that can be read: put each question on a bullet of its own (\"- slug: the question. Recommendation: ...\"), or write \"none\" after the heading's colon"
     fi
+    # So is a blocking list that names no open question, or a bullet under it that is none: the
+    # driver would stop for the owner on it (lib.sh sb_blocking_items reads it to the blank line).
+    _bq=$(sb_plan_questions "$(sb_open_view)" "$gate" < "$file" | awk -F '\t' '$1 == "Q" && $2 == "blocking" && $4 == "stop" && ($5 ~ /^it names no question that is open/ || $5 ~ /^it is not a question that is open/) { printf "%s%s: %s", (n++ ? "; " : ""), $3, $5 }')
+    [ -z "$_bq" ] || refuse "$file has a \"Blocking open questions\" list the driver cannot read: $_bq. Name each open question by its slug (inline, or one bullet each: \"- slug: ...\"), raise a new one under \"New open questions\", or write \"none\""
     base=$(base_of); [ -n "$base" ] || base=$(cut_of)
     [ "$file" = "$wt/$draftpath" ] || { mkdir -p "$(dirname "$wt/$draftpath")" && cp "$file" "$wt/$draftpath"; } || refuse "could not copy $file into the draft worktree"
     # --allow-empty: after a keep with no edit since, the file is committed already, and the save is
