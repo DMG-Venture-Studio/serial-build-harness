@@ -73,6 +73,15 @@ check "the lane is marked as on a worker, so its proofs run there and not throug
 check "a lane that stops keeps its commits on origin as serial-build/lane-g1" 'git -C "$p.git" rev-parse -q --verify refs/heads/serial-build/lane-g1 >/dev/null && printf "%s" "$out" | grep -q "kept there as serial-build/lane-g1" && grep -qx "fresh g1" "$LANE_LOG"' "$out"
 check "nothing of the lane is left in the worker's slot" '[ -z "$(find "$SLOTS" -name "sbl.*" 2>/dev/null)" ]' "$(find "$SLOTS" -maxdepth 3 2>/dev/null)"
 check "origin's main is untouched" '[ "$(git -C "$p.git" rev-parse main)" = "$(git -C "$p" rev-parse HEAD)" ]' ""
+# fleet sends no environment: what lanes.sh told the lane has to be in the script it sends.
+printf 'echo "admitted ${SB_ADMITTED_GATE:-none}: ${SB_ADMITTED_WHY:-}" >> "$LANE_LOG"\nexit 2\n' > "$WORK/admitlane"
+cat > "$WORK/bin/no-env" <<'EOF'
+#!/bin/sh
+unset SB_ADMITTED_GATE SB_ADMITTED_WHY; exec "$WORK_FLEET" "$@"
+EOF
+chmod +x "$WORK/bin/no-env"; export WORK_FLEET="$WORK/bin/fleet"
+(cd "$p" && SB_FLEET="$WORK/bin/no-env" SB_REMOTE_LANE_CMD="sh $WORK/admitlane" SB_ADMITTED_GATE=g1 SB_ADMITTED_WHY="one's 'turn'" "$SHELL_UNDER_TEST" "$S/lane-remote.sh" g1) > "$WORK/out" 2>&1; out=$(cat "$WORK/out")
+check "a lane the scheduler admitted to the active list is told so on the worker, with why" 'grep -qx "admitted g1: one.s .turn." "$LANE_LOG"' "$out $(cat "$LANE_LOG")"
 : > "$LANE_LOG"
 LANE_END=ship script "$p" lane-remote.sh g1
 check "the next remote run of the gate goes on from that branch, and once it ships the branch is deleted" '[ "$code" = 0 ] && grep -qx "resumed g1" "$LANE_LOG" && printf "%s" "$out" | grep -q "goes on from serial-build/lane-g1" && ! git -C "$p.git" rev-parse -q --verify refs/heads/serial-build/lane-g1 >/dev/null && [ "$(git -C "$p.git" show main:work-g1.txt | grep -c step)" = 2 ]' "$out $(cat "$LANE_LOG")"

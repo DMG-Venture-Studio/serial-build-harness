@@ -691,11 +691,15 @@ sb_active_max() {
 #                                   place is free; with none free, only those every active gate is
 #                                   stuck behind, or the list would never move
 #   open <gate>                     the written-out gate to take next: the first that waits on no gate
+# SB_ACTIVE_TAKEN: one-line gates, space-separated, that a lane holds (lanes.sh): written out in a
+# clone, or about to be, while origin still has one line. Each takes a place like a written-out gate,
+# and is printed as "lane <gate>" (a held stage's is neither).
 sb_active_list() {
   _sb_an=$(sb_active_max) || return 0
   _sb_al=; ! sb_lanes_on || _sb_al=1
   sb_ready_rows waits | PLANS=$(sb_plans) awk -F '\t' -v p="$(_sb_here)" -v max="$_sb_an" -v lanes="$_sb_al" '
-    BEGIN { m = split(ENVIRON["PLANS"], x, "\n"); for (i = 1; i <= m; i++) plan[x[i]] = 1 }
+    BEGIN { m = split(ENVIRON["PLANS"], x, "\n"); for (i = 1; i <= m; i++) plan[x[i]] = 1
+      m = split(ENVIRON["SB_ACTIVE_TAKEN"], x, " "); for (i = 1; i <= m; i++) taken[x[i]] = 1 }
     $1 != p { next }
     { ord[++k] = $2; form[$2] = $3; st[$2] = $4; said[$2] = $5; held[$2] = ($6 == 1 || $4 == "held"); on[$2] = $7 }
     function why(g) {
@@ -712,6 +716,7 @@ sb_active_list() {
       for (i = 1; i <= k; i++) {
         g = ord[i]
         if (held[g]) continue
+        if (form[g] == "line" && (g in taken)) { act[g] = 1; a++; lane[g] = 1; continue }
         if (form[g] == "full") { act[g] = 1; a++; if (first == "") first = g; if (open == "" && st[g] != "gate") open = g; continue }
         b++
         # A line that says nothing of what it waits for is taken as before (sb_later_order).
@@ -722,12 +727,13 @@ sb_active_list() {
       for (i = 1; i <= k; i++) if (ord[i] in pick) printf "pick\t%s\t%d\n", ord[i], n[ord[i]]
       if (open == "") open = first
       if (open != "") printf "open\t%s\n", open
+      for (i = 1; i <= k; i++) if (ord[i] in lane) printf "lane\t%s\n", ord[i]
       # Stuck: every active gate waits, itself or through other active gates, on a backlog gate.
       # Without lanes a gate already planned is built whatever it names.
       if (a && !free) {
         do { more = 0
           for (g in act) {
-            if ((g in stuck) || (!lanes && (g in plan))) continue
+            if ((g in stuck) || (g in lane) || (!lanes && (g in plan))) continue
             m = split(on[g], x, ", ")
             for (j = 1; j <= m; j++) if (form[x[j]] == "line" || (x[j] in stuck)) { stuck[g] = 1; more = 1; break }
           }

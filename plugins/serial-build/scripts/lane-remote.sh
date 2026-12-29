@@ -86,6 +86,8 @@ args=; for a in "$@"; do args="$args $(q "$a")"; done
   printf 'ORIGIN=%s PREFIX=%s GATE=%s\n' "$(q "$origin")" "$(q "$prefix")" "$(q "$gate")"
   printf 'set --%s\n' "$args"
   # fleet sends no environment: what the worker must have is written here.
+  # lanes.sh admitted this gate to the active list ("roadmap.active").
+  [ "${SB_ADMITTED_GATE:-}" != "$gate" ] || printf 'SB_ADMITTED_GATE=%s SB_ADMITTED_WHY=%s; export SB_ADMITTED_GATE SB_ADMITTED_WHY\n' "$(q "$gate")" "$(q "${SB_ADMITTED_WHY:-}")"
   [ -z "${SB_REMOTE_LANE_CMD:-}" ] || printf 'SB_REMOTE_LANE_CMD=%s; export SB_REMOTE_LANE_CMD\n' "$(q "$SB_REMOTE_LANE_CMD")"
   cat <<'EOF'
 # The lane's status goes out as the last line, and the script exits 0, so fleet releases the

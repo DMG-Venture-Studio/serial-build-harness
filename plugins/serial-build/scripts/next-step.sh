@@ -722,7 +722,7 @@ if [ -n "$alist" ] && [ -z "$own" ]; then
     say intake no "$gate joins the active list from the backlog: $join" \
       "/serial-build:intake Write out the next one-line roadmap gate, $gate, in full, with every section. It joins the active list (\"roadmap.active\") because $join: say so in the commit message."
   fi
-elif [ -n "$alist" ] && [ -n "$later" ] && [ "$(printf '%s\n' "$alist" | sb_active_get free)" = 0 ] \
+elif [ -n "$alist" ] && [ -n "$later" ] && [ "${SB_ADMITTED_GATE:-}" != "$own" ] && [ "$(printf '%s\n' "$alist" | sb_active_get free)" = 0 ] \
     && ! printf '%s\n' "$alist" | awk -F '\t' -v g="$own" '$1 == "write" && $2 == g { f = 1 } END { exit !f }'; then
   say waits no "the active list is full ($(printf '%s\n' "$alist" | sb_active_get active) of $(printf '%s\n' "$alist" | sb_active_get max)), so $own is not written out of the backlog until a gate ships" \
     "nothing to run for $own until then; if the owner asks for this gate now, /serial-build:intake writes it out over the limit"
@@ -810,7 +810,19 @@ if [ -n "$first" ]; then
 fi
 if [ -n "$later" ]; then
   gate=$later
-  [ -z "$own" ] || say intake no "$later, the gate this checkout works on (SB_GATE), is one line of a Later list, and a one-line gate is not plannable" "/serial-build:intake Write out the one-line roadmap gate $later in full, with every section."
+  if [ -n "$own" ]; then
+    joins=
+    if [ -n "$alist" ]; then
+      # Why it joins: as lanes.sh said when it admitted this lane (this clone may count otherwise
+      # by now), else as this checkout's list has it.
+      if [ "${SB_ADMITTED_GATE:-}" = "$own" ]; then why=${SB_ADMITTED_WHY:-}
+      else why=$(printf '%s\n' "$alist" | awk -F '\t' -v g="$own" '$1 == "write" && $2 == g { print $3; exit }'); fi
+      [ -z "$why" ] || joins=" It joins the active list (\"roadmap.active\") because $why: say so in the commit message."
+      # Two lanes writing two gates out merge only while neither edits the index's lines.
+      ! sb_lanes_on || joins="$joins Leave its line in the roadmap's index as it is (only an indented Filed as: line under it moves into the gate's file), so that gates written out in two lanes merge."
+    fi
+    say intake no "$later, the gate this checkout works on (SB_GATE), is one line of a Later list, and a one-line gate is not plannable" "/serial-build:intake Write out the one-line roadmap gate $later in full, with every section.$joins"
+  fi
   say intake no "no roadmap gate is written out; the next one-line gate is $later${passed:+ ($passed)}" "/serial-build:intake Write out the next one-line roadmap gate, $later, in full, with every section."
 fi
 fixes=$(awk '/^## Tooling fixes/ { on = 1; next } on && /^## / { on = 0 } on && /^- / { n++ } END { print n + 0 }' "$roadmapv")
