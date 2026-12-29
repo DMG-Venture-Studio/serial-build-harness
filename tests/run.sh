@@ -1804,9 +1804,35 @@ echo "-- advance: what a step used, its model, its MCP servers, its Bash timeout
 dvu="$WORK/dvu"; ns_project "$dvu"; ns_plan > "$dvu/docs/plan.md"; commit "$dvu" "Plan: first-gate"
 FJ='{"type":"result","result":"Ticked nothing.","num_turns":7,"duration_ms":125000,"usage":{"input_tokens":3},"modelUsage":{"claude-opus-5-5":{"inputTokens":3,"outputTokens":40,"cacheReadInputTokens":9000,"cacheCreationInputTokens":500},"claude-haiku-5-5":{"inputTokens":1,"outputTokens":2,"cacheReadInputTokens":30,"cacheCreationInputTokens":4}}}'
 (cd "$dvu" && FAKE_MODE=idle FAKE_JSON=$FJ SB_CLAUDE="$WORK/fakeclaude" "$SHELL_UNDER_TEST" "$S/advance.sh" --max-steps 1) > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out"); err=
-check "each step's session is asked for its result as JSON, and one line says what it used, by model, subagents included" 'grep -qx json "$FAKE_LOG.fmt" && printf "%s" "$out" | grep -q "^advance: the build session for first-gate used 7 turns over 2 min; tokens by model (uncached in / cache write / cache read / out): claude-opus-5-5 3 / 500 / 9000 / 40; claude-haiku-5-5 1 / 4 / 30 / 2\."' "$out"
-ul=$(find "$TMPDIR" -name usage.tsv -exec grep -l "	first-gate	build	" {} + | head -n 1); slog=$(find "$TMPDIR" -path '*/advance/*-build.log' -exec grep -lx "Ticked nothing." {} + | head -n 1)
-check "(the reply is in the step's log as text, and usage.tsv has one row per model, with no cost)" 'grep -qx "Ticked nothing." "$slog" && [ "$(grep -c "	first-gate	build	" "$ul")" -eq 2 ] && grep -q "	first-gate	build	claude-opus-5-5	7	125	3	500	9000	40	$(sed -n "s/^[[:space:]]*\"version\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" "$P/.claude-plugin/plugin.json" | head -n 1)$" "$ul"' "$(cat "$slog" "$ul" 2>&1)"
+check "each step's session is asked for its result as JSON, and one line says what it used, by model, subagents included" 'grep -qx json "$FAKE_LOG.fmt" && printf "%s" "$out" | grep -q "^advance: the build session for first-gate used 7 turns over 0 min; tokens by model (uncached in / cache write / cache read / out): claude-opus-5-5 3 / 500 / 9000 / 40; claude-haiku-5-5 1 / 4 / 30 / 2\."' "$out"
+ul=$(find "$TMPDIR" -name usage.tsv -exec grep -l "	first-gate	build	claude-opus-5-5	" {} + | head -n 1); slog=$(find "$TMPDIR" -path '*/advance/*-build.log' -exec grep -lx "Ticked nothing." {} + | head -n 1)
+check "(the reply is in the step's log as text, and usage.tsv has one row per model, with no cost)" 'grep -qx "Ticked nothing." "$slog" && [ "$(grep -c "	first-gate	build	" "$ul")" -eq 2 ] && grep -q "	first-gate	build	claude-opus-5-5	7	[0-9]	3	500	9000	40	$(sed -n "s/^[[:space:]]*\"version\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" "$P/.claude-plugin/plugin.json" | head -n 1)$" "$ul"' "$(cat "$slog" "$ul" 2>&1)"
+# A step's time is the driver's clock, not the session's own figure. A stand-in that sleeps, says
+# what CLOCK_OUT holds, and may find the driver's clock set back until it runs (a long step,
+# without the wait); each run has
+# its own temp folder, so its usage.tsv holds that step alone.
+mkdir -p "$WORK/clockbin"
+printf '#!/bin/sh\nsleep "${CLOCK_SLEEP:-0}"\nrm -f "$CLOCK_BACK"\nprintf "%%s\\n" "$CLOCK_OUT"\n' > "$WORK/clockclaude"
+printf '#!/bin/sh\n[ "$*" = +%%s ] && [ -f "${CLOCK_BACK:-}" ] && { echo $(($(/bin/date +%%s) - $(cat "$CLOCK_BACK"))); exit 0; }\nexec /bin/date "$@"\n' > "$WORK/clockbin/date"
+chmod +x "$WORK/clockclaude" "$WORK/clockbin/date"
+# clock NAME OUTPUT [SLEEP [BACK]]: one build step in a fresh project.
+clock() {
+  ck="$WORK/$1"; ns_project "$ck"; ns_plan > "$ck/docs/plan.md"; commit "$ck" "Plan: first-gate"; mkdir -p "$ck.tmp"
+  [ -z "${4:-}" ] || echo "$4" > "$ck.back"
+  (cd "$ck" && TMPDIR="$ck.tmp" PATH="$WORK/clockbin:$PATH" CLOCK_BACK="$ck.back" CLOCK_OUT=$2 CLOCK_SLEEP=${3:-0} SB_CLAUDE="$WORK/clockclaude" "$SHELL_UNDER_TEST" "$S/advance.sh" --max-steps 1) > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out"); err=
+  rows=$(cat "$ck.tmp"/serial-build-*/*/advance/usage.tsv 2>/dev/null)
+}
+# secs_in LOW HIGH: usage.tsv has one row, and its seconds column lies between them.
+secs_in() { printf '%s\n' "$rows" | awk -F '\t' -v l="$1" -v h="$2" '$7 >= l && $7 <= h { ok = 1 } END { exit !(ok && NR == 1) }'; }
+clock ck1 '{"type":"result","result":"x","num_turns":2,"duration_ms":10,"usage":{"input_tokens":3}}' 2
+check "a step records its wall time, not the shorter time the session reports" 'secs_in 2 30' "$rows"
+check "(under a minute apart, the line does not add the session's own figure)" 'printf "%s" "$out" | grep -q "used 2 turns over 0 min; tokens"' "$out"
+clock ck2 '{"type":"result","result":"x","num_turns":2,"duration_ms":120000,"usage":{"input_tokens":3}}' 0 3600
+check "over a minute apart, the line gives the wall minutes and the session's own" 'secs_in 3600 3630 && printf "%s" "$out" | grep -q "used 2 turns over 60 min (the session itself reported 2 min); tokens"' "$out$rows"
+clock ck3 'the session was killed' 1
+check "a session with no result line still leaves one row: model -, no turns or tokens, its time" 'secs_in 1 30 && printf "%s\n" "$rows" | awk -F "\t" "NF == 12 && \$5 == \"-\" && \$6 == 0 && \$8 + \$9 + \$10 + \$11 == 0 { ok = 1 } END { exit !ok }"' "$rows"
+(cd "$ck" && TMPDIR="$ck.tmp" "$SHELL_UNDER_TEST" "$S/time-report.sh") > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out"); err=
+check "(and the time report counts it as a step with no tokens)" 'printf "%s" "$out" | grep -q "over 1 step(s) and 0 turns, 0 tokens"' "$out"
 check "the session's Bash commands may run in the foreground for an hour, two hours less ten minutes at most, under the step limit" 'grep -qx "BASH_DEFAULT_TIMEOUT_MS=3600000" "$FAKE_LOG.env" && grep -qx "BASH_MAX_TIMEOUT_MS=6600000" "$FAKE_LOG.env"' "$(cat "$FAKE_LOG.env")"
 check "and the build is told its time limit, so it commits as it goes" 'grep -q "This session is stopped after 120 minutes" "$FAKE_LOG"' "$(cat "$FAKE_LOG")"
 check "with no driver keys, no model, MCP or tests flag is added" '! grep -q -- "--model\|--mcp-config\|test-touched" "$FAKE_LOG"' "$(cat "$FAKE_LOG")"

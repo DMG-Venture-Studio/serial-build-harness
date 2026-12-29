@@ -201,7 +201,8 @@
 #
 # Each session runs with --output-format json: its reply goes into its log as text, and one line
 # says what it used (turns, minutes, tokens by model, subagents included), also appended to
-# usage.tsv beside the logs. That measures; it is never a cost, and nothing counts or caps it.
+# usage.tsv beside the logs. The minutes and seconds there are the step's wall time, by the
+# driver's clock. That measures; it is never a cost, and nothing counts or caps it.
 # A stop for the owner is written to stops.tsv there too. When the run stops for the owner or with
 # nothing left, it prints time-report.sh's one-paragraph summary of the last 7 days (where the
 # drivers' time went), at most once a day for this checkout.
@@ -727,6 +728,9 @@ run_step() {
   log="$logs/$stamp-$n-$step.log"
   printf 'advance: serial-build %s, step %s (%s) for %s\n' "$plugin_version" "$n" "$step" "$gate" > "$log"
   _model=$(step_model) _mcp=$(step_mcp)
+  # The step's time is taken by this clock: a session resumed by its background work reports only
+  # the last stretch of it as its duration.
+  _start=$(date +%s)
   # shellcheck disable=SC2086
   # The session knows its step and gate (SB_STEP, SB_GATE), so a project's own write guard can
   # tell a build from an acceptance. claude -p stops a session's background tasks 10 minutes after
@@ -752,22 +756,28 @@ run_step() {
     done
   fi
   wait "$_pid"; _rc=$?
-  usage_line
+  _wall=$(($(date +%s) - _start))
+  usage_line "$_wall"
   return $_rc
 }
-# usage_line: the session printed its result as JSON (--output-format json): its reply goes into
-# the log as text, as before, and one line says what the step used: turns, minutes, and tokens by
-# model (uncached input, cache writes, cache reads, output), subagents included. That line is
+# usage_line SECONDS: the step took SECONDS of wall time. The session printed its result as JSON
+# (--output-format json): its reply goes into the log as text, as before, and one line says what the step used: turns, minutes (and the
+# session's own figure, when it is over a minute short of them), and tokens by model (uncached
+# input, cache writes, cache reads, output), subagents included. That line is
 # printed, added to the log, and appended to usage.tsv beside the logs. It measures, for tuning
 # steps and models against the usage limit; it is no cost, and nothing counts, caps or stops on it.
-# Output that is not such a result goes into the log as it is.
+# Output that is not such a result goes into the log as it is. Every session leaves at least one
+# row, so its time is not lost: with no result (stopped, killed, crashed) or no tokens in it, the
+# model is "-" and the tokens are zero.
 usage_line() {
+  _turns=0 _rows=
   _last=$(sed -n '$p' "$log.out" 2>/dev/null)
   if [ -n "$_last" ] && _flat=$(printf '%s\n' "$_last" | sb_flatten 2>/dev/null) && [ "$(sb_get "$_flat" type 2>/dev/null)" = result ]; then
     sed '$d' "$log.out" >> "$log"
     { sb_get "$_flat" result; echo; } >> "$log" 2>/dev/null
     _turns=$(sb_get "$_flat" num_turns 2>/dev/null) || _turns=0
-    _ms=$(sb_get "$_flat" duration_ms 2>/dev/null) || _ms=0
+    _ms=$(sb_get "$_flat" duration_ms 2>/dev/null) || _ms=
+    _own=$(awk -v w="$1" -v ms="$_ms" 'BEGIN { if (ms != "" && w - ms / 1000 > 60) printf " (the session itself reported %d min)", (ms + 30000) / 60000 }')
     # One row per model: <model> <in> <cache write> <cache read> <out>; modelUsage includes
     # subagents, the top-level usage only the main loop, so it is the fallback.
     _rows=$(printf '%s\n' "$_flat" | awk -F '\t' '
@@ -777,13 +787,13 @@ usage_line() {
       END { if (n) for (i = 1; i <= n; i++) { m = at[i]; printf "%s %d %d %d %d\n", m, v[m, "inputTokens"], v[m, "cacheCreationInputTokens"], v[m, "cacheReadInputTokens"], v[m, "outputTokens"] }
             else if (hu) printf "- %d %d %d %d\n", u["input_tokens"], u["cache_creation_input_tokens"], u["cache_read_input_tokens"], u["output_tokens"] }')
     _words=$(printf '%s\n' "$_rows" | awk 'NF == 5 { printf "%s%s %s / %s / %s / %s", (n++ ? "; " : ""), $1, $2, $3, $4, $5 }')
-    printf 'advance: the %s session for %s used %s turns over %s min; tokens by model (uncached in / cache write / cache read / out): %s. It measures use; nothing counts or caps it.\n' \
-      "$step" "$gate" "$_turns" "$(( (${_ms:-0} + 30000) / 60000 ))" "${_words:-none reported}" | tee -a "$log"
-    printf '%s\n' "$_rows" | awk -v e="$(date +%s)" -v d="$(sb_today)" -v g="$gate" -v s="$step" -v t="$_turns" -v ms="$_ms" \
-      -v pv="$plugin_version" 'NF == 5 { printf "%s\t%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\t%s\t%s\t%s\n", e, d, g, s, $1, t, ms / 1000, $2, $3, $4, $5, pv }' >> "$logs/usage.tsv"
+    printf 'advance: the %s session for %s used %s turns over %s min%s; tokens by model (uncached in / cache write / cache read / out): %s. It measures use; nothing counts or caps it.\n' \
+      "$step" "$gate" "$_turns" "$(( ($1 + 30) / 60 ))" "$_own" "${_words:-none reported}" | tee -a "$log"
   else
     cat "$log.out" >> "$log" 2>/dev/null
   fi
+  printf '%s\n' "${_rows:-- 0 0 0 0}" | awk -v e="$(date +%s)" -v d="$(sb_today)" -v g="$gate" -v s="$step" -v t="$_turns" -v sec="$1" \
+    -v pv="$plugin_version" 'NF == 5 { printf "%s\t%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\t%s\t%s\t%s\n", e, d, g, s, $1, t, sec, $2, $3, $4, $5, pv }' >> "$logs/usage.tsv"
   rm -f "$log.out"
 }
 # touched_words: the build prompt's sentence on tests, where the project names a command that runs

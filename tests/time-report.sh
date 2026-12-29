@@ -111,9 +111,17 @@ check "(the same stop, the driver started again with nothing done between, count
 # claude -p --output-format json prints it (tests/run.sh's fake, cut to what this needs).
 cat > "$WORK/fakeclaude" <<'EOF'
 #!/bin/sh
+rm -f "$CLOCK_BACK"
 printf '%s\n' "$FAKE_JSON"
 EOF
-chmod +x "$WORK/fakeclaude"
+# The driver times the step by its own clock: here 40 minutes back until the session runs.
+mkdir -p "$WORK/clockbin"
+cat > "$WORK/clockbin/date" <<'EOF'
+#!/bin/sh
+[ "$*" = +%s ] && [ -f "${CLOCK_BACK:-}" ] && { echo $(($(/bin/date +%s) - 2400)); exit 0; }
+exec /bin/date "$@"
+EOF
+chmod +x "$WORK/fakeclaude" "$WORK/clockbin/date"
 e="$WORK/end"; ns_project "$e"
 cat > "$e/docs/plan.md" <<'EOF'
 # first-gate
@@ -133,7 +141,8 @@ Blocking open questions: none
 EOF
 commit "$e" "Plan: first-gate"
 FJ='{"type":"result","result":"Did a little.","num_turns":7,"duration_ms":2400000,"usage":{"input_tokens":3},"modelUsage":{"claude-opus-5-5":{"inputTokens":3,"outputTokens":40,"cacheReadInputTokens":9000,"cacheCreationInputTokens":500}}}'
-(cd "$e" && FAKE_JSON=$FJ SB_CLAUDE="$WORK/fakeclaude" "$SHELL_UNDER_TEST" "$S/advance.sh" --max-steps 1) > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out")
+: > "$WORK/clock-back"
+(cd "$e" && PATH="$WORK/clockbin:$PATH" CLOCK_BACK="$WORK/clock-back" FAKE_JSON=$FJ SB_CLAUDE="$WORK/fakeclaude" "$SHELL_UNDER_TEST" "$S/advance.sh" --max-steps 1) > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out")
 expect "a driver stopped at its step limit (exit 1) runs its step" 1 "the build session for first-gate used 7 turns over 40 min"
 check "(and prints no summary: it stopped for neither the owner nor an empty roadmap)" '! printf "%s" "$out" | grep -q "Where the drivers"' "$out"
 script "$e" time-report.sh
