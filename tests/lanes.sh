@@ -398,6 +398,14 @@ gone=$(date +%s); touch "$GO"; wait "$ka"; wait "$kb"
 check "once that lane ends, the waiting run starts its own, and none before" 'grep -q "^lanes: started " "$WORK/kb.out" && [ "$(sed 1d "$LANE_LOG" | grep -c .)" -ge 1 ] && [ "$(sed 1d "$LANE_LOG" | awk -v t="$gone" "\$2 < t" | grep -c .)" = 0 ]' "$(cat "$WORK/kb.out" "$LANE_LOG")"
 check "an ended lane counts for nothing: its entry is gone" '[ -z "$(find "$TMPDIR/serial-build-$(id -u)/lanes-live" -type f 2>/dev/null)" ]' "$(find "$TMPDIR/serial-build-$(id -u)/lanes-live" -type f 2>&1)"
 rm -f "$GO"
+# The other run is in the middle of a git command on the clone they share: git's lock is held.
+: > "$SB_LANES/.ledger/.git/index.lock"; (sleep 2; rm -f "$SB_LANES/.ledger/.git/index.lock") &
+script "$k" lanes.sh --dry-run --max 1
+check "a run that finds the shared clone locked by another run waits for it, and does not give up" '[ "$code" = 0 ] && printf "%s" "$out" | grep -q "would start reads"' "$out"
+wait $!
+mv "$k.git" "$k.gone"; script "$k" lanes.sh --dry-run --max 1
+expect "an origin that is out of reach is still refused" 1 "could not be fetched"
+mv "$k.gone" "$k.git"
 
 echo "-- lanes.sh --all: every project of a repository, as one run"
 m="$WORK/m"; mkdir -p "$m" && (cd "$m" && git init -q -b main)

@@ -404,7 +404,7 @@ fi
 # How many proof commands run-proofs.sh runs at once: "proofs.jobs", "auto" or a whole number.
 if printf '%s\n' "$cfg" | grep -q '^proofs'; then
   for k in $(printf '%s\n' "$cfg" | sed -n 's/^proofs\.\([A-Za-z_]*\).*/\1/p' | sort -u); do
-    case "$k" in jobs|alone|runner|local|rerun|source|docs_only|head_checks) ;; *) err "\"proofs\" has an unknown key \"$k\" (jobs, alone, runner, local, rerun, source, docs_only, head_checks)" ;; esac
+    case "$k" in jobs|alone|runner|local|rerun|source|docs_only|head_checks|ci_tests) ;; *) err "\"proofs\" has an unknown key \"$k\" (jobs, alone, runner, local, rerun, source, docs_only, head_checks, ci_tests)" ;; esac
   done
   _prn=$(sb_get "$cfg" proofs.runner 2>/dev/null) || _prn=
   if printf '%s\n' "$cfg" | grep -q '^proofs\.runner' && [ -z "$_prn" ]; then err "\"proofs.runner\" is empty: a command each proof is handed to, such as \"fleet exec -q --\""; fi
@@ -428,6 +428,18 @@ if printf '%s\n' "$cfg" | grep -q '^proofs'; then
   if [ -n "$_phc" ]; then
     [ -n "$_pdo" ] || warn "\"proofs.head_checks\" is read only with \"proofs.docs_only\", which this config does not set"
     say "proofs.head_checks: on a docs-only head these checks must still pass on the head itself: $(printf '%s\n' "$_phc" | sed 's/.*/"&"/' | tr '\n' ' ' | sed 's/ $//')"
+  fi
+  # Which CI job and step run which tests, so a red finding's test is not run again at the ship.
+  if printf '%s\n' "$cfg" | grep -q '^proofs\.ci_tests'; then
+    _pcn=$(sb_count "$cfg" proofs.ci_tests)
+    [ "$_pcn" -gt 0 ] || err "\"proofs.ci_tests\" is not a list of {\"paths\", \"workflow\", \"job\", \"step\"} objects"
+    [ "$_pso" = ci ] || warn "\"proofs.ci_tests\" is read only under \"proofs.source\": \"ci\", which this config does not set"
+    [ -n "$(sb_get "$cfg" red.test_command 2>/dev/null)" ] || warn "\"proofs.ci_tests\" spares only a finding whose command is \"red.test_command\" on its test file, which this config does not set"
+    _k=0; while [ "$_k" -lt "$_pcn" ]; do
+      [ "$(sb_count "$cfg" "proofs.ci_tests.$_k.paths")" -gt 0 ] || err "proofs.ci_tests[$_k] has no \"paths\": the test files the step runs, as patterns from the project root"
+      for _f in workflow job step; do [ -n "$(sb_get "$cfg" "proofs.ci_tests.$_k.$_f" 2>/dev/null)" ] || err "proofs.ci_tests[$_k] has no \"$_f\" (its name as GitHub shows it)"; done
+      _k=$((_k + 1)); done
+    say "proofs.ci_tests: a red finding whose recorded test one of these $_pcn job(s) ran on the exact head commit, all of it green, is not run again at the ship (red-status.sh); each step must really run every test its paths cover"
   fi
   _prr=$(sb_get "$cfg" proofs.rerun 2>/dev/null) || _prr=
   if printf '%s\n' "$cfg" | grep -q '^proofs\.rerun'; then

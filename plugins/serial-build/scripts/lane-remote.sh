@@ -86,7 +86,7 @@ args=; for a in "$@"; do args="$args $(q "$a")"; done
   printf 'ORIGIN=%s PREFIX=%s GATE=%s\n' "$(q "$origin")" "$(q "$prefix")" "$(q "$gate")"
   printf 'set --%s\n' "$args"
   # fleet sends no environment: what the worker must have is written here.
-  # lanes.sh admitted this gate to the active list ("roadmap.active").
+  # SB_ADMITTED_*: lanes.sh admitted this gate to the active list ("roadmap.active").
   [ "${SB_ADMITTED_GATE:-}" != "$gate" ] || printf 'SB_ADMITTED_GATE=%s SB_ADMITTED_WHY=%s; export SB_ADMITTED_GATE SB_ADMITTED_WHY\n' "$(q "$gate")" "$(q "${SB_ADMITTED_WHY:-}")"
   [ -z "${SB_REMOTE_LANE_CMD:-}" ] || printf 'SB_REMOTE_LANE_CMD=%s; export SB_REMOTE_LANE_CMD\n' "$(q "$SB_REMOTE_LANE_CMD")"
   cat <<'EOF'
@@ -148,7 +148,10 @@ fi
 exit "$rc"
 EOF
 } > "$stage/run.sh"
-(cd "$stage" && git init -q && git add -A && git -c user.name=serial-build -c user.email=serial-build@localhost commit -qm "lane $gate") \
+# No background maintenance after the commit: it moves objects while fleet copies the folder, and the
+# copy then fails, as if no worker had taken the lane.
+(cd "$stage" && git init -q && git add -A \
+  && git -c maintenance.auto=false -c gc.auto=0 -c user.name=serial-build -c user.email=serial-build@localhost commit -qm "lane $gate") \
   || refuse "the folder to send could not be made a repository"
 
 printf 'lane-remote: %s goes to a fleet worker%s (%s threads%s%s)\n' "$gate" "${host:+, $host}" "$cpus" "$([ "$docker" = true ] && echo ', with Docker')" "$([ -z "$secrets" ] || printf ', secrets: %s' "$(echo $secrets)")"

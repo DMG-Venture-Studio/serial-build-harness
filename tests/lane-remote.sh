@@ -87,6 +87,8 @@ LANE_END=ship script "$p" lane-remote.sh g1
 check "the next remote run of the gate goes on from that branch, and once it ships the branch is deleted" '[ "$code" = 0 ] && grep -qx "resumed g1" "$LANE_LOG" && printf "%s" "$out" | grep -q "goes on from serial-build/lane-g1" && ! git -C "$p.git" rev-parse -q --verify refs/heads/serial-build/lane-g1 >/dev/null && [ "$(git -C "$p.git" show main:work-g1.txt | grep -c step)" = 2 ]' "$out $(cat "$LANE_LOG")"
 export FLEET_FAIL=1; script "$p" lane-remote.sh g1; unset FLEET_FAIL
 check "when no worker can take it, the lane ends 4 (to be started again) and says so, with fleet's own line" '[ "$code" = 4 ] && printf "%s" "$out" | grep -q "no worker ran the lane of g1" && printf "%s" "$out" | grep -q "FLEET-ERROR 120"' "$out"
+rm -f "$WORK/trace"; export FLEET_FAIL=1 GIT_TRACE="$WORK/trace"; script "$p" lane-remote.sh g1; unset FLEET_FAIL GIT_TRACE
+check "the folder sent has no git maintenance running in it, which would move files as fleet copies them" 'grep -q "commit -qm .lane g1" "$WORK/trace" && ! grep -q "maintenance run" "$WORK/trace"' "$(grep -n 'commit\|maintenance' "$WORK/trace")"
 (cd "$p" && SB_FLEET="$WORK/no-such-fleet" "$SHELL_UNDER_TEST" "$S/lane-remote.sh" g1) > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out")
 check "with no fleet command, it refuses" '[ "$code" = 1 ] && printf "%s" "$out" | grep -q "no fleet command here"' "$out"
 
