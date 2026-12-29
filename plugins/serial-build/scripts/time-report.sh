@@ -30,7 +30,8 @@
 # shorter when the session was resumed by background work, so a period that spans the upgrade is
 # not like for like with the one before. A session that printed no result (stopped, killed,
 # crashed) has one row with model "-", no turns and no tokens.
-# The temp folder is the one TMPDIR names, so the report run under another TMPDIR (a sandboxed shell, say) finds no logs and says so.
+# The temp folder is the one TMPDIR names, so the report run under another TMPDIR (a sandboxed
+# shell, say) finds no logs and says so.
 # A lane's logs are found under its clone's path: <lanes>/<gate> as lane.sh has it (SB_LANES,
 # else "lanes.dir" in the config, else the folder beside the repository named after it with
 # "-lanes").

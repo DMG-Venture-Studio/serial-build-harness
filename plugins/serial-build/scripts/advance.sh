@@ -761,14 +761,14 @@ run_step() {
   return $_rc
 }
 # usage_line SECONDS: the step took SECONDS of wall time. The session printed its result as JSON
-# (--output-format json): its reply goes into the log as text, as before, and one line says what the step used: turns, minutes (and the
-# session's own figure, when it is over a minute short of them), and tokens by model (uncached
-# input, cache writes, cache reads, output), subagents included. That line is
-# printed, added to the log, and appended to usage.tsv beside the logs. It measures, for tuning
-# steps and models against the usage limit; it is no cost, and nothing counts, caps or stops on it.
-# Output that is not such a result goes into the log as it is. Every session leaves at least one
-# row, so its time is not lost: with no result (stopped, killed, crashed) or no tokens in it, the
-# model is "-" and the tokens are zero.
+# (--output-format json): its reply goes into the log as text, as before, and one line says what
+# the step used: turns, minutes (and the session's own figure, when it is over a minute short of
+# them), and tokens by model (uncached input, cache writes, cache reads, output), subagents
+# included. That line is printed, added to the log, and appended to usage.tsv beside the logs. It
+# measures, for tuning steps and models against the usage limit; it is no cost, and nothing
+# counts, caps or stops on it. Output that is not such a result goes into the log as it is. Every
+# session leaves at least one row, so its time is not lost: with no result (stopped, killed,
+# crashed) or no tokens in it, the model is "-" and the tokens are zero.
 usage_line() {
   _turns=0 _rows=
   _last=$(sed -n '$p' "$log.out" 2>/dev/null)

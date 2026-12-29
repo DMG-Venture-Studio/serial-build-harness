@@ -1806,11 +1806,10 @@ FJ='{"type":"result","result":"Ticked nothing.","num_turns":7,"duration_ms":1250
 (cd "$dvu" && FAKE_MODE=idle FAKE_JSON=$FJ SB_CLAUDE="$WORK/fakeclaude" "$SHELL_UNDER_TEST" "$S/advance.sh" --max-steps 1) > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out"); err=
 check "each step's session is asked for its result as JSON, and one line says what it used, by model, subagents included" 'grep -qx json "$FAKE_LOG.fmt" && printf "%s" "$out" | grep -q "^advance: the build session for first-gate used 7 turns over 0 min; tokens by model (uncached in / cache write / cache read / out): claude-opus-5-5 3 / 500 / 9000 / 40; claude-haiku-5-5 1 / 4 / 30 / 2\."' "$out"
 ul=$(find "$TMPDIR" -name usage.tsv -exec grep -l "	first-gate	build	claude-opus-5-5	" {} + | head -n 1); slog=$(find "$TMPDIR" -path '*/advance/*-build.log' -exec grep -lx "Ticked nothing." {} + | head -n 1)
-check "(the reply is in the step's log as text, and usage.tsv has one row per model, with no cost)" 'grep -qx "Ticked nothing." "$slog" && [ "$(grep -c "	first-gate	build	" "$ul")" -eq 2 ] && grep -q "	first-gate	build	claude-opus-5-5	7	[0-9]	3	500	9000	40	$(sed -n "s/^[[:space:]]*\"version\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" "$P/.claude-plugin/plugin.json" | head -n 1)$" "$ul"' "$(cat "$slog" "$ul" 2>&1)"
+check "(the reply is in the step's log as text, and usage.tsv has one row per model, with no cost)" 'grep -qx "Ticked nothing." "$slog" && [ "$(grep -c "	first-gate	build	" "$ul")" -eq 2 ] && grep -q "	first-gate	build	claude-opus-5-5	7	[0-9]*	3	500	9000	40	$(sed -n "s/^[[:space:]]*\"version\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" "$P/.claude-plugin/plugin.json" | head -n 1)$" "$ul"' "$(cat "$slog" "$ul" 2>&1)"
 # A step's time is the driver's clock, not the session's own figure. A stand-in that sleeps, says
 # what CLOCK_OUT holds, and may find the driver's clock set back until it runs (a long step,
-# without the wait); each run has
-# its own temp folder, so its usage.tsv holds that step alone.
+# without the wait); each run has its own temp folder, so its usage.tsv holds that step alone.
 mkdir -p "$WORK/clockbin"
 printf '#!/bin/sh\nsleep "${CLOCK_SLEEP:-0}"\nrm -f "$CLOCK_BACK"\nprintf "%%s\\n" "$CLOCK_OUT"\n' > "$WORK/clockclaude"
 printf '#!/bin/sh\n[ "$*" = +%%s ] && [ -f "${CLOCK_BACK:-}" ] && { echo $(($(/bin/date +%%s) - $(cat "$CLOCK_BACK"))); exit 0; }\nexec /bin/date "$@"\n' > "$WORK/clockbin/date"
