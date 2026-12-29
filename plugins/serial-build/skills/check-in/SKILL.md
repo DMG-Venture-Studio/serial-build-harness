@@ -56,7 +56,9 @@ driver.
    pending gate whether it is running, ready, or what it waits for. Fill each free slot from the
    ready ones: a written-out gate, start (`lanes.sh`, or the driver); a one-line gate, have an agent
    write it out and plan it now. Where a line waits for something with only part of its work, split
-   off the part that needs nothing and start that. Say that nothing is running only together with
+   off the part that needs nothing and start that. Where the config has `roadmap.active`, a one-line
+   gate is written out only while the list that command prints has room, and only the "next to
+   join" it names; a part split off is filed as a one-line gate like any new work. Say that nothing is running only together with
    that list. Test runs over about 3 minutes go to a worker (`fleet exec`, `fleet test`) while one
    has room.
 7. **Plugin.** `sh "${CLAUDE_PLUGIN_ROOT}/scripts/doctor.sh"`: a newer serial-build is published,

@@ -112,6 +112,12 @@ tree. Never `docs/plan.md` for editing: see step 5.
 
 ## 3. Classify it as exactly one
 
+**Where the config has `roadmap.active`** (the active list has a fixed size), new work is filed as
+one `Later:` line, not written out, whether it is class a or a packet's `gate` item, even while a
+place is free. Class e writes a gate out only when you were asked to write out the gate the
+harness named (`next-step.sh`, or the "next to join" of `status.sh --ready` while the list has
+room). An owner who explicitly asks for a gate now overrides the limit.
+
 a. **New work, consistent with the docs** (not a cleanup-only repair; see f): draft a roadmap gate (its format, and every other record's, is in `${CLAUDE_PLUGIN_ROOT}/skills/intake/references/formats.md`) with every section (Builds, Demo
    ending in a `Break it:` step where the owner tries to break it, Depends on, Decided, Decide by
    proof, Open, QA, Tried to break, Acceptance) and propose where it slots relative to the

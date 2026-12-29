@@ -182,6 +182,9 @@ marked) takes the same path: `/serial-build:demo-brief`, then ship.
   `plan-<gate-slug>-<date>` (so a shipped gate's tasks, demo brief and red record stay readable),
   removes `docs/plan.md`, and runs the canon check. File each
   still-relevant unticked task as a roadmap gate through `/serial-build:intake`, and fix any FAIL.
+  Where the config has `roadmap.active`, such a task is filed as a one-line `Later:` gate, and the
+  ship has freed a place: `sh "${CLAUDE_PLUGIN_ROOT}/scripts/next-step.sh"` names the gate that
+  joins.
   In a project that keeps one file per gate, the ship writes only that gate's files and leaves
   its line in the roadmap's index, the one file every gate shares, so that two branches shipping
   two gates never meet in it. On the default branch, clear the line with

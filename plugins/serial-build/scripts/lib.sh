@@ -536,7 +536,7 @@ sb_gate_unshipped() {
   done
 }
 
-# sb_ready_rows [run]: every pending gate of every project of this repository, written out or one
+# sb_ready_rows [run|waits]: every pending gate of every project of this repository, written out or one
 # line of a Later list, and the one thing that is true of it now, as tab-separated rows in roadmap
 # order: <project, from the repository's top, "." for one there> <gate> <full|line> <state> <detail>.
 # The states:
@@ -556,6 +556,8 @@ sb_gate_unshipped() {
 # project whose gate in flight it is; or a worktree of this repository, other than this checkout,
 # whose branch is named for it and where something changed in the last SB_READY_QUIET minutes (90).
 # What is not seen: work in a clone or branch that is not named for the gate, or on another machine.
+# "waits": two more columns, for sb_active_list: 1 where the gate's stage is held (else 0), and the
+# gates it waits on as a whole, comma-separated.
 sb_ready_rows() {
   _sb_rr=$(cd "${SB_ROOT:-.}" && pwd -P)
   _sb_rt=$(git -C "$_sb_rr" rev-parse --show-toplevel 2>/dev/null) && _sb_rt=$(cd "$_sb_rt" && pwd -P) || _sb_rt=$_sb_rr
@@ -581,7 +583,7 @@ sb_ready_rows() {
         _v=$(sb_in_root "$(sb_"${_k#*:}"_view)"); [ ! -f "$_v" ] || { cat "$_v"; echo; }
       done
     )
-  done | LC_ALL=C awk -f "$SB_SCRIPTS/ready.awk"
+  done | LC_ALL=C awk -v waits="$([ "${1:-}" != waits ] || echo 1)" -f "$SB_SCRIPTS/ready.awk"
 }
 # _sb_ready_seen TOP: the marks of this project's pending gates that a lane or a worktree is on.
 _sb_ready_seen() {
@@ -646,10 +648,14 @@ sb_ready_list() {
 # line does not say, in roadmap order; then those that wait on something. Held ones are left out.
 # As <gate>TAB<state>TAB<detail>. sb_later_pick: the first of them, and what was passed over for it,
 # as <gate>TAB<words>.
-sb_later_order() {
+# _sb_here: this project as sb_ready_rows names it.
+_sb_here() {
   _sb_lo=$(cd "${SB_ROOT:-.}" && pwd -P); _sb_lt=$(git -C "$_sb_lo" rev-parse --show-toplevel 2>/dev/null) && _sb_lt=$(cd "$_sb_lt" && pwd -P) || _sb_lt=$_sb_lo
   _sb_lo=${_sb_lo#"$_sb_lt"}; _sb_lo=${_sb_lo#/}
-  sb_ready_rows | awk -F '\t' -v p="${_sb_lo:-.}" '$1 != p || $3 != "line" || $4 == "held" { next }
+  printf '%s\n' "${_sb_lo:-.}"
+}
+sb_later_order() {
+  sb_ready_rows | awk -F '\t' -v p="$(_sb_here)" '$1 != p || $3 != "line" || $4 == "held" { next }
     $4 == "ready" || $4 == "unclear" { print $2 "\t" $4 "\t" $5; next }
     { w[++n] = $2 "\t" $4 "\t" $5 } END { for (i = 1; i <= n; i++) print w[i] }'
 }
@@ -664,6 +670,100 @@ sb_later_pick() {
     $0 == g { exit }
     ($0 in st) { out = out (out == "" ? "" : "; ") $0 " (waits on " (st[$0] == "gate" ? "" : "the question ") d[$0] ")" }
     END { print g "\t" (out == "" ? "" : "passed over: " out) }'
+}
+
+# The active list ("roadmap": {"active": N}): at most N gates written out and not shipped. New work
+# waits as a one-line Later gate (the backlog), and one joins only when a place is free.
+# sb_active_max: N; status 1 when the key is absent, or is no whole number of 1 or more
+# (check-config.sh refuses that), and then nothing anywhere changes.
+sb_active_max() {
+  _sb_am=$(sb_flatten < "${SB_ROOT:-.}/.claude/serial-build.json" 2>/dev/null) && _sb_am=$(sb_get "$_sb_am" roadmap.active 2>/dev/null) || return 1
+  case "$_sb_am" in ''|*[!0-9]*|0*) return 1 ;; esac
+  printf '%s\n' "$_sb_am"
+}
+# sb_active_list: the one place the list is counted, from sb_ready_rows. Nothing when off. Else
+# tab-separated lines:
+#   max N, active A (written out, not shipped, not held), free F, backlog B (one-line, not held)
+#   pick <gate> <how many pending gates wait on it>   each backlog gate that can be picked now (its
+#                                   stage not held, nothing it names left to wait for), in roadmap order
+#   next <gate> <why it>            the one that joins next: the most waited on, then roadmap order
+#   write <gate> <why it>           each that may be written out now, best first: the picks while a
+#                                   place is free; with none free, only those every active gate is
+#                                   stuck behind, or the list would never move
+#   open <gate>                     the written-out gate to take next: the first that waits on no gate
+sb_active_list() {
+  _sb_an=$(sb_active_max) || return 0
+  _sb_al=; ! sb_lanes_on || _sb_al=1
+  sb_ready_rows waits | PLANS=$(sb_plans) awk -F '\t' -v p="$(_sb_here)" -v max="$_sb_an" -v lanes="$_sb_al" '
+    BEGIN { m = split(ENVIRON["PLANS"], x, "\n"); for (i = 1; i <= m; i++) plan[x[i]] = 1 }
+    $1 != p { next }
+    { ord[++k] = $2; form[$2] = $3; st[$2] = $4; said[$2] = $5; held[$2] = ($6 == 1 || $4 == "held"); on[$2] = $7 }
+    function why(g) {
+      if (n[g]) return n[g] " pending gate(s) wait on it, the most of any that can be picked (roadmap order breaks a tie)"
+      return "no pending gate waits on any that can be picked, and it is the first of those in roadmap order"
+    }
+    # best SET: the most waited on of SET not listed yet, then roadmap order.
+    function best(set,   i, g, b) {
+      for (i = 1; i <= k; i++) { g = ord[i]; if ((g in set) && !(g in listed) && (b == "" || n[g] > n[b])) b = g }
+      return b
+    }
+    END {
+      for (i = 1; i <= k; i++) { g = ord[i]; m = split(on[g], x, ", "); for (j = 1; j <= m; j++) n[x[j]]++ }
+      for (i = 1; i <= k; i++) {
+        g = ord[i]
+        if (held[g]) continue
+        if (form[g] == "full") { act[g] = 1; a++; if (first == "") first = g; if (open == "" && st[g] != "gate") open = g; continue }
+        b++
+        # A line that says nothing of what it waits for is taken as before (sb_later_order).
+        if (st[g] == "ready" || (st[g] == "unclear" && said[g] == "says nothing of what it waits for")) pick[g] = 1
+      }
+      free = max - a; if (free < 0) free = 0
+      printf "max\t%d\nactive\t%d\nfree\t%d\nbacklog\t%d\n", max, a, free, b
+      for (i = 1; i <= k; i++) if (ord[i] in pick) printf "pick\t%s\t%d\n", ord[i], n[ord[i]]
+      if (open == "") open = first
+      if (open != "") printf "open\t%s\n", open
+      # Stuck: every active gate waits, itself or through other active gates, on a backlog gate.
+      # Without lanes a gate already planned is built whatever it names.
+      if (a && !free) {
+        do { more = 0
+          for (g in act) {
+            if ((g in stuck) || (!lanes && (g in plan))) continue
+            m = split(on[g], x, ", ")
+            for (j = 1; j <= m; j++) if (form[x[j]] == "line" || (x[j] in stuck)) { stuck[g] = 1; more = 1; break }
+          }
+        } while (more)
+        all = 1; for (g in act) if (!(g in stuck)) all = 0
+        if (all) {
+          for (g in act) seen[g] = 1
+          do { more = 0
+            for (g in seen) { m = split(on[g], x, ", "); for (j = 1; j <= m; j++) if ((x[j] in form) && !(x[j] in seen)) { seen[x[j]] = 1; more = 1 } }
+          } while (more)
+          for (g in seen) if (g in pick) forced[g] = 1
+        }
+      }
+      while ((g = best(forced)) != "") {
+        listed[g] = 1; w = "every active gate waits on a gate in the backlog, so it joins although the list is full; " why(g)
+        if (!nx++) printf "next\t%s\t%s\n", g, w
+        printf "write\t%s\t%s\n", g, w
+      }
+      while ((g = best(pick)) != "") {
+        listed[g] = 1
+        if (!nx++) printf "next\t%s\t%s\n", g, why(g)
+        if (free) printf "write\t%s\t%s\n", g, why(g)
+      }
+    }'
+}
+# sb_active_get KEY: the first KEY line of sb_active_list's lines on stdin, without the key.
+sb_active_get() { awk -F '\t' -v k="$1" '$1 == k { sub(/^[^\t]*\t/, ""); print; exit }'; }
+# sb_active_line: the active list in one line; nothing when off.
+sb_active_line() {
+  sb_active_list | awk -F '\t' '{ n[$1]++; if (n[$1] == 1) v[$1] = $2 }
+    END { if (!NR) exit
+      printf "Active list: %d of %d; %d in the backlog.", v["active"], v["max"], v["backlog"]
+      if (v["next"] != "") printf " The next to join is %s.", v["next"]
+      else if (v["backlog"] + 0) printf " None of them can be picked yet."
+      if (n["write"] && !(v["free"] + 0)) printf " It joins now, over the limit: every active gate waits on the backlog."
+      print "" }'
 }
 
 # A per-user, per-project scratch directory for markers and stamps. It lives in

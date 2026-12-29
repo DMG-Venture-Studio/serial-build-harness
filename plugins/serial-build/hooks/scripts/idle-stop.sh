@@ -59,6 +59,7 @@ printf '%s\n' "$hash" > "$seen"
 {
   printf 'serial-build: nothing is running, and work is ready: %s.\n' "$(printf '%s\n' "$rows" | sb_ready_head)"
   printf '%s\n' "$rows" | sb_ready_list
+  (cd "$root" && sb_active_line)
   echo 'Start what is ready (a one-line gate: have an agent write it out and plan it), or, where there is a reason not to, tell the owner that nothing is running together with what each gate waits for. One choice of theirs that is open holds only the gates that name it.'
 } >&2
 exit 2

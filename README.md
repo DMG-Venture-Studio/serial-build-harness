@@ -243,6 +243,9 @@ when the red lane's own rule says the owner must choose (two fix rounds that sti
 failures), the driver stops there instead of buying another run. Each step still names the
 next command, so the loop works by hand exactly as before.
 
+`roadmap.active` in the config (off unless set) caps how many gates are written out at once: new
+work waits as a one-line gate, and one is written out only when a place is free.
+
 ## What is in the plugin
 
 ### Skills (slash commands)

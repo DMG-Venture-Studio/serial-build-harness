@@ -12,7 +12,8 @@
 #     state ("0 running, 6 ready, 9 waiting on gates, 4 on the owner"), then each gate, written out
 #     or one line of a Later list, with the one thing it waits for (lib.sh sb_ready_rows says how
 #     that is read and what counts as running). --all: every project of the repository, from
-#     anywhere in it. Read-only.
+#     anywhere in it. With "roadmap.active" set, a second line says how full the active list is,
+#     how many gates the backlog holds and which joins next (lib.sh sb_active_list). Read-only.
 #
 # Where a shipped gate is comes from "release.production" in .claude/serial-build.json: the git
 # ref production deploys from (origin/production when a promote command moves a production
@@ -34,6 +35,15 @@ if [ -n "$ready" ]; then
   fi
   if [ -z "$rows" ]; then echo "No gate is pending."; exit 0; fi
   printf '%s\n' "$rows" | sb_ready_head
+  # Where "roadmap.active" is set, how full the list is, project by project.
+  if [ -z "$all" ]; then sb_active_line
+  else
+    sb_projects "$SB_ROOT" | while IFS= read -r _p; do
+      _n=${_p#"$SB_ROOT"}; _n=${_n#/}
+      _l=$(SB_ROOT=$_p; unset SB_PROJECT SB_GATE; cd "$_p" && sb_active_line)
+      [ -z "$_l" ] || printf '%s%s\n' "${_n:+$_n: }" "$_l"
+    done
+  fi
   printf '%s\n' "$rows" | sb_ready_list
   # A sandboxed shell cannot list other processes.
   ps -axo args= >/dev/null 2>&1 || echo "  (this shell may not list processes, so a lane or driver running now may not be counted)"
