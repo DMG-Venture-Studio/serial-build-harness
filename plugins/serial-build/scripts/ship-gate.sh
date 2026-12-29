@@ -50,8 +50,8 @@
 #     that only runs the finding's own test file with the project's single-file
 #     test command ("red.test_command", the file under "red.test_paths") is left
 #     out, of the run and of the done entry: red-status.sh has just run it on the
-#     recorded test, and the project's suite runs that file from now on, so listing
-#     it would make every later handoff run it a second time. Any other reproduce
+#     recorded test (or read that the CI did, proofs.ci_tests), and the project's
+#     suite runs that file from now on, so listing it would make every later handoff run it a second time. Any other reproduce
 #     command is kept. When run-proofs.sh --plan recorded a pass of exactly these
 #     commands on this commit, with no tracked file changed and the untracked
 #     files as they were (lib.sh, sb_proofs_key), they are not run again; with no
@@ -200,17 +200,8 @@ hold_proofs() {
   trap 'sb_proof_release; exit 130' INT TERM HUP
 }
 
-# ci_local CMD: CMD matches a pattern of proofs.local (a substring or a shell glob), so the CI,
-# which runs only what the repository's workflows run, does not run it.
-ci_local() {
-  _cl=$(_k=0; _n=$(sb_count "$SB_CFG" proofs.local); while [ "$_k" -lt "$_n" ]; do sb_get "$SB_CFG" "proofs.local.$_k"; _k=$((_k + 1)); done)
-  printf '%s\n' "$_cl" | { while IFS= read -r _cp; do
-    [ -n "$_cp" ] || continue
-    case "$1" in *"$_cp"*) exit 0 ;; esac
-    # shellcheck disable=SC2254
-    case "$1" in $_cp) exit 0 ;; esac
-  done; exit 1; }
-}
+# ci_local CMD: lib.sh sb_ci_local: proofs.local names CMD, so the CI does not run it.
+ci_local() { sb_ci_local "$1"; }
 # ci_default: the repository's default branch: origin/HEAD, else main or master on origin, else main.
 ci_default() {
   _cd=$(git symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null) && [ -n "$_cd" ] && { echo "${_cd#origin/}"; return; }
@@ -741,7 +732,8 @@ rows() { printf '%s\n' "$records" | awk -F '\t' -v k="$1" '$1 == k'; }
 demoted_slugs=$(rows DEMOTE | cut -f 2)
 is_demoted() { printf '%s\n' "$demoted_slugs" | grep -qx "$1"; }
 # The proofs: the plan's, and each finding's reproduce command, less those that only run the
-# finding's own test file the way the project's suite does (red-status.sh ran them just above).
+# finding's own test file the way the project's suite does (red-status.sh has just run them, or
+# read that the CI did).
 sb_load_config || SB_CFG=
 suite_slugs=$(sb_red_repros "$planv" | awk -F '\t' '$2 == "suite" { print $1 }')
 in_suite() { printf '%s\n' "$suite_slugs" | grep -qx "$1"; }
