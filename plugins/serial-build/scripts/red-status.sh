@@ -38,11 +38,19 @@
 # A finding is resolved only when all hold: its test file exists with the content
 # recorded (the latest re-pin's blob, else the finding's: the pin, which holds
 # until the gate ships and no longer, see red-pins.sh); and its Reproduce command
-# passes. Demote and re-pin lines count only when introduced by a commit their
+# passes, here or in CI (below). Demote and re-pin lines count only when introduced by a commit their
 # script made. History is searched for those only since the current docs/plan.md
 # was added, so a red slug reused from an earlier gate does not collide. A later
 # commit that edits a run's line or a finding's is not caught here: git history
 # and the pull request's diff show it.
+#
+# Taken from CI. Under "proofs": {"source": "ci", "ci_tests": [...]} a finding whose test is as
+# recorded is not run again when the CI has just run it: its command only runs that file as the
+# suite does (lib.sh, sb_suite_runs) and proofs.local does not name it; the test is committed as
+# recorded; no tracked file in the checkout is changed, and no new file lies under the test paths;
+# every check on the head commit itself is green; and every proofs.ci_tests entry whose "paths" hold
+# the test, at least one, names a job and step that ended in success on that commit (sb_ci_suite).
+# Anything short of that, or not known, and the command runs here as always, saying why.
 #
 # Exit 1 when the record is not credible or any finding is open; 0 otherwise. With
 # every finding resolved it also names, as "ELSEWHERE" lines, each kind that
@@ -237,7 +245,37 @@ elif git rev-parse -q --verify HEAD >/dev/null 2>&1; then
   echo "red-status: $gate: $plan has never been committed; its red record counts once committed."
   exit 1
 fi
-open=0 total=0 demoted=0
+# ci_took PATH BLOB COMMAND: the CI ran this finding's test on the head commit (see the top), with
+# ci_by, the jobs; else status 1 and ci_why. The CI is asked once, for the first finding that needs it.
+psource= ci_asked= ci_rows= ci_no= ci_why=
+sb_load_config && psource=$(sb_get "$SB_CFG" proofs.source 2>/dev/null)
+ci_took() {
+  ci_by= ci_why=
+  [ "$(sb_count "$SB_CFG" proofs.ci_tests)" -gt 0 ] || { ci_why="the config has no proofs.ci_tests to say which CI job runs it"; return 1; }
+  sb_suite_runs "$3" "$1" || { ci_why="its command is not red.test_command on its own test file"; return 1; }
+  ! sb_ci_local "$3" || { ci_why="proofs.local names it"; return 1; }
+  [ "$(git rev-parse -q --verify "HEAD:./$1" 2>/dev/null)" = "$2" ] || { ci_why="the test is not committed as recorded"; return 1; }
+  _es=$(_k=0; _n=$(sb_count "$SB_CFG" proofs.ci_tests); while [ "$_k" -lt "$_n" ]; do
+    [ "$(sb_count "$SB_CFG" "proofs.ci_tests.$_k.paths")" -gt 0 ] && sb_match_any "$1" "$SB_CFG" "proofs.ci_tests.$_k.paths" && echo "$_k"
+    _k=$((_k + 1)); done)
+  [ -n "$_es" ] || { ci_why="no proofs.ci_tests entry covers it"; return 1; }
+  if [ -z "$ci_asked" ]; then
+    ci_asked=1
+    if ! _st=$(git -C "$(git rev-parse --show-toplevel)" status --porcelain --untracked-files=no 2>/dev/null) || [ -n "$_st" ]; then
+      ci_no="tracked files differ from the commit the CI tested"
+    elif [ -n "$(sb_changed_files | sb_filter "$SB_CFG" red.test_paths)" ]; then
+      ci_no="new files under the test paths are not in the commit the CI tested"
+    else
+      ci_rows=$(sb_ci_suite "$(git rev-parse HEAD)") || ci_no=${ci_rows:-the CI could not be read}
+    fi
+  fi
+  [ -z "$ci_no" ] || { ci_why=$ci_no; return 1; }
+  for _e in $_es; do
+    _r=$(printf '%s\n' "$ci_rows" | awk -F '\t' -v e="$_e" '$1 == e { print $2 "\t" $3 }')
+    case "$_r" in ran"$TAB"*) ci_by="$ci_by${ci_by:+; }${_r#*"$TAB"}" ;; *) ci_why=${_r#*"$TAB"}; ci_why=${ci_why:-the CI could not be read}; return 1 ;; esac
+  done
+}
+open=0 total=0 demoted=0 from_ci=0
 for slug in $(rows FIND | cut -f 3 | awk '!seen[$0]++'); do
   total=$((total + 1))
   demote=$(rows DEMOTE | awk -F '\t' -v s="$slug" '$2 == s { l = $3 } END { print l }')
@@ -278,8 +316,11 @@ for slug in $(rows FIND | cut -f 3 | awk '!seen[$0]++'); do
   if [ -n "$why" ]; then
     echo "OPEN      $slug: $why"
     open=$((open + 1))
+  elif [ "$psource" = ci ] && ci_took "$path" "$blob" "$cmd"; then
+    echo "RESOLVED  $slug: taken from CI, not run here: the recorded test passed on $(git rev-parse --short=12 HEAD) ($ci_by)"
+    from_ci=$((from_ci + 1))
   elif (sh -c "$cmd") > "$out" 2>&1; then
-    echo "RESOLVED  $slug: \`$cmd\` passes on the recorded test"
+    echo "RESOLVED  $slug: \`$cmd\` passes on the recorded test$([ "$psource" != ci ] || echo " (run here: $ci_why)")"
   else
     echo "OPEN      $slug: \`$cmd\` still fails:"
     tail -n 5 "$out" | sed 's/^/            /'
@@ -297,6 +338,6 @@ done
 if [ "$total" -eq 0 ]; then
   echo "red-status: $gate: $runs credible red run(s), no findings. Clear to hand off."
 else
-  echo "red-status: $gate: $((total - demoted)) of $total red findings resolved, $demoted demoted by the owner. Clear to hand off."
+  echo "red-status: $gate: $((total - demoted)) of $total red findings resolved, $demoted demoted by the owner$([ "$psource" != ci ] || echo " ($from_ci taken from CI, $((total - demoted - from_ci)) run here)"). Clear to hand off."
 fi
 exit 0

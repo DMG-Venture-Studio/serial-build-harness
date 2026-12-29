@@ -1893,3 +1893,42 @@ sb_ci_checks() {
       }
     }' | LC_ALL=C sort -t "$(printf '\t')" -k 2
 }
+
+# sb_ci_local CMD: CMD matches a pattern of proofs.local (a substring or a shell glob), so the CI,
+# which runs only what the repository's workflows run, does not run it. Needs SB_CFG.
+sb_ci_local() {
+  _sb_cl=$(_k=0; _n=$(sb_count "$SB_CFG" proofs.local); while [ "$_k" -lt "$_n" ]; do sb_get "$SB_CFG" "proofs.local.$_k"; _k=$((_k + 1)); done)
+  printf '%s\n' "$_sb_cl" | { while IFS= read -r _cp; do
+    [ -n "$_cp" ] || continue
+    case "$1" in *"$_cp"*) exit 0 ;; esac
+    # shellcheck disable=SC2254
+    case "$1" in $_cp) exit 0 ;; esac
+  done; exit 1; }
+}
+# sb_ci_suite SHA: which entries of proofs.ci_tests the CI really ran on commit SHA, one
+# "<index><TAB>ran|not<TAB><words>" line each. Asks once, never waits. Status 1, printing why, when
+# the commit's checks cannot be read or are not all green, by the rule ship-gate.sh ships on
+# (completed with success, neutral or skipped, at least one). That rule alone does not say a test
+# ran, so an entry "ran" only when its job, in its workflow, on SHA itself, and its step in that
+# job each ended in success: a skipped job or step, a job of the same name in another workflow, a
+# name that is not there and a job that cannot be read are all "not". Needs SB_CFG.
+sb_ci_suite() {
+  _sb_ck=$(sb_ci_checks "$1") || { echo "the CI's checks could not be read"; return 1; }
+  [ -n "$_sb_ck" ] || { echo "no CI check on this commit"; return 1; }
+  _sb_bad=$(printf '%s\n' "$_sb_ck" | awk -F '\t' '$1 != "ok" { print $2 " (" $4 ")"; exit }')
+  [ -z "$_sb_bad" ] || { echo "the CI is not green on this commit: $_sb_bad"; return 1; }
+  _sb_i=0; _sb_n=$(sb_count "$SB_CFG" proofs.ci_tests)
+  while [ "$_sb_i" -lt "$_sb_n" ]; do
+    _sb_w=$(sb_get "$SB_CFG" "proofs.ci_tests.$_sb_i.workflow"); _sb_j=$(sb_get "$SB_CFG" "proofs.ci_tests.$_sb_i.job"); _sb_st=$(sb_get "$SB_CFG" "proofs.ci_tests.$_sb_i.step")
+    _sb_v=not _sb_url=
+    # Every job of that name in that workflow must have run it (a workflow may run twice on a commit).
+    for _sb_u in $(printf '%s\n' "$_sb_ck" | J=$_sb_j awk -F '\t' '$2 == ENVIRON["J"] { print ($3 ~ /\/job\/[0-9]+$/ ? $3 : "-") }'); do
+      _sb_r=$([ "$_sb_u" = - ] || "${SB_GH:-gh}" api "repos/{owner}/{repo}/actions/jobs/${_sb_u##*/job/}" 2>/dev/null | sb_flatten 2>/dev/null |
+        SHA=$1 W=$_sb_w ST=$_sb_st LC_ALL=C awk -F '\t' -f "$SB_SCRIPTS/json-decode.awk" -f "$SB_SCRIPTS/ci-job.awk")
+      case "$_sb_r" in other) ;; ran) _sb_v=ran _sb_url=$_sb_u ;; *) _sb_v=not; break ;; esac
+    done
+    if [ "$_sb_v" = ran ]; then _sb_said="$_sb_w, $_sb_j: $_sb_url"; else _sb_said="nothing shows the CI ran \"$_sb_st\" ($_sb_w, $_sb_j) on this commit"; fi
+    printf '%s\t%s\t%s\n' "$_sb_i" "$_sb_v" "$_sb_said"
+    _sb_i=$((_sb_i + 1))
+  done
+}

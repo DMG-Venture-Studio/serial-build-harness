@@ -21,6 +21,7 @@ case "\$1 \$2" in
   "api "*) case "\$2" in
       */check-runs*) _s=\$(printf '%s\n' "\$2" | sed 's|.*/commits/||; s|/.*||'); printf '%s\n' "\$_s" > "$WORK/gh.sha"
         if [ -f "$WORK/gh.runs.\$_s" ]; then cat "$WORK/gh.runs.\$_s"; elif [ -f "$WORK/gh.runs" ]; then cat "$WORK/gh.runs"; else echo '{"total_count":0,"check_runs":[]}'; fi ;;
+      */actions/jobs/*) _j=\${2##*/}; [ -f "$WORK/gh.job.\$_j" ] && cat "$WORK/gh.job.\$_j" || exit 1 ;;
       */status) if [ -f "$WORK/gh.status" ]; then cat "$WORK/gh.status"; else echo '{"state":"pending","statuses":[]}'; fi ;;
       *) exit 1 ;;
     esac ;;
@@ -77,7 +78,7 @@ ship() {
 }
 entry() { awk -v h="## $2" '$0 == h { on = 1 } on && /^<!-- ship-gate/ { exit } on' "$1"; }
 clean() { [ -z "$(git -C "$1" status --porcelain)" ]; }
-reset_gh() { rm -f "$WORK/gh.pr" "$WORK/gh.create" "$WORK/gh.runs" "$WORK/gh.runs".* "$WORK/gh.status" "$WORK/gh.sha" "$WORK/ran"; }
+reset_gh() { rm -f "$WORK/gh.job".* "$WORK/gh.pr" "$WORK/gh.create" "$WORK/gh.runs" "$WORK/gh.runs".* "$WORK/gh.status" "$WORK/gh.sha" "$WORK/ran"; }
 # runs_at SHA <status> <conclusion>...: the check runs of commit SHA alone.
 runs_at() { _at=$1; shift; runs "$@"; mv "$WORK/gh.runs" "$WORK/gh.runs.$_at"; }
 
@@ -254,5 +255,76 @@ rm -f "$WORK/gh.pr"
 git -C "$dp" checkout -q -- .claude/serial-build.json
 ct "$p"
 expect "with no proofs.docs_only, it says no and changes nothing" 1 "sets no \"proofs.docs_only\""
+
+echo "-- proofs.ci_tests: a red finding whose test the CI ran on this commit is not run again at the ship"
+RCI='{"version":1,"owner":{"name":"Ada"},"red":{"test_paths":["tests/**"],"test_command":"sh {file}"},"proofs":{"source":"ci","local":["live"],"ci_tests":[{"paths":["tests/red_*"],"workflow":"suite","job":"tests","step":"Run the tests"}]}}'
+rp="$WORK/rp"; project "$rp" "$RCI"
+script "$rp" check-config.sh
+expect "check-config explains the key" 0 "proofs.ci_tests: a red finding whose recorded test one of these 1 job(s) ran"
+printf '%s\n' "$RCI" | sed 's/"job":"tests",//' > "$WORK/bad.json"
+script "$rp" check-config.sh "$WORK/bad.json"
+expect "an entry with no job is refused" 1 'proofs.ci_tests[0] has no "job"'
+# red_runs [job conclusion] [step conclusion] [workflow]: the head's checks, a scan and the job
+# "tests" (job 5), and what the Actions API says of that job.
+red_runs() {
+  printf '{"total_count":2,"check_runs":[{"name":"scan","status":"completed","conclusion":"success","details_url":"https://ci.example/actions/runs/1/job/4"},{"name":"tests","status":"completed","conclusion":"%s","details_url":"https://ci.example/actions/runs/1/job/5"}]}\n' "${1:-success}" > "$WORK/gh.runs.$rhead"
+  printf '{"id":5,"name":"tests","workflow_name":"%s","head_sha":"%s","status":"completed","conclusion":"%s","steps":[{"name":"Set up job","conclusion":"success"},{"name":"Run the tests","conclusion":"%s"}]}\n' "${3:-suite}" "$rhead" "${1:-success}" "${2:-${1:-success}}" > "$WORK/gh.job.5"
+}
+# red_gate GATE: GATE ready to ship, with one fixed finding, red-GATE, whose test notes that it ran.
+red_gate() {
+  ready "$rp" "$1"
+  printf 'echo ran >> "%s/red-ran"\nexit 0\n' "$WORK" > "$rp/tests/red_$1.sh"
+  _p=$(cat "$rp/docs/plan.md"); _b=$(git -C "$rp" hash-object "$rp/tests/red_$1.sh")
+  printf '%s\n' "$_p" | sed "s/1 attempts, 0 findings/2 attempts, 1 findings/; s|^Attempts that found nothing:|- red-$1: it breaks. Test: \`tests/red_$1.sh@$_b\`. Reproduce: \`sh tests/red_$1.sh\`.\n\n&|" | awk '{ gsub(/\\n/, "\n") } 1' > "$rp/docs/plan.md"
+  commit "$rp" "Red: $1, 1 finding"; rhead=$(git -C "$rp" rev-parse HEAD)
+}
+# status_run WHAT WHY: red-status clears the record having run the test here, and says WHY.
+status_run() {
+  rm -f "$WORK/red-ran"; script "$rp" red-status.sh --fresh
+  expect "$1" 0 "(run here: $2"
+  check "(the test ran)" '[ -f "$WORK/red-ran" ]' "$out"
+}
+reset_gh; red_gate g1; red_runs; rm -f "$WORK/red-ran"
+script "$rp" red-status.sh --fresh
+expect "the CI ran the test on the head commit: the finding is taken from it" 0 "RESOLVED  red-g1: taken from CI, not run here: the recorded test passed on $(git -C "$rp" rev-parse --short=12 HEAD) (suite, tests: https://ci.example/actions/runs/1/job/5)"
+check "(the test did not run here, and the count says so)" '[ ! -f "$WORK/red-ran" ] && printf "%s" "$out" | grep -q "(1 taken from CI, 0 run here)"' "$out"
+red_runs skipped
+status_run "a green CI whose test job was skipped does not count" 'nothing shows the CI ran "Run the tests"'
+red_runs success skipped
+status_run "nor a job that passed with its test step skipped" 'nothing shows the CI ran "Run the tests"'
+red_runs success success other
+status_run "nor a job of the same name in another workflow" 'nothing shows the CI ran "Run the tests"'
+red_runs; sed "s/$rhead/$(git -C "$rp" rev-parse HEAD~1)/" "$WORK/gh.job.5" > "$WORK/j" && cp "$WORK/j" "$WORK/gh.job.5"
+status_run "nor a job that ran another commit" 'nothing shows the CI ran "Run the tests"'
+rm -f "$WORK/gh.job.5"
+status_run "nor a job that cannot be read" 'nothing shows the CI ran "Run the tests"'
+red_runs; sed 's/"conclusion":"success"/"conclusion":"failure"/' "$WORK/gh.runs.$rhead" > "$WORK/j" && cp "$WORK/j" "$WORK/gh.runs.$rhead"
+status_run "a check that failed on the commit" "the CI is not green on this commit: scan (failure)"
+echo '{"check_runs": [' > "$WORK/gh.runs.$rhead"
+status_run "an answer that is no JSON" ""
+red_runs; mv "$WORK/fakegh" "$WORK/fakegh.off"
+status_run "a CI that cannot be read" "the CI's checks could not be read"
+mv "$WORK/fakegh.off" "$WORK/fakegh"
+echo 'x = 2' > "$rp/src/app.py"
+status_run "a tracked file changed and not committed" "tracked files differ from the commit the CI tested"
+git -C "$rp" checkout -q -- src/app.py
+echo 'exit 0' > "$rp/tests/helper.sh"
+status_run "a new helper beside the test" "new files under the test paths"
+rm -f "$rp/tests/helper.sh"
+cp "$rp/.claude/serial-build.json" "$WORK/rci.json"
+sed 's|"paths":\["tests/red_\*"\]|"paths":["tests/unit/**"]|' "$WORK/rci.json" > "$rp/.claude/serial-build.json"
+status_run "a test in a folder no entry says the CI runs" "no proofs.ci_tests entry covers it"
+sed 's|,"ci_tests":\[.*\]||' "$WORK/rci.json" > "$rp/.claude/serial-build.json"
+status_run "a config that does not say which job runs the tests" "the config has no proofs.ci_tests"
+cp "$WORK/rci.json" "$rp/.claude/serial-build.json"
+echo '# weaker' >> "$rp/tests/red_g1.sh"; commit "$rp" "weaken the test"; rhead=$(git -C "$rp" rev-parse HEAD); red_runs
+script "$rp" red-status.sh --fresh
+expect "a test changed since it was recorded stays open, whatever the CI says" 1 "OPEN      red-g1: its test tests/red_g1.sh changed since it was recorded"
+git -C "$rp" reset -q --hard HEAD~1; echo 'x = 3' > "$rp/src/app.py"; commit "$rp" "code after the green run"
+status_run "a CI green on the commit before, not on this one" "no CI check on this commit"
+rhead=$(git -C "$rp" rev-parse HEAD); red_runs; rm -f "$WORK/red-ran"
+ship "$rp" g1
+expect "ship-gate ships on it" 0 "red-g1: taken from CI, not run here"
+check "(the finding's test never ran on this machine)" '[ ! -f "$WORK/red-ran" ] && [ ! -f "$WORK/ran" ]' "$out"
 
 finish
