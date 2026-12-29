@@ -25,8 +25,13 @@
 # its logs folder, <temp folder>/serial-build-<uid>/<checksum of the project's path>/advance/:
 # epoch at the step's end, date, gate, step, model, turns, seconds, then tokens (uncached in,
 # cache writes, cache reads, out). A step's turns and seconds repeat on each of its model rows,
-# so they are counted once per step. The temp folder is the one TMPDIR names, so the report run
-# under another TMPDIR (a sandboxed shell, say) finds no logs and says so.
+# so they are counted once per step. The seconds are the step's wall time, by the driver's clock.
+# Rows written by earlier versions hold the session's own reported duration instead, which is
+# shorter when the session was resumed by background work, so a period that spans the upgrade is
+# not like for like with the one before. A session that printed no result (stopped, killed,
+# crashed) has one row with model "-", no turns and no tokens.
+# The temp folder is the one TMPDIR names, so the report run under another TMPDIR (a sandboxed
+# shell, say) finds no logs and says so.
 # A lane's logs are found under its clone's path: <lanes>/<gate> as lane.sh has it (SB_LANES,
 # else "lanes.dir" in the config, else the folder beside the repository named after it with
 # "-lanes").

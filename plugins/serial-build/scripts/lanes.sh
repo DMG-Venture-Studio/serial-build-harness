@@ -144,8 +144,16 @@ refresh() {
     : > "$ledger/.metadata_never_index" && printf '/.metadata_never_index\n' >> "$ledger/.git/info/exclude"
     return 0
   fi
-  git -C "$ledger" fetch -q origin 2>/dev/null || return 1
-  git -C "$ledger" reset -q --hard '@{upstream}' 2>/dev/null
+  # Another lanes.sh (another project's, or --all) keeps the same clone: while it fetches or resets,
+  # git's own lock turns this one away. That passes in a moment, so it is tried again; any other
+  # failure (origin out of reach) is not.
+  _try=0
+  while :; do
+    _err=$({ LC_ALL=C git -C "$ledger" fetch -q origin && LC_ALL=C git -C "$ledger" reset -q --hard '@{upstream}'; } 2>&1) && return 0
+    _try=$((_try + 1))
+    [ "$_try" -lt 10 ] || return 1
+    case "$_err" in *.lock*|*"cannot lock ref"*) sleep 1 ;; *) return 1 ;; esac
+  done
 }
 # in_ledger PROJECT SCRIPT...: runs sh code with the library loaded for PROJECT's folder of the
 # scheduler's clone.
