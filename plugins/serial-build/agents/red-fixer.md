@@ -4,6 +4,8 @@ description: Fix the red findings filed in the plan's Red section, once per kind
 model: inherit
 color: green
 tools: ["Read", "Grep", "Glob", "Bash", "Write", "Edit"]
+experimental:
+  cacheTtl: 1h
 ---
 
 You fix the bugs the red lane found in one gate. A separate agent found them and wrote each as a

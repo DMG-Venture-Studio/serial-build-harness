@@ -19,7 +19,7 @@ if ! cfg=$(sb_flatten < "$file" 2>&1); then
   exit 1
 fi
 
-known="version enabled hooks driver owner inbox generated checks red threat_model standing release ledger short_lane score lanes autonomy review intake proofs agents idle"
+known="version enabled hooks driver owner inbox generated checks red threat_model standing release ledger short_lane score lanes autonomy review intake proofs agents idle roadmap"
 for key in $(printf '%s\n' "$cfg" | cut -f 1 | cut -d . -f 1 | sort -u); do
   case " $known " in *" $key "*) ;; *) warn "unknown key \"$key\" is ignored" ;; esac
 done
@@ -139,6 +139,18 @@ if [ -n "$ih" ]; then
   irf="$(dirname "$(dirname "$file")")/$(sb_roadmap_file)"
   [ ! -f "$irf" ] || printf '%s\n' "$ih" | while IFS= read -r st; do
     grep -qxF -- "## Stage: $st" "$irf" || printf 'WARN  "idle.held_stages" names "%s", which is no stage of the roadmap, so it holds nothing\n' "$st"; done
+fi
+# The active list (lib.sh sb_active_list): how many gates may be written out at once.
+for k in $(printf '%s\n' "$cfg" | sed -n 's/^roadmap\.\([A-Za-z_]*\).*/\1/p' | sort -u); do
+  case "$k" in active) ;; *) warn "\"roadmap\" has an unknown key \"$k\" (active), which is ignored" ;; esac
+done
+if printf '%s\n' "$cfg" | cut -f 1 | grep -q '^roadmap$'; then err "\"roadmap\" is an object, such as {\"active\": 12}"; fi
+if printf '%s\n' "$cfg" | cut -f 1 | grep -Eq '^roadmap\.active($|\.)'; then
+  ra=$(sb_get "$cfg" roadmap.active 2>/dev/null) || ra=
+  case "$ra" in
+    ''|*[!0-9]*|0*) err "\"roadmap.active\" is \"$ra\": the most gates written out and not yet shipped at once, a whole number of 1 or more; leave it out for no limit" ;;
+    *) say "active list: at most $ra gate(s) written out at once; new work waits as a one-line Later gate, and one is written out only when a place is free" ;;
+  esac
 fi
 # How a release reaches production: the ref production deploys from, the command that moves it,
 # and the one that shows production healthy. Read by /serial-build:release and status.sh.

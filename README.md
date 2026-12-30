@@ -243,6 +243,9 @@ when the red lane's own rule says the owner must choose (two fix rounds that sti
 failures), the driver stops there instead of buying another run. Each step still names the
 next command, so the loop works by hand exactly as before.
 
+`roadmap.active` in the config (off unless set) caps how many gates are written out at once: new
+work waits as a one-line gate, and one is written out only when a place is free.
+
 ## What is in the plugin
 
 ### Skills (slash commands)
@@ -605,7 +608,10 @@ dependencies have a done entry on origin, in roadmap order and at most `--max` a
 start. A lane that stops for the owner or fails is not started again in that run and does not
 stop the others; one with nothing to run is started again once origin has moved. `--said
 "<words>"` gives every lane the owner's standing order for its own gate; `--dry-run` prints what
-the first round would start; `--status` prints the last run. A gate whose plan the checkout the
+the first round would start; `--status` prints the last run. A run in the background says
+nothing until it ends, so start `lanes.sh --wait-stop` in the background beside it: it ends as
+soon as a lane stops without shipping and is not started again, naming it; handle that and start
+it again, until it says no run is live. A gate whose plan the checkout the
 scheduler was started from holds, with no lane's clone for it, is in flight there and is left
 alone; `--skip <gate>` leaves out any other gate. `--all`, from anywhere in a
 repository, schedules every project in it that switches lanes on, as one run sharing the most

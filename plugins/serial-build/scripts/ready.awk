@@ -8,7 +8,8 @@
 #                            block (<words> is an open question its plan says blocks it)
 #   \001D, \001O, \001R      the done record, the open questions and the roadmap follow
 # Output, in roadmap order: <project>TAB<gate>TAB<full|line>TAB<state>TAB<detail>, the state one of
-# running, ready, gate, owner, question, unclear, held.
+# running, ready, gate, owner, question, unclear, held. With -v waits=1 (lib.sh sb_active_list)
+# each row also says whether the gate's stage is held, and the gates it waits on as a whole.
 function trim(s) { gsub(/^[ \t]+|[ \t]+$/, "", s); return s }
 function add(s, x) { return s == "" ? x : s ", " x }
 
@@ -138,7 +139,11 @@ function read_deps(   t, k) {
   if (tolower(t) ~ /^[*]*(none|nothing)([^a-z0-9-]|$)/) { free = 1; return }
   if (names(t)) said = 1; else quote = substr(t, 1, 90)
 }
-function out(state, detail) { gsub(/\t/, " ", detail); printf "%s\t%s\t%s\t%s\t%s\n", me, gate[i], form[i], state, detail }
+function out(state, detail) {
+  gsub(/\t/, " ", detail); printf "%s\t%s\t%s\t%s\t%s", me, gate[i], form[i], state, detail
+  if (waits) printf "\t%d\t%s", ((me, at[i]) in heldstage), gates
+  printf "\n"
+}
 
 END {
   for (i = 1; i <= np; i++) projects[plist[i]] = 1

@@ -686,13 +686,19 @@ stage_demo() {
 # or on a question, hides those behind it that could start, so the first that is ready is taken and
 # what was passed over is said (lib.sh sb_later_pick; status.sh --ready lists them all). A gate held
 # by its line or its stage ("idle.held_stages") is never the next one.
+# With "roadmap.active" set (lib.sh sb_active_list), one-line gates are the backlog: one is written
+# out only when the active list has a free place, the one the list names, and it is written out
+# before the next gate is planned, so a ship is always followed by a gate joining. The gate to plan
+# is then the first written-out one that waits on no gate.
 passed= heldnote=
-if sb_load_config && sb_get "$SB_CFG" idle.held_stages.0 >/dev/null 2>&1; then
+alist=$(sb_active_list)
+if [ -n "$alist" ]; then first=$(printf '%s\n' "$alist" | sb_active_get open)
+elif sb_load_config && sb_get "$SB_CFG" idle.held_stages.0 >/dev/null 2>&1; then
   _me=$(git rev-parse --show-prefix 2>/dev/null); _me=${_me%/}
   first=$(sb_ready_rows | awk -F '\t' -v p="${_me:-.}" '$1 == p && $3 == "full" && $4 != "held" { print $2; exit }')
 else first=$(awk '/^## Tooling fixes/ { skip = 1; next } /^## / { skip = 0 } !skip && /^### / { print substr($0, 5); exit }' "$roadmapv"); fi
 later=
-if [ -z "$first" ] && [ -z "$own" ]; then
+if [ -z "$first" ] && [ -z "$own" ] && [ -z "$alist" ]; then
   later=$(sb_later_pick)
   passed=$(printf '%s' "$later" | awk -F '\t' '{ print $2; exit }'); later=${later%%"$(printf '\t')"*}
   [ -n "$later" ] || [ -z "$(_sb_pending_gates)" ] || heldnote=" that is not held"
@@ -707,6 +713,19 @@ if [ -n "$own" ]; then
   sb_roadmap_gate "$own" || refuse "SB_GATE names $own, which is no gate of $roadmap, written out or as a Later line, and has no entry in the done record"
   garg=" $own"
   if grep -qxF -- "### $own" "$roadmapv"; then first=$own later=; else first= later=$own; fi
+fi
+if [ -n "$alist" ] && [ -z "$own" ]; then
+  join=$(printf '%s\n' "$alist" | sb_active_get write)
+  # A gate written out and not committed is settled first, below.
+  if [ -n "$join" ] && { [ -z "$first" ] || ! in_git || sb_roadmap_at HEAD "$first" | grep -qx "### $first"; }; then
+    gate=${join%%"$(printf '\t')"*} join=${join#*"$(printf '\t')"}
+    say intake no "$gate joins the active list from the backlog: $join" \
+      "/serial-build:intake Write out the next one-line roadmap gate, $gate, in full, with every section. It joins the active list (\"roadmap.active\") because $join: say so in the commit message."
+  fi
+elif [ -n "$alist" ] && [ -n "$later" ] && [ "${SB_ADMITTED_GATE:-}" != "$own" ] && [ "$(printf '%s\n' "$alist" | sb_active_get free)" = 0 ] \
+    && ! printf '%s\n' "$alist" | awk -F '\t' -v g="$own" '$1 == "write" && $2 == g { f = 1 } END { exit !f }'; then
+  say waits no "the active list is full ($(printf '%s\n' "$alist" | sb_active_get active) of $(printf '%s\n' "$alist" | sb_active_get max)), so $own is not written out of the backlog until a gate ships" \
+    "nothing to run for $own until then; if the owner asks for this gate now, /serial-build:intake writes it out over the limit"
 fi
 if [ -n "$first" ]; then
   gate=$first
@@ -791,7 +810,19 @@ if [ -n "$first" ]; then
 fi
 if [ -n "$later" ]; then
   gate=$later
-  [ -z "$own" ] || say intake no "$later, the gate this checkout works on (SB_GATE), is one line of a Later list, and a one-line gate is not plannable" "/serial-build:intake Write out the one-line roadmap gate $later in full, with every section."
+  if [ -n "$own" ]; then
+    joins=
+    if [ -n "$alist" ]; then
+      # Why it joins: as lanes.sh said when it admitted this lane (this clone may count otherwise
+      # by now), else as this checkout's list has it.
+      if [ "${SB_ADMITTED_GATE:-}" = "$own" ]; then why=${SB_ADMITTED_WHY:-}
+      else why=$(printf '%s\n' "$alist" | awk -F '\t' -v g="$own" '$1 == "write" && $2 == g { print $3; exit }'); fi
+      [ -z "$why" ] || joins=" It joins the active list (\"roadmap.active\") because $why: say so in the commit message."
+      # Two lanes writing two gates out merge only while neither edits the index's lines.
+      ! sb_lanes_on || joins="$joins Leave its line in the roadmap's index as it is (only an indented Filed as: line under it moves into the gate's file), so that gates written out in two lanes merge."
+    fi
+    say intake no "$later, the gate this checkout works on (SB_GATE), is one line of a Later list, and a one-line gate is not plannable" "/serial-build:intake Write out the one-line roadmap gate $later in full, with every section.$joins"
+  fi
   say intake no "no roadmap gate is written out; the next one-line gate is $later${passed:+ ($passed)}" "/serial-build:intake Write out the next one-line roadmap gate, $later, in full, with every section."
 fi
 fixes=$(awk '/^## Tooling fixes/ { on = 1; next } on && /^## / { on = 0 } on && /^- / { n++ } END { print n + 0 }' "$roadmapv")
@@ -799,4 +830,11 @@ if [ "$fixes" -gt 0 ]; then
   say tooling-fix no "no gate is active and $fixes tooling fixes are queued" "/serial-build:tooling-fix"
 fi
 stage_demo
+if [ -n "$alist" ]; then
+  waiting=$(printf '%s\n' "$alist" | sb_active_get backlog)
+  if [ "$waiting" -gt 0 ]; then
+    say none no "no gate is written out, and none of the $waiting one-line gate(s) in the backlog can be picked yet (status.sh --ready says what each waits for)" "-"
+  fi
+  [ -z "$(_sb_pending_gates)" ] || heldnote=" that is not held"
+fi
 say none no "the roadmap has no pending gate$heldnote" "-"

@@ -5,6 +5,7 @@
 #
 #   lanes.sh [--all] [--max N] [--skip <gate>]... [--said "<the owner's words>"] [--dry-run] [-- <driver arguments>]
 #   lanes.sh --status          what the last run of this checkout started, and how each ended
+#   lanes.sh --wait-stop       waits until a lane of a live run stops short of shipping (below)
 #
 # What is ready is read from what origin holds, never from this checkout's working tree, since
 # a lane is a clone of origin and ships by pushing there: the scheduler keeps a clone of its own
@@ -13,8 +14,18 @@
 # gate the first sentence of its "Depends on:" names has an entry in origin's done record
 # (lib.sh sb_gate_unshipped) and fewer than the most lanes are running. A gate that is one line
 # of a Later list is not started: it is named in the summary, to be written out through
-# /serial-build:intake, since writing gates out changes the roadmap's index, which every lane
-# shares.
+# /serial-build:intake.
+#
+# But where a project sets "roadmap.active" (the active list's fixed size), a ship is followed by
+# a gate joining with nobody there: after the ready written-out gates, a lane is started for each
+# one-line gate the list lets in (lib.sh sb_active_list's "write" lines, best first), and that
+# lane writes it out, plans it and builds it. Origin keeps one line for it until it ships, so the
+# scheduler counts it as taking a place itself: any live lane on it (this run's or another's), a
+# lane of it this run started, however that ended, and a lane clone (or a fleet lane's branch on
+# origin) that holds it written out. Such a gate is started again like any other, and the lane is
+# told it was admitted (SB_ADMITTED_GATE, SB_ADMITTED_WHY), since its own clone counts the list
+# without that. Two lanes writing two gates out merge: each adds its gate's own file and leaves
+# the index's lines.
 #
 # How many lanes at once is measured, not set: with no --max, a lane starts only while this Mac
 # has room for one more, asked again before each start (room, below). Mac-fleet's own answer
@@ -49,6 +60,16 @@
 #   1  stopped for another reason. Not started again in this run.
 # The run ends when no lane is running and none can be started. It never stops a lane.
 #
+# --wait-stop: a run ends only when no lane runs and none can start, so whoever started it in the
+# background learns late of one lane that stopped. This, started beside it, waits until a lane of
+# a live run of this repository stops for good (any status but 0 shipped, 3 and 4, which the run
+# starts again or has no need to), prints a line for each and exits 0. Each stop is printed once,
+# and one that came between two calls is printed at once. With no live run, or once the last one
+# ends, it prints what was not printed yet, or else says that no run is live and exits 3. A new
+# run drops what an ended run of the same checkout and scope left unprinted. It takes no lock,
+# starts nothing, and writes only the note of what it printed. For it, each run is registered by
+# its pid, naming its record, under the origin's checksum in this user's temp folder.
+#
 # --all: run from anywhere in a repository, schedules every project in it whose config switches
 # lanes on (a folder holding .claude/serial-build.json that git tracks), as one run.
 #
@@ -56,22 +77,23 @@
 # for another reason. 3: gates are left and none can start (they wait on a gate not shipped, or
 # are not written out). --dry-run prints what the first round would start and starts nothing.
 # Environment: SB_LANES (lane.sh), SB_LANES_POLL (seconds between rounds, default 30),
-# SB_LANES_WARMUP (seconds between starts while sizing, default 300), SB_LANE_CMD (the command
-# run in place of lane.sh, for a test), SB_LANES_ROOM (a command run in place of the measure, for
-# a test: it prints why, and exits 0 for room, 1 for none, 2 for no measure), SB_FLEET (the fleet
-# command), and SB_LANES_CORES, SB_LANES_LOAD, SB_LANES_FREE (GB), SB_LANES_PRESSURE (1, 2, 4) and
+# SB_LANES_WARMUP (seconds between starts while sizing, default 300), SB_LANES_STOP_POLL (seconds
+# between --wait-stop's looks, default 5), SB_LANE_CMD (the command run in place of lane.sh, for a
+# test), SB_LANES_ROOM (a command run in place of the measure, for a test: it prints why, and
+# exits 0 for room, 1 for none, 2 for no measure), SB_FLEET (the fleet command), and SB_LANES_CORES, SB_LANES_LOAD, SB_LANES_FREE (GB), SB_LANES_PRESSURE (1, 2, 4) and
 # SB_LANES_SWAP (MB used), which stand in for what this Mac measures (for a test).
 set -u
 SB_PLUGIN=$(cd "$(dirname "$0")/.." && pwd)
 . "$SB_PLUGIN/scripts/lib.sh"
 refuse() { printf 'lanes: %s\n' "$1" >&2; exit "${2:-1}"; }
-usage() { refuse 'usage: lanes.sh [--all] [--max N] [--skip <gate>]... [--said "<the owner'"'"'s words>"] [--dry-run] [-- <driver arguments>] | --status'; }
-all= max= said= dry= status= skip=
+usage() { refuse 'usage: lanes.sh [--all] [--max N] [--skip <gate>]... [--said "<the owner'"'"'s words>"] [--dry-run] [-- <driver arguments>] | --status | --wait-stop'; }
+all= max= said= dry= status= skip= waitstop=
 while [ $# -gt 0 ]; do
   case "$1" in
     --all) all=1 ;;
     --dry-run) dry=1 ;;
     --status) status=1 ;;
+    --wait-stop) waitstop=1 ;;
     --max) [ $# -ge 2 ] || usage; max=$2; case "$max" in ''|*[!0-9]*|0) usage ;; esac; shift ;;
     --said) [ $# -ge 2 ] || usage; said=$2; shift ;;
     --skip) [ $# -ge 2 ] || usage; case "$2" in ''|*[!a-z0-9-]*) usage ;; esac; skip="$skip $2"; shift ;;
@@ -83,6 +105,53 @@ done
 TAB=$(printf '\t')
 git rev-parse --is-inside-work-tree >/dev/null 2>&1 || refuse "$(pwd) is not in a git work tree"
 top=$(cd "$(git rev-parse --show-toplevel)" && pwd -P)
+words() {
+  case "$1" in
+    '') echo "not started" ;; running) echo "running" ;; 0) echo "shipped" ;; 2) echo "stopped for the owner" ;;
+    3) echo "nothing to run now" ;; 4) echo "no fleet worker took it; started again once one has room" ;; *) echo "stopped (exit $1)" ;;
+  esac
+}
+name() { if [ "$1" = . ]; then printf '%s' "$2"; else printf '%s/%s' "$1" "$2"; fi; }
+# lanes_pid PID: the process is there, and is a lanes.sh where ps can tell.
+lanes_pid() {
+  case "$1" in ''|*[!0-9]*) return 1 ;; esac
+  kill -0 "$1" 2>/dev/null || return 1
+  _la=$(ps -p "$1" -o args= 2>/dev/null) || _la=
+  case "$_la" in ''|*lanes.sh*) return 0 ;; *) return 1 ;; esac
+}
+# repo_dir NAME: this user's temp folder NAME for the repository, by its origin's checksum.
+repo_dir() { printf '%s/serial-build-%s/%s/%s' "${TMPDIR:-/tmp}" "$(id -u)" "$1" "$(printf '%s' "$origin" | sb_hash)"; }
+# stops: a line for each stop, of any registered run, not printed before. The folder made for one
+# is the claim on it, so of two waiting at once only one prints it.
+stops() {
+  for _e in "$runs_dir"/*; do
+    [ -f "$_e" ] && read -r _rec 2>/dev/null < "$_e" && [ -f "$_rec" ] || continue
+    while IFS="$TAB" read -r _p _g _s _l; do
+      case "$_s" in ''|running|0|3|4) continue ;; esac
+      mkdir -p "$_e.told" 2>/dev/null && mkdir "$_e.told/${_l##*/}" 2>/dev/null || continue
+      printf 'lanes: %s: %s (log: %s; more: tail -n 40 "%s")\n' "$(name "$_p" "$_g")" "$(words "$_s")" "$_l" "$_l"
+    done < "$_rec"
+  done
+}
+if [ -n "$waitstop" ]; then
+  [ -z "$max$said$dry$status$skip" ] && [ $# -eq 0 ] || usage
+  origin=$(git -C "$top" remote get-url origin 2>/dev/null) || origin=
+  [ -n "$origin" ] || refuse "this repository has no origin, so no run of lanes.sh is on it"
+  runs_dir=$(repo_dir lanes-runs)
+  every=${SB_LANES_STOP_POLL:-5} looked=
+  case "$every" in ''|*[!0-9]*) every=5 ;; esac
+  while :; do
+    # Whether a run is live is asked before the records are read, so an ended run's is complete.
+    live=
+    for _e in "$runs_dir"/*; do [ ! -f "$_e" ] || ! lanes_pid "${_e##*/}" || live=1; done
+    found=$(stops)
+    [ -z "$found" ] || { printf '%s\n' "$found"; exit 0; }
+    # One more look before saying none is live: a run started at the same moment registers first.
+    [ -n "$live" ] || [ -z "$looked" ] || { echo "lanes: no run of lanes.sh is live for this repository, and no stop is left to report."; exit 3; }
+    looked=1
+    sleep "$every"
+  done
+fi
 
 # The projects scheduled, as folders from the repository's top ("." for one at the top).
 if [ -n "$all" ]; then
@@ -103,13 +172,6 @@ fi
 SB_ROOT=$home
 state="$(sb_state_dir)/lanes${all:+-all}"
 record="$state/record"
-words() {
-  case "$1" in
-    '') echo "not started" ;; running) echo "running" ;; 0) echo "shipped" ;; 2) echo "stopped for the owner" ;;
-    3) echo "nothing to run now" ;; 4) echo "no fleet worker took it; started again once one has room" ;; *) echo "stopped (exit $1)" ;;
-  esac
-}
-name() { if [ "$1" = . ]; then printf '%s' "$2"; else printf '%s/%s' "$1" "$2"; fi; }
 show() {
   [ -s "$record" ] || return 0
   awk -F '\t' '{ print }' "$record" | while IFS="$TAB" read -r _p _g _s _l; do
@@ -149,7 +211,7 @@ refresh() {
   # failure (origin out of reach) is not.
   _try=0
   while :; do
-    _err=$({ LC_ALL=C git -C "$ledger" fetch -q origin && LC_ALL=C git -C "$ledger" reset -q --hard '@{upstream}'; } 2>&1) && return 0
+    _err=$({ LC_ALL=C git -C "$ledger" fetch -q --prune origin && LC_ALL=C git -C "$ledger" reset -q --hard '@{upstream}'; } 2>&1) && return 0
     _try=$((_try + 1))
     [ "$_try" -lt 10 ] || return 1
     case "$_err" in *.lock*|*"cannot lock ref"*) sleep 1 ;; *) return 1 ;; esac
@@ -232,6 +294,54 @@ fleet_room() {
 }
 most() { in_ledger "$1" 'm=$(sb_get "$SB_CFG" lanes.max 2>/dev/null) || m=; case "$m" in ""|*[!0-9]*|0) ;; *) echo "$m" ;; esac'; }
 
+# The active list ("roadmap.active"). active_on PROJECT: it sets one.
+active_on() { [ -n "$(in_ledger "$1" 'sb_active_max')" ]; }
+# held_lanes PROJECT: the gates a lane clone here, or a fleet lane's branch on origin, holds
+# written out (or has shipped), whatever run started it.
+held_lanes() {
+  _pre=; [ "$1" = . ] || _pre=$1
+  _wh=$(cd "$top/$1" 2>/dev/null && unset SB_PROJECT SB_AT SB_GATE && sh "$SB_PLUGIN/scripts/lane.sh" --where x 2>/dev/null) || _wh=
+  _wh=${_wh%"${_pre:+/$_pre}"}; _wh=${_wh%/x}
+  (HELD_IN=${_wh:-/nonexistent} HELD_PRE=$_pre; export HELD_IN HELD_PRE
+   in_ledger "$1" '
+    for c in "$HELD_IN"/*; do
+      g=${c##*/}; d="$c${HELD_PRE:+/$HELD_PRE}"
+      [ ! -f "$d/$(sb_roadmap_file "$g")" ] && [ ! -f "$d/$(sb_entry_file "$g")" ] || printf "%s\n" "$g"
+    done
+    git for-each-ref --format="%(refname)" "refs/remotes/origin/serial-build/lane-*" | while IFS= read -r r; do
+      g=${r##*/lane-}
+      ! git cat-file -e "$r:./$(sb_roadmap_file "$g")" 2>/dev/null || printf "%s\n" "$g"
+    done')
+}
+# taken PROJECT: every gate of it that a lane holds, on one line; only the ones origin still has
+# as one line count for anything.
+taken() {
+  { live_lanes | awk -v p="$1" '$2 == p { print $3 }'
+    # (A dry run has started nothing: the record is the last run's.)
+    [ -n "$dry" ] || awk -F '\t' -v p="$1" '$1 == p { print $2 }' "$record" 2>/dev/null
+    held_lanes "$1"; } | LC_ALL=C sort -u | tr '\n' ' ' | sed 's/ $//'
+}
+# joining PROJECT TAKEN: sb_active_list with TAKEN counted: a "lane<TAB>gate" line for each taken
+# gate that is one line on origin, "write<TAB>gate<TAB>why" for each that may join, best first.
+joining() {
+  in_ledger "$1" "export SB_ACTIVE_TAKEN='$2'; sb_active_list" | awk -F '\t' '$1 == "lane" || $1 == "write"'
+}
+# may_join PROJECT TAKEN GATE: GATE holds no place yet and the list lets it in now.
+may_join() {
+  joining "$1" "$2" | awk -F '\t' -v g="$3" '$1 == "write" && $2 == g { f = 1 } END { exit !f }'
+}
+# backlog PROJECT TAKEN: "<gate>TAB<why it is started>" for each one-line gate a lane may be
+# started for: first those that already hold a place, then those that may join.
+backlog() {
+  joining "$1" "$2" | while IFS="$TAB" read -r _t _g _y; do
+    if [ "$_t" = lane ]; then
+      _y=$(cat "$state/$(key "$1" "$_g").why" 2>/dev/null) || _y=
+      _y=${_y:-it already holds a place on the active list, a lane of it having started}
+    fi
+    printf '%s\t%s\n' "$_g" "$_y"
+  done
+}
+
 # The record of this run. set_state PROJECT GATE STATE [LOG]; state_of PROJECT GATE.
 set_state() {
   _log=${4:-$(awk -F '\t' -v p="$1" -v g="$2" '$1 == p && $2 == g { print $4 }' "$record" 2>/dev/null)}
@@ -248,10 +358,7 @@ live_lanes() {
   for _lf in "$live_dir"/*; do
     [ -f "$_lf" ] || continue
     read -r _lp _lr _lpj _lg < "$_lf" 2>/dev/null || { rm -f "$_lf"; continue; }
-    case "$_lp" in ''|*[!0-9]*) rm -f "$_lf"; continue ;; esac
-    if ! kill -0 "$_lp" 2>/dev/null; then rm -f "$_lf"; continue; fi
-    _la=$(ps -p "$_lp" -o args= 2>/dev/null) || _la=
-    case "$_la" in ''|*lanes.sh*) ;; *) rm -f "$_lf"; continue ;; esac
+    lanes_pid "$_lp" || { rm -f "$_lf"; continue; }
     printf '%s %s %s\n' "$_lr" "$_lpj" "$_lg"
   done
 }
@@ -267,8 +374,23 @@ others() { live_lanes | awk -v me="$$" -v p="${1:-}" '$1 != me && (p == "" || $2
 elsewhere_live() { live_lanes | awk -v me="$$" -v p="$1" -v g="$2" '$1 != me && $2 == p && $3 == g { f = 1 } END { exit !f }'; }
 key() { printf '%s' "$(name "$1" "$2")" | tr / _; }
 
+# The run registers for --wait-stop before anything slow. Ended runs of this checkout and scope
+# go first, their record being written over.
+if [ -z "$dry" ]; then
+  runs_dir=$(repo_dir lanes-runs)
+  mkdir -p "$runs_dir" 2>/dev/null || true
+  for _e in "$runs_dir"/*; do
+    [ -f "$_e" ] && ! lanes_pid "${_e##*/}" || continue
+    _rec=; read -r _rec 2>/dev/null < "$_e"
+    [ -n "$_rec" ] && [ "$_rec" != "$record" ] || rm -rf "$_e" "$_e.told"
+  done
+  rm -rf "$runs_dir/$$.told"
+  # (Not ":", whose failed redirection ends dash: a run that cannot register still runs.)
+  { printf '' > "$runs_dir/$$"; } 2>/dev/null || true
+fi
+
 refresh || refuse "origin ($origin) could not be fetched into $ledger"
-live_dir="${TMPDIR:-/tmp}/serial-build-$(id -u)/lanes-live/$(printf '%s' "$origin" | sb_hash)"
+live_dir=$(repo_dir lanes-live)
 mkdir -p "$live_dir" 2>/dev/null || true
 # sized: no --max, so the number of lanes follows the measure; "lanes.max" is then a ceiling.
 sized=
@@ -335,6 +457,7 @@ if [ -n "$dry" ]; then
   for p in $projects; do
     pm=$(most "$p"); pm=${pm:-$max}; pn=$(others "$p")
     pending "$p" > "$state/dry"
+    on=; ! active_on "$p" || on=1
     while IFS="$TAB" read -r g what; do
       case "$what" in
         ready) why=$(elsewhere "$p" "$g")
@@ -344,16 +467,39 @@ if [ -n "$dry" ]; then
                elif [ -n "$sized" ] && [ "$left" -lt "$max" ] && [ "$pn" -lt "$pm" ]; then printf 'lanes: %s is ready, and starts once this Mac has room for another lane (measured before each start: %s)\n' "$(name "$p" "$g")" "$(room)"
                elif [ "$left" -gt 0 ] && [ "$pn" -lt "$pm" ]; then printf 'lanes: would start %s\n' "$(name "$p" "$g")"; left=$((left - 1)); pn=$((pn + 1))
                else printf 'lanes: %s is ready, and waits for a free lane (at most %s at once)\n' "$(name "$p" "$g")" "$([ "$pn" -lt "$pm" ] && echo "$max" || echo "$pm")"; fi ;;
-        one-line) printf 'lanes: %s is one line of a Later list: written out through /serial-build:intake before it can start\n' "$(name "$p" "$g")" ;;
+        one-line) [ -n "$on" ] || printf 'lanes: %s is one line of a Later list: written out through /serial-build:intake before it can start\n' "$(name "$p" "$g")" ;;
         *) printf 'lanes: %s %s, not shipped on origin yet\n' "$(name "$p" "$g")" "$(printf '%s' "$what" | sed 's/^waits /waits for /')" ;;
       esac
     done < "$state/dry"
+    if [ -n "$on" ]; then
+      tk=$(taken "$p") said_of=' '
+      backlog "$p" "$tk" > "$state/dry.join"
+      while IFS="$TAB" read -r g why; do
+        case "$said_of" in *" $g "*) continue ;; esac
+        # One that holds no place yet must still be let in, after those named above it.
+        case " $tk " in *" $g "*) ;; *) may_join "$p" "$tk" "$g" || continue ;; esac
+        said_of="$said_of$g "
+        other=$(elsewhere "$p" "$g")
+        ! elsewhere_live "$p" "$g" || other="running in another lanes.sh's lane"
+        if [ -n "$other" ]; then printf 'lanes: %s is %s\n' "$(name "$p" "$g")" "$other"; continue; fi
+        if [ "$left" -gt 0 ] && [ "$pn" -lt "$pm" ]; then
+          printf 'lanes: would start %s from the backlog%s: %s\n' "$(name "$p" "$g")" "$([ "$(runner_of "$p")" != fleet ] || printf ' on a fleet worker, if one has room then (%s)' "$(fleet_room "$p")")$([ -z "$sized" ] || [ "$left" -ge "$max" ] || printf ', once this Mac has room')" "$why"
+          left=$((left - 1)); pn=$((pn + 1))
+        else printf 'lanes: %s joins the active list, and waits for a free lane\n' "$(name "$p" "$g")"; fi
+        tk="$tk $g"
+      done < "$state/dry.join"
+      awk -F '\t' '$2 == "one-line" { print $1 }' "$state/dry" | while IFS= read -r g; do
+        case "$said_of" in *" $g "*) ;; *) printf 'lanes: %s waits in the backlog: a lane writes it out once it may join the active list\n' "$(name "$p" "$g")" ;; esac
+      done
+      rm -f "$state/dry.join"
+    fi
     rm -f "$state/dry"
   done
   exit 0
 fi
 
 : > "$record"
+{ printf '%s\n' "$record" > "$runs_dir/$$"; } 2>/dev/null || true
 stamp=$(date +%Y%m%d-%H%M%S)
 # start PROJECT GATE [driver arguments]: one lane, in the background; its exit status is left in
 # a file beside its log when it ends.
@@ -363,13 +509,16 @@ start() {
   rm -f "$state/$_k.rc"
   set_state "$_p" "$_g" running "$_log"
   if [ -n "$said" ]; then set -- --until "$_g" --said "$said" "$@"; fi
-  (cd "$top/$_p" && unset SB_PROJECT SB_AT SB_GATE
+  [ -z "$admit" ] || printf '%s\n' "$admit" > "$state/$_k.why"
+  (cd "$top/$_p" && unset SB_PROJECT SB_AT SB_GATE SB_ADMITTED_GATE SB_ADMITTED_WHY
+   [ -z "$admit" ] || { SB_ADMITTED_GATE=$_g SB_ADMITTED_WHY=$admit; export SB_ADMITTED_GATE SB_ADMITTED_WHY; }
    if [ -n "${SB_LANE_CMD:-}" ]; then sh -c "$SB_LANE_CMD"' "$@"' lane "$_g" -- "$@"
    elif [ "$(runner_of "$_p")" = fleet ]; then sh "$SB_PLUGIN/scripts/lane-remote.sh" "$_g" -- "$@"
    else sh "$SB_PLUGIN/scripts/lane.sh" "$_g" -- "$@"; fi > "$_log" 2>&1 < /dev/null
    echo $? > "$state/$_k.rc.sb-tmp"; mv "$state/$_k.rc.sb-tmp" "$state/$_k.rc"; rm -f "$live_dir/$$-$_k") &
   printf '%s %s %s %s\n' "$!" "$$" "$_p" "$_g" > "$live_dir/$$-$_k" 2>/dev/null
   printf 'lanes: started %s (log: %s)\n' "$(name "$_p" "$_g")" "$_log"
+  [ -z "$admit" ] || printf 'lanes: %s is started from the backlog: %s\n' "$(name "$_p" "$_g")" "$admit"
 }
 # reap: every running lane whose status file is there has ended.
 reap() {
@@ -412,8 +561,16 @@ while :; do
   started=0 capped=
   for p in $projects; do
     pm=$(most "$p"); pm=${pm:-$max}
-    for g in $(pending "$p" | awk -F '\t' '$2 == "ready" { print $1 }'); do
+    ready=$(pending "$p" | awk -F '\t' '$2 == "ready" { print $1 }')
+    joins=; ! active_on "$p" || joins=$(backlog "$p" "$(taken "$p")")
+    for g in $ready $(printf '%s\n' "$joins" | awk -F '\t' 'NF && !s[$1]++ { print $1 }'); do
       may_start "$p" "$g" || continue
+      admit=$(printf '%s\n' "$joins" | awk -F '\t' -v g="$g" '$1 == g { print $2; exit }')
+      # A backlog gate that holds no place yet: the list, counted again now, must still let it in.
+      if [ -n "$admit" ]; then
+        tk=$(taken "$p")
+        case " $tk " in *" $g "*) ;; *) may_join "$p" "$tk" "$g" || continue ;; esac
+      fi
       # Another run's lane is on it: not a second one.
       if elsewhere_live "$p" "$g"; then
         case " $told " in *" $p/$g "*) ;; *) told="$told $p/$g"; printf 'lanes: %s is running in another lanes.sh'"'"'s lane, so no second is started\n' "$(name "$p" "$g")" ;; esac
@@ -474,11 +631,17 @@ printf 'lanes: no lane is running and none can start. This run:\n'
 show
 rc=0 left=
 for p in $projects; do
+  on=; ! active_on "$p" || on=1
   rest=$(pending "$p" | while IFS="$TAB" read -r g what; do
     case "$what" in
       (ready) if [ "$(state_of "$p" "$g")" = 0 ]; then printf '  %s: shipped in its clone, and origin does not have it yet: push it, and the gates that depend on it can start\n' "$(name "$p" "$g")"
              else printf '  %s: ready, not started again in this run (%s)\n' "$(name "$p" "$g")" "$(words "$(state_of "$p" "$g")")"; fi ;;
-      (one-line) printf '  %s: one line of a Later list; write it out through /serial-build:intake\n' "$(name "$p" "$g")" ;;
+      (one-line) if [ -n "$on" ]; then
+          if [ -n "$(state_of "$p" "$g")" ]; then printf '  %s: one line on origin, its lane %s\n' "$(name "$p" "$g")" "$(words "$(state_of "$p" "$g")")"
+          else printf '  %s: in the backlog; a lane writes it out once it may join the active list\n' "$(name "$p" "$g")"; fi
+          continue
+        fi
+        printf '  %s: one line of a Later list; write it out through /serial-build:intake\n' "$(name "$p" "$g")" ;;
       (*) printf '  %s: %s, not shipped on origin\n' "$(name "$p" "$g")" "$(printf '%s' "$what" | sed 's/^waits /waits for /')" ;;
     esac
   done)

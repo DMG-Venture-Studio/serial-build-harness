@@ -65,7 +65,10 @@ report() (
     gate=$(awk '/^## Tooling fixes/ { skip = 1; next } /^## / { skip = 0 } !skip && /^### / { print substr($0, 5); exit }' "$roadmap")
     # The first one-line gate that could start, not the first in the list (lib.sh sb_later_pick).
     later= passed=
-    if [ -z "$gate" ]; then
+    if [ -z "$gate" ] && sb_active_max >/dev/null; then
+      # "roadmap.active": the gate the active list lets in (lib.sh sb_active_list).
+      later=$(sb_active_list | sb_active_get write); later=${later%%"$(printf '\t')"*}
+    elif [ -z "$gate" ]; then
       later=$(sb_later_pick); passed=$(printf '%s' "$later" | awk -F '\t' '{ print $2; exit }'); later=${later%%"$(printf '\t')"*}
     fi
     if [ -n "$gate" ]; then

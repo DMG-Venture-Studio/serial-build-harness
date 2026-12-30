@@ -51,6 +51,9 @@
 #   draft-ahead.sh status
 #     The sessions started here, and how each stands.
 #
+# With "roadmap.active" set, a one-line gate is written out only when the active list lets it in
+# (lib.sh sb_active_list), and then ahead of the drafts.
+#
 # A draft made ahead is never approved here: approval stays where it is (the owner, a standing
 # order, or "autonomy.plans"), and taking it later costs one review pass on what changed since
 # (plan-draft.sh delta). Under lanes, a gate whose "Depends on:" has not shipped is not drafted
@@ -229,8 +232,14 @@ waiting() {
 }
 # intake_busy: an intake started here is running, or has ended and not landed yet.
 intake_busy() { [ -n "$(markers intake)" ]; }
+# candidates: the one-line gates to write out, best first. With "roadmap.active" set, only those
+# the active list lets in now.
+candidates() {
+  if [ -n "$alist" ]; then printf '%s\n' "$alist" | awk -F '\t' '$1 == "write" { print $2 }'
+  else later; fi
+}
 next_intake() {
-  later | while IFS= read -r _g; do
+  candidates | while IFS= read -r _g; do
     [ -n "$_g" ] && [ "$_g" != "$except" ] || continue
     sb_gate_shipped "$_g" && continue
     [ -f "$ahead/intake-$_g.failed" ] && continue
@@ -295,16 +304,30 @@ start_intake() {
   git rev-parse HEAD > "$ahead/intake-$1.base"
   _there="$_wt/${prefix%/}"; _there=${_there%/}
   sb_seed_checkout "$(git rev-parse --show-toplevel)" "$_wt" "$_there"
-  spawn intake "$1" "$_there" "/serial-build:intake Write out the next one-line roadmap gate, $1, in full, with every section. This checkout is a worktree cut from the project to write it out ahead, on the branch $_b: commit here, on that branch, and push nothing; the driver brings the commit into the project.$(standing_words)"
+  _why=$(printf '%s\n' "$alist" | awk -F '\t' -v g="$1" '$1 == "write" && $2 == g { print $3; exit }')
+  [ -z "$_why" ] || _why=" It joins the active list (\"roadmap.active\") because $_why: say so in the commit message."
+  spawn intake "$1" "$_there" "/serial-build:intake Write out the next one-line roadmap gate, $1, in full, with every section.$_why This checkout is a worktree cut from the project to write it out ahead, on the branch $_b: commit here, on that branch, and push nothing; the driver brings the commit into the project.$(standing_words)"
   printf 'draft-ahead: writing out the one-line gate %s ahead, in the background, in %s (log: %s)\n' "$1" "$_there" "$ahead/intake-$1.log"
 }
 
+# The active list, where "roadmap.active" is set: a gate then joins as soon as there is a place,
+# ahead of the drafts, not only once no gate is left to draft.
+alist=
+case "$mode" in next|launch|land) alist=$(sb_active_list) ;; esac
+# write_ahead: starts, or under --dry-run names, the next write-out; status 1 when there is none.
+write_ahead() {
+  intake_busy && return 1
+  i=$(next_intake) && [ -n "$i" ] || return 1
+  if [ -n "$dry" ]; then printf 'draft-ahead: would write out the one-line gate %s ahead, in the background\n' "$i"
+  else start_intake "$i"; fi
+}
 case "$mode" in
   slots) slots ;;
   next)
     d=$(drafts)
-    if [ -n "$d" ]; then printf '%s\n' "$d" | sed 's/^/draft /'
-    else i=$(next_intake); [ -z "$i" ] || printf 'intake %s\n' "$i"; fi ;;
+    i=; { [ -z "$alist" ] && [ -n "$d" ]; } || i=$(next_intake)
+    [ -z "$i" ] || printf 'intake %s\n' "$i"
+    [ -z "$d" ] || printf '%s\n' "$d" | sed 's/^/draft /' ;;
   launch)
     s=$(slots); n=$(printf '%s\n' "$s" | sed -n 's/^start: //p')
     d=$(drafts)
@@ -315,15 +338,22 @@ case "$mode" in
       [ -n "$dry" ] || printf '%s\n' "$u" > "$ahead/waits-$g"
       printf 'draft-ahead: %s is not drafted ahead: it depends on %s, not shipped yet\n' "$g" "$u"
     done
+    if [ -n "$alist" ]; then
+      # A full list is said once, not at every launch.
+      full=$(printf '%s\n' "$alist" | awk -F '\t' '{ v[$1] = $2 } END { if (v["free"] + 0 == 0 && v["backlog"] && !("write" in v)) printf "%d of %d", v["active"], v["max"] }')
+      if [ -z "$full" ]; then rm -f "$ahead/full"
+      elif [ "$(cat "$ahead/full" 2>/dev/null)" != "$full" ]; then
+        [ -n "$dry" ] || printf '%s\n' "$full" > "$ahead/full"
+        printf 'draft-ahead: the active list is full (%s), so no gate is written out of the backlog until one ships\n' "$full"
+      fi
+      if [ -z "$nointake" ] && [ "$n" -gt 0 ] && write_ahead; then n=$((n - 1)); fi
+    fi
     for g in $d; do
       [ "$n" -gt 0 ] || break
       if [ -n "$dry" ]; then started="$started $g"; n=$((n - 1)); continue; fi
       start_draft "$g" && n=$((n - 1)) && started="$started $g"
     done
-    if [ -z "$d" ] && [ -z "$nointake" ] && [ "$n" -gt 0 ] && ! intake_busy && i=$(next_intake) && [ -n "$i" ]; then
-      if [ -n "$dry" ]; then printf 'draft-ahead: would write out the one-line gate %s ahead, in the background\n' "$i"
-      else start_intake "$i"; fi
-    fi
+    if [ -z "$alist" ] && [ -z "$d" ] && [ -z "$nointake" ] && [ "$n" -gt 0 ]; then write_ahead || :; fi
     if [ -n "$dry" ] && [ -n "$started" ]; then
       printf 'draft-ahead: would draft ahead, in the background:%s (%s at once now: %s cores, load %s)\n' \
         "$(printf '%s' "$started" | sed 's/ /, /g; s/^,//')" "$(printf '%s\n' "$s" | sed -n 's/^start: //p')" \
@@ -364,6 +394,13 @@ case "$mode" in
       dirty=$(cd "$top" && { git diff --name-only HEAD -- $files; git ls-files --others --exclude-standard -- $files; } 2>/dev/null | sort -u)
       if [ -n "$dirty" ] || ! git diff --cached --quiet 2>/dev/null; then
         printf 'draft-ahead: %s is written out ahead, and comes into the project once nothing of what it changed is uncommitted there%s.\n' "$g" "$( [ -z "$dirty" ] || printf ' (%s)' "$(printf '%s' "$dirty" | tr '\n' ' ' | sed 's/ $//')")"
+        continue
+      fi
+      # The list may have filled while it was written: then it is not brought in, and is written
+      # out again when its turn comes.
+      if [ -n "$alist" ] && ! printf '%s\n' "$alist" | awk -F '\t' -v g="$g" '$1 == "write" && $2 == g { f = 1 } END { exit !f }'; then
+        drop_intake "$g"
+        printf 'draft-ahead: %s was written out ahead and is not brought in: the active list has no place for it now.\n' "$g"
         continue
       fi
       if (cd "$top" && git cherry-pick "$base..$b") >/dev/null 2>&1; then

@@ -292,6 +292,7 @@ cat > "$WORK/fakelane" <<'EOF'
 g=$1; shift
 pre=$(git rev-parse --show-prefix)
 printf '%s%s %s\n' "$pre" "$g" "$*" >> "$LANE_LOG"
+printf '%s %s\n' "$pre$g" "${SB_ADMITTED_GATE:-none}" >> "$LANE_LOG.admitted"
 rc=0; [ -f "$ENDS/$pre$g" ] && { rc=$(head -n 1 "$ENDS/$pre$g"); sed 1d "$ENDS/$pre$g" > "$ENDS/$pre$g.t"; if [ -s "$ENDS/$pre$g.t" ]; then mv "$ENDS/$pre$g.t" "$ENDS/$pre$g"; else rm -f "$ENDS/$pre$g.t" "$ENDS/$pre$g"; fi; }
 sleep 1
 if [ "$rc" = 0 ]; then
@@ -420,5 +421,136 @@ script "$m/a" lanes.sh --all --max 4
 check "run from inside one project, --all still schedules them all, and every written-out gate of both ships" '[ "$code" = 3 ] && [ "$(grep -c "^a/" "$LANE_LOG")" = 5 ] && [ "$(grep -c "^b/" "$LANE_LOG")" = 5 ] && ! grep -q "^c/" "$LANE_LOG" && git -C "$m.git" cat-file -e main:a/docs/done/lookup.md && git -C "$m.git" cat-file -e main:b/docs/done/aerials.md' "$out $(cat "$LANE_LOG")"
 script "$m/b" lane.sh --where captures
 check "a lane of a project in a subfolder is cloned under that folder's name, the project inside it" '[ "$out" = "$SB_LANES/b/captures/b" ]' "$out"
+
+
+echo "-- lanes.sh: a fixed-size active list (\"roadmap.active\") is refilled from the backlog"
+# al DIR N [WRITTEN]: a project with an active list of N, the gate WRITTEN (if given) written out,
+# and a backlog: alpha and beta, which wait on nothing, and gamma, which waits on beta.
+al() {
+  project "$1" "{\"version\":1,\"owner\":{\"name\":\"Ada\"},\"ledger\":{\"layout\":\"files\"},\"lanes\":{},\"roadmap\":{\"active\":$2},\"red\":{\"test_paths\":[\"tests/**\"]}}"
+  rm -f "$1"/docs/roadmap/*.md
+  printf '# Roadmap\n\n## Stage: one\n\nGoal: a place is read.\n\nLater:\n%s- alpha: a bow. It waits on nothing.\n  Filed as: P-1\n- beta: a wave. It waits on nothing.\n  Filed as: P-2\n- gamma: a nod. It waits on `beta`.\n' "${3:+- $3: written out.
+}" > "$1/docs/roadmap.md"
+  [ -z "${3:-}" ] || gate_file "$3" 'none.' > "$1/docs/roadmap/$3.md"
+  push "$1" "an active list of $2"
+}
+for g in one alpha beta gamma; do entry "$g" > "$ENTRIES/$g"; done
+started() { awk '{ print $1 }' "$LANE_LOG" | sed -n "$1p" | sort | tr '\n' ' '; }
+
+s="$WORK/al-s"; al "$s" 2 one; export SB_LANES="$WORK/al-slanes"; : > "$LANE_LOG"; : > "$LANE_LOG.admitted"
+script "$s" lanes.sh --dry-run --max 4
+check "a dry run names the gate it would start from the backlog, and why; the rest wait there" '[ "$code" = 0 ] && printf "%s" "$out" | grep -q "would start one$" && printf "%s" "$out" | grep -q "would start beta from the backlog: 1 pending gate(s) wait on it" && ! printf "%s" "$out" | grep -q "would start \(alpha\|gamma\)" && printf "%s" "$out" | grep -q "alpha waits in the backlog" && ! printf "%s" "$out" | grep -q "intake" && [ ! -s "$LANE_LOG" ]' "$out"
+script "$s" lanes.sh --max 4
+check "written-out ready gates start first, then backlog gates while the list has room, never more than its size" '[ "$(started 1,2)" = "beta one " ] && [ "$(sed -n 1p "$LANE_LOG" | cut -d" " -f1)" = one ]' "$(cat "$LANE_LOG")"
+check "a ship is followed by backlog lanes starting, until the backlog is empty" '[ "$code" = 0 ] && [ "$(started 3,4)" = "alpha gamma " ] && [ "$(printf "%s\n" "$out" | grep -c "is started from the backlog")" = 3 ]' "$out"
+check "a lane for a backlog gate is told it was admitted, one for a written-out gate is not" 'grep -qx "beta beta" "$LANE_LOG.admitted" && grep -qx "one none" "$LANE_LOG.admitted"' "$(cat "$LANE_LOG.admitted")"
+
+s="$WORK/al-t"; al "$s" 1; export SB_LANES="$WORK/al-tlanes"; : > "$LANE_LOG"; echo 2 > "$ENDS/beta"
+script "$s" lanes.sh --max 4
+check "a lane that stopped keeps its gate's place: nothing else joins" '[ "$code" = 2 ] && [ "$(started "1,\$")" = "beta " ] && printf "%s" "$out" | grep -q "beta: one line on origin, its lane stopped for the owner" && printf "%s" "$out" | grep -q "alpha: in the backlog; a lane writes it out once it may join" && ! printf "%s" "$out" | grep -q "write it out through"' "$out"
+mkdir -p "$SB_LANES/alpha/docs/roadmap"; gate_file alpha none. > "$SB_LANES/alpha/docs/roadmap/alpha.md"
+script "$s" lanes.sh --dry-run --max 4
+check "a gate a lane's clone holds written out keeps its place in a later run, and is the one started again" 'printf "%s" "$out" | grep -q "would start alpha from the backlog: it already holds a place" && ! printf "%s" "$out" | grep -q "would start \(beta\|gamma\)"' "$out"
+
+s="$WORK/al-u"; al "$s" 1; export SB_LANES="$WORK/al-ulanes"; : > "$LANE_LOG"; rm -f "$GO"
+(cd "$s" && SB_LANE_CMD="$WORK/slowlane" "$SHELL_UNDER_TEST" "$S/lanes.sh" --max 4) > "$WORK/al.out" 2>&1 &
+al_run=$!
+i=0; until grep -q . "$LANE_LOG" 2>/dev/null || [ "$i" -ge 30 ]; do sleep 1; i=$((i + 1)); done
+script "$s" lanes.sh --max 4 --skip none
+check "another run's lane on a backlog gate takes its place: no second gate joins" '! printf "%s" "$out" | grep -q "lanes: started" && printf "%s" "$out" | grep -q "beta is running in another lanes.sh.s lane" && [ "$(grep -c . "$LANE_LOG")" = 1 ]' "$out $(cat "$LANE_LOG")"
+touch "$GO"; wait "$al_run"; rm -f "$GO"
+
+# The real lane, with the stand-in for Claude: the intake step reaches it with the reason.
+s="$WORK/al-v"; al "$s" 1; export SB_LANES="$WORK/al-vlanes"; : > "$FAKE_LOG"
+SB_LANE_CMD= script "$s" lanes.sh --max 1
+check "the lane the scheduler admits is given the intake step, with why the gate joins" 'grep -q "^beta|.*/serial-build:intake Write out the one-line roadmap gate beta in full.*It joins the active list (\"roadmap.active\") because 1 pending gate(s) wait on it.*Leave its line in the roadmap.s index" "$FAKE_LOG"' "$out $(cat "$FAKE_LOG")"
+# Another gate is written out meanwhile, so the list a lane's clone counts is full.
+gate_file alpha none. > "$s/docs/roadmap/alpha.md"; push "$s" "alpha written out meanwhile"
+: > "$FAKE_LOG"
+(cd "$s" && SB_ADMITTED_GATE=beta SB_ADMITTED_WHY="it was admitted" "$SHELL_UNDER_TEST" "$S/lane.sh" beta) > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out")
+check "an admitted lane gets the intake step although its clone's list is full" 'grep -q "^beta|.*Write out the one-line roadmap gate beta in full.*because it was admitted" "$FAKE_LOG"' "$out $(cat "$FAKE_LOG")"
+: > "$FAKE_LOG"
+script "$s" lane.sh beta
+check "one that was not admitted still waits" '[ "$code" = 3 ] && printf "%s" "$out" | grep -q "the active list is full" && [ ! -s "$FAKE_LOG" ]' "$out"
+(cd "$s" && SB_ADMITTED_GATE=gamma "$SHELL_UNDER_TEST" "$S/lane.sh" beta) > "$WORK/out" 2>&1; code=$?; out=$(cat "$WORK/out")
+check "(and admission is for the gate it names, no other)" '[ "$code" = 3 ]' "$out"
+
+# Two lanes each write a different gate out and both merge.
+s="$WORK/al-w"; al "$s" 2; export SB_LANES="$WORK/al-wlanes"
+for g in alpha beta; do
+  (cd "$s" && SB_ADMITTED_GATE=$g "$SHELL_UNDER_TEST" "$S/lane.sh" "$g") > /dev/null 2>&1
+  n_=1; [ "$g" = alpha ] || n_=2
+  (cd "$SB_LANES/$g" && mkdir -p docs/roadmap && gate_file "$g" none. > "docs/roadmap/$g.md" && printf 'Filed as: P-%s\n' "$n_" >> "docs/roadmap/$g.md" \
+    && grep -v "Filed as: P-$n_" docs/roadmap.md > r.t && mv r.t docs/roadmap.md && git add -A && git commit -qm "Intake: write out $g")
+done
+(cd "$SB_LANES/alpha" && git push -q origin HEAD:main) >/dev/null 2>&1
+script "$s" lane.sh beta
+check "two gates written out in two lanes merge: each file is there, and neither index line is lost" 'printf "%s" "$out" | grep -q "lane beta: merged what origin gained" && [ -f "$SB_LANES/beta/docs/roadmap/alpha.md" ] && [ -f "$SB_LANES/beta/docs/roadmap/beta.md" ] && grep -q "^- alpha:" "$SB_LANES/beta/docs/roadmap.md" && grep -q "^- beta:" "$SB_LANES/beta/docs/roadmap.md" && [ -z "$(git -C "$SB_LANES/beta" status --porcelain --untracked-files=no)" ]' "$out"
+
+# A project in a subfolder: its lane's clone is found under the project's name.
+s="$WORK/al-x"; mkdir -p "$s" && (cd "$s" && git init -q -b main)
+fill "$s/a" '{"version":1,"owner":{"name":"Ada"},"ledger":{"layout":"files"},"lanes":{},"roadmap":{"active":1},"red":{"test_paths":["tests/**"]}}'
+rm -f "$s"/a/docs/roadmap/*.md
+printf '# Roadmap\n\n## Stage: one\n\nGoal: a place is read.\n\nLater:\n- alpha: a bow. It waits on nothing.\n- beta: a wave. It waits on nothing.\n' > "$s/a/docs/roadmap.md"
+commit "$s" scope; git init -q --bare -b main "$s.git"; (cd "$s" && git remote add origin "$s.git" && git push -q -u origin main) >/dev/null 2>&1
+export SB_LANES="$WORK/al-xlanes"; mkdir -p "$SB_LANES/a/beta/a/docs/roadmap"; gate_file beta none. > "$SB_LANES/a/beta/a/docs/roadmap/beta.md"
+script "$s" lanes.sh --all --dry-run --max 4
+check "(with --all, a lane's clone of a project in a subfolder keeps its gate's place)" 'printf "%s" "$out" | grep -q "would start a/beta from the backlog" && ! printf "%s" "$out" | grep -q "would start a/alpha"' "$out"
+echo "-- lanes.sh --wait-stop: a stopped lane is told while the run goes on"
+# A lane that holds until $GO.<gate> names the status it is to end with, which it takes with it.
+cat > "$WORK/heldlane" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$1" >> "$LANE_LOG"
+i=0; while [ ! -f "$GO.$1" ] && [ "$i" -lt 60 ]; do sleep 1; i=$((i + 1)); done
+rc=$(cat "$GO.$1" 2>/dev/null) || rc=3; rm -f "$GO.$1"
+echo "lane $1: ended with $rc"; exit "$rc"
+EOF
+chmod +x "$WORK/heldlane"; export SB_LANES_STOP_POLL=1
+endlane() { echo "$2" > "$GO.$1.t" && mv "$GO.$1.t" "$GO.$1"; }
+# until_has FILE PATTERN [N]: waits for N (1) lines of FILE to hold PATTERN.
+until_has() { i=0; until [ "$(grep -c -- "$2" "$1" 2>/dev/null)" -ge "${3:-1}" ] 2>/dev/null || [ "$i" -ge 30 ]; do sleep 1; i=$((i + 1)); done; }
+# held_run: a run of three held lanes in the background (held: its pid), once all are started.
+held_run() {
+  : > "$LANE_LOG"; rm -f "$GO".*
+  (cd "$ws" && SB_LANE_CMD="$WORK/heldlane" && export SB_LANE_CMD && exec "$SHELL_UNDER_TEST" "$S/lanes.sh" --max 3) > "$WORK/held.out" 2>&1 &
+  held=$!
+  until_has "$LANE_LOG" . 3
+}
+wait_stop() { (cd "$ws" && exec "$SHELL_UNDER_TEST" "$S/lanes.sh" --wait-stop) > "$WORK/stop.out" 2>&1 & waiter=$!; }
+waited() { wait "$waiter"; code=$?; out=$(cat "$WORK/stop.out"); }
+ws="$WORK/ws"; project "$ws"; export SB_LANES="$WORK/wslanes"
+script "$ws" lanes.sh --wait-stop
+expect "with no run live it says so and ends with 3" 3 "no run of lanes.sh is live"
+script "$ws" lanes.sh --wait-stop --max 2
+expect "with an option that starts lanes it is refused" 1 "usage: lanes.sh"
+held_run; wait_stop
+endlane reads 0; endlane captures 4
+until_has "$WORK/held.out" "reads: shipped"; until_has "$LANE_LOG" "^captures" 2
+sleep 2
+check "a lane that shipped, and one no fleet worker took, do not end the wait" 'kill -0 "$waiter" 2>/dev/null && [ ! -s "$WORK/stop.out" ]' "$(cat "$WORK/stop.out" "$WORK/held.out")"
+endlane captures 2; waited
+check "a lane that stops while another runs ends it, with one line, the run still live" '[ "$code" = 0 ] && [ "$(grep -c . "$WORK/stop.out")" = 1 ] && printf "%s" "$out" | grep -q "^lanes: captures: stopped for the owner (log: .*captures.log; more: tail -n 40 " && kill -0 "$held" 2>/dev/null' "$out $(cat "$WORK/held.out")"
+endlane dumps 1; wait "$held"
+script "$ws" lanes.sh --wait-stop
+check "a stop between two calls is told at once, also after the run has ended, and the one told before is not" '[ "$code" = 0 ] && [ "$(printf "%s\n" "$out" | grep -c .)" = 1 ] && printf "%s" "$out" | grep -q "^lanes: dumps: stopped (exit 1) (log: "' "$out"
+script "$ws" lanes.sh --wait-stop
+expect "and no stop is told twice" 3 "no run of lanes.sh is live"
+# A stop nobody was told of, in a run that is then killed, its lanes and files left behind.
+held_run; endlane reads 1; until_has "$WORK/held.out" "reads: stopped"
+kill -9 "$held"; wait "$held" 2>/dev/null
+for g in captures dumps; do endlane "$g" 3; done; sleep 2
+held_run; wait_stop; sleep 2
+check "a new run does not replay the one before it" 'kill -0 "$waiter" 2>/dev/null && [ ! -s "$WORK/stop.out" ]' "$(cat "$WORK/stop.out")"
+endlane captures 2; waited
+check "(its own stops are told)" '[ "$code" = 0 ] && printf "%s" "$out" | grep -q "captures: stopped for the owner" && ! printf "%s" "$out" | grep -q reads' "$out"
+wait_stop; sleep 2
+kill -9 "$held"; wait "$held" 2>/dev/null; waited
+check "a killed run ends the wait, with 3" '[ "$code" = 3 ] && printf "%s" "$out" | grep -q "no run of lanes.sh is live"' "$out"
+for g in reads dumps; do endlane "$g" 3; done; sleep 2
+# The folder the runs register in cannot be made (a file is in its place): the run goes on all the same.
+blocked="$TMPDIR/serial-build-$(id -u)/lanes-runs"; rm -rf "$blocked"; : > "$blocked"
+script "$ws" lanes.sh --max 1 --skip reads --skip captures --skip dumps
+rm -f "$blocked"
+check "a run that cannot register for --wait-stop still runs" 'printf "%s" "$out" | grep -q "no lane is running and none can start"' "$code $out"
 
 finish
