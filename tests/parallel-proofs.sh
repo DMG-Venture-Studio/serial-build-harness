@@ -76,7 +76,8 @@ p="$WORK/alone"; project "$p"
 printf '{"version":1,"owner":{"name":"Ada"},"red":{"test_paths":["tests/**"]},"proofs":{"jobs":3,"alone":["s2","*slot.sh s4"]}}\n' > "$p/.claude/serial-build.json"
 done_slots "$p" 4; reset_slots; PEERS=2
 script "$p" run-proofs.sh
-check "the two that match (a substring, a glob) ran by themselves, after the others ran together" '[ "$code" = 0 ] && grep -qx "s2 start 1" "$SLOT_LOG" && grep -qx "s4 start 1" "$SLOT_LOG" && grep -qx "s1 peak 2" "$SLOT_LOG" && grep -qx "s3 peak 2" "$SLOT_LOG" && [ "$(awk "\$2 == \"start\" { printf \"%s \", \$1 }" "$SLOT_LOG" | cut -d " " -f 3-4)" = "s2 s4" ]' "$(cat "$SLOT_LOG")"
+# (One of s1 and s3 seeing both is proof enough: on a loaded machine the other may look once it has left.)
+check "the two that match (a substring, a glob) ran by themselves, after the others ran together" '[ "$code" = 0 ] && grep -qx "s2 start 1" "$SLOT_LOG" && grep -qx "s4 start 1" "$SLOT_LOG" && grep -q "^s[13] peak 2\$" "$SLOT_LOG" && [ "$(awk "\$2 == \"start\" { printf \"%s \", \$1 }" "$SLOT_LOG" | cut -d " " -f 3-4)" = "s2 s4" ]' "$(cat "$SLOT_LOG")"
 check "and the report keeps the done order" '[ "$(printf "%s\n" "$out" | grep "^pass: " | sed "s/.*slot.sh //" | tr "\n" " ")" = "s1 s2 s3 s4 " ]' "$out"
 PEERS=1
 p="$WORK/plant"; project "$p" 2

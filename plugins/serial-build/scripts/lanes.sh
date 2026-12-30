@@ -250,14 +250,16 @@ held_lanes() {
   _pre=; [ "$1" = . ] || _pre=$1
   _wh=$(cd "$top/$1" 2>/dev/null && unset SB_PROJECT SB_AT SB_GATE && sh "$SB_PLUGIN/scripts/lane.sh" --where x 2>/dev/null) || _wh=
   _wh=${_wh%"${_pre:+/$_pre}"}; _wh=${_wh%/x}
-  for _c in "${_wh:-/nonexistent}"/*; do
-    _cg=${_c##*/}; _cd="$_c${_pre:+/$_pre}/docs"
-    [ ! -f "$_cd/roadmap/$_cg.md" ] && [ ! -f "$_cd/done/$_cg.md" ] || printf '%s\n' "$_cg"
-  done
-  git -C "$ledger" for-each-ref --format='%(refname)' 'refs/remotes/origin/serial-build/lane-*' | while IFS= read -r _r; do
-    _cg=${_r##*/lane-}
-    ! git -C "$ledger" cat-file -e "$_r:${_pre:+$_pre/}docs/roadmap/$_cg.md" 2>/dev/null || printf '%s\n' "$_cg"
-  done
+  (HELD_IN=${_wh:-/nonexistent} HELD_PRE=$_pre; export HELD_IN HELD_PRE
+   in_ledger "$1" '
+    for c in "$HELD_IN"/*; do
+      g=${c##*/}; d="$c${HELD_PRE:+/$HELD_PRE}"
+      [ ! -f "$d/$(sb_roadmap_file "$g")" ] && [ ! -f "$d/$(sb_entry_file "$g")" ] || printf "%s\n" "$g"
+    done
+    git for-each-ref --format="%(refname)" "refs/remotes/origin/serial-build/lane-*" | while IFS= read -r r; do
+      g=${r##*/lane-}
+      ! git cat-file -e "$r:./$(sb_roadmap_file "$g")" 2>/dev/null || printf "%s\n" "$g"
+    done')
 }
 # taken PROJECT: every gate of it that a lane holds, on one line; only the ones origin still has
 # as one line count for anything.
