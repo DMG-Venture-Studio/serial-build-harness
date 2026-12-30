@@ -496,5 +496,56 @@ commit "$s" scope; git init -q --bare -b main "$s.git"; (cd "$s" && git remote a
 export SB_LANES="$WORK/al-xlanes"; mkdir -p "$SB_LANES/a/beta/a/docs/roadmap"; gate_file beta none. > "$SB_LANES/a/beta/a/docs/roadmap/beta.md"
 script "$s" lanes.sh --all --dry-run --max 4
 check "(with --all, a lane's clone of a project in a subfolder keeps its gate's place)" 'printf "%s" "$out" | grep -q "would start a/beta from the backlog" && ! printf "%s" "$out" | grep -q "would start a/alpha"' "$out"
+echo "-- lanes.sh --wait-stop: a stopped lane is told while the run goes on"
+# A lane that holds until $GO.<gate> names the status it is to end with, which it takes with it.
+cat > "$WORK/heldlane" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$1" >> "$LANE_LOG"
+i=0; while [ ! -f "$GO.$1" ] && [ "$i" -lt 60 ]; do sleep 1; i=$((i + 1)); done
+rc=$(cat "$GO.$1" 2>/dev/null) || rc=3; rm -f "$GO.$1"
+echo "lane $1: ended with $rc"; exit "$rc"
+EOF
+chmod +x "$WORK/heldlane"; export SB_LANES_STOP_POLL=1
+endlane() { echo "$2" > "$GO.$1.t" && mv "$GO.$1.t" "$GO.$1"; }
+# until_has FILE PATTERN [N]: waits for N (1) lines of FILE to hold PATTERN.
+until_has() { i=0; until [ "$(grep -c -- "$2" "$1" 2>/dev/null)" -ge "${3:-1}" ] 2>/dev/null || [ "$i" -ge 30 ]; do sleep 1; i=$((i + 1)); done; }
+# held_run: a run of three held lanes in the background (held: its pid), once all are started.
+held_run() {
+  : > "$LANE_LOG"; rm -f "$GO".*
+  (cd "$ws" && SB_LANE_CMD="$WORK/heldlane" && export SB_LANE_CMD && exec "$SHELL_UNDER_TEST" "$S/lanes.sh" --max 3) > "$WORK/held.out" 2>&1 &
+  held=$!
+  until_has "$LANE_LOG" . 3
+}
+wait_stop() { (cd "$ws" && exec "$SHELL_UNDER_TEST" "$S/lanes.sh" --wait-stop) > "$WORK/stop.out" 2>&1 & waiter=$!; }
+waited() { wait "$waiter"; code=$?; out=$(cat "$WORK/stop.out"); }
+ws="$WORK/ws"; project "$ws"; export SB_LANES="$WORK/wslanes"
+script "$ws" lanes.sh --wait-stop
+expect "with no run live it says so and ends with 3" 3 "no run of lanes.sh is live"
+script "$ws" lanes.sh --wait-stop --max 2
+expect "with an option that starts lanes it is refused" 1 "usage: lanes.sh"
+held_run; wait_stop
+endlane reads 0; endlane captures 4
+until_has "$WORK/held.out" "reads: shipped"; until_has "$LANE_LOG" "^captures" 2
+sleep 2
+check "a lane that shipped, and one no fleet worker took, do not end the wait" 'kill -0 "$waiter" 2>/dev/null && [ ! -s "$WORK/stop.out" ]' "$(cat "$WORK/stop.out" "$WORK/held.out")"
+endlane captures 2; waited
+check "a lane that stops while another runs ends it, with one line, the run still live" '[ "$code" = 0 ] && [ "$(grep -c . "$WORK/stop.out")" = 1 ] && printf "%s" "$out" | grep -q "^lanes: captures: stopped for the owner (log: .*captures.log; more: tail -n 40 " && kill -0 "$held" 2>/dev/null' "$out $(cat "$WORK/held.out")"
+endlane dumps 1; wait "$held"
+script "$ws" lanes.sh --wait-stop
+check "a stop between two calls is told at once, also after the run has ended, and the one told before is not" '[ "$code" = 0 ] && [ "$(printf "%s\n" "$out" | grep -c .)" = 1 ] && printf "%s" "$out" | grep -q "^lanes: dumps: stopped (exit 1) (log: "' "$out"
+script "$ws" lanes.sh --wait-stop
+expect "and no stop is told twice" 3 "no run of lanes.sh is live"
+# A stop nobody was told of, in a run that is then killed, its lanes and files left behind.
+held_run; endlane reads 1; until_has "$WORK/held.out" "reads: stopped"
+kill -9 "$held"; wait "$held" 2>/dev/null
+for g in captures dumps; do endlane "$g" 3; done; sleep 2
+held_run; wait_stop; sleep 2
+check "a new run does not replay the one before it" 'kill -0 "$waiter" 2>/dev/null && [ ! -s "$WORK/stop.out" ]' "$(cat "$WORK/stop.out")"
+endlane captures 2; waited
+check "(its own stops are told)" '[ "$code" = 0 ] && printf "%s" "$out" | grep -q "captures: stopped for the owner" && ! printf "%s" "$out" | grep -q reads' "$out"
+wait_stop; sleep 2
+kill -9 "$held"; wait "$held" 2>/dev/null; waited
+check "a killed run ends the wait, with 3" '[ "$code" = 3 ] && printf "%s" "$out" | grep -q "no run of lanes.sh is live"' "$out"
+for g in reads dumps; do endlane "$g" 3; done; sleep 2
 
 finish

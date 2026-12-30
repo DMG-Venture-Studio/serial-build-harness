@@ -5,6 +5,7 @@
 #
 #   lanes.sh [--all] [--max N] [--skip <gate>]... [--said "<the owner's words>"] [--dry-run] [-- <driver arguments>]
 #   lanes.sh --status          what the last run of this checkout started, and how each ended
+#   lanes.sh --wait-stop       waits until a lane of a live run stops short of shipping (below)
 #
 # What is ready is read from what origin holds, never from this checkout's working tree, since
 # a lane is a clone of origin and ships by pushing there: the scheduler keeps a clone of its own
@@ -59,6 +60,16 @@
 #   1  stopped for another reason. Not started again in this run.
 # The run ends when no lane is running and none can be started. It never stops a lane.
 #
+# --wait-stop: a run ends only when no lane runs and none can start, so whoever started it in the
+# background learns late of one lane that stopped. This, started beside it, waits until a lane of
+# a live run of this repository stops for good (any status but 0 shipped, 3 and 4, which the run
+# starts again or has no need to), prints a line for each and exits 0. Each stop is printed once,
+# and one that came between two calls is printed at once. With no live run, or once the last one
+# ends, it prints what was not printed yet, or else says that no run is live and exits 3. A new
+# run drops what an ended run of the same checkout and scope left unprinted. It takes no lock,
+# starts nothing, and writes only the note of what it printed. For it, each run is registered by
+# its pid, naming its record, under the origin's checksum in this user's temp folder.
+#
 # --all: run from anywhere in a repository, schedules every project in it whose config switches
 # lanes on (a folder holding .claude/serial-build.json that git tracks), as one run.
 #
@@ -66,22 +77,23 @@
 # for another reason. 3: gates are left and none can start (they wait on a gate not shipped, or
 # are not written out). --dry-run prints what the first round would start and starts nothing.
 # Environment: SB_LANES (lane.sh), SB_LANES_POLL (seconds between rounds, default 30),
-# SB_LANES_WARMUP (seconds between starts while sizing, default 300), SB_LANE_CMD (the command
-# run in place of lane.sh, for a test), SB_LANES_ROOM (a command run in place of the measure, for
-# a test: it prints why, and exits 0 for room, 1 for none, 2 for no measure), SB_FLEET (the fleet
-# command), and SB_LANES_CORES, SB_LANES_LOAD, SB_LANES_FREE (GB), SB_LANES_PRESSURE (1, 2, 4) and
+# SB_LANES_WARMUP (seconds between starts while sizing, default 300), SB_LANES_STOP_POLL (seconds
+# between --wait-stop's looks, default 5), SB_LANE_CMD (the command run in place of lane.sh, for a
+# test), SB_LANES_ROOM (a command run in place of the measure, for a test: it prints why, and
+# exits 0 for room, 1 for none, 2 for no measure), SB_FLEET (the fleet command), and SB_LANES_CORES, SB_LANES_LOAD, SB_LANES_FREE (GB), SB_LANES_PRESSURE (1, 2, 4) and
 # SB_LANES_SWAP (MB used), which stand in for what this Mac measures (for a test).
 set -u
 SB_PLUGIN=$(cd "$(dirname "$0")/.." && pwd)
 . "$SB_PLUGIN/scripts/lib.sh"
 refuse() { printf 'lanes: %s\n' "$1" >&2; exit "${2:-1}"; }
-usage() { refuse 'usage: lanes.sh [--all] [--max N] [--skip <gate>]... [--said "<the owner'"'"'s words>"] [--dry-run] [-- <driver arguments>] | --status'; }
-all= max= said= dry= status= skip=
+usage() { refuse 'usage: lanes.sh [--all] [--max N] [--skip <gate>]... [--said "<the owner'"'"'s words>"] [--dry-run] [-- <driver arguments>] | --status | --wait-stop'; }
+all= max= said= dry= status= skip= waitstop=
 while [ $# -gt 0 ]; do
   case "$1" in
     --all) all=1 ;;
     --dry-run) dry=1 ;;
     --status) status=1 ;;
+    --wait-stop) waitstop=1 ;;
     --max) [ $# -ge 2 ] || usage; max=$2; case "$max" in ''|*[!0-9]*|0) usage ;; esac; shift ;;
     --said) [ $# -ge 2 ] || usage; said=$2; shift ;;
     --skip) [ $# -ge 2 ] || usage; case "$2" in ''|*[!a-z0-9-]*) usage ;; esac; skip="$skip $2"; shift ;;
@@ -93,6 +105,53 @@ done
 TAB=$(printf '\t')
 git rev-parse --is-inside-work-tree >/dev/null 2>&1 || refuse "$(pwd) is not in a git work tree"
 top=$(cd "$(git rev-parse --show-toplevel)" && pwd -P)
+words() {
+  case "$1" in
+    '') echo "not started" ;; running) echo "running" ;; 0) echo "shipped" ;; 2) echo "stopped for the owner" ;;
+    3) echo "nothing to run now" ;; 4) echo "no fleet worker took it; started again once one has room" ;; *) echo "stopped (exit $1)" ;;
+  esac
+}
+name() { if [ "$1" = . ]; then printf '%s' "$2"; else printf '%s/%s' "$1" "$2"; fi; }
+# lanes_pid PID: the process is there, and is a lanes.sh where ps can tell.
+lanes_pid() {
+  case "$1" in ''|*[!0-9]*) return 1 ;; esac
+  kill -0 "$1" 2>/dev/null || return 1
+  _la=$(ps -p "$1" -o args= 2>/dev/null) || _la=
+  case "$_la" in ''|*lanes.sh*) return 0 ;; *) return 1 ;; esac
+}
+# repo_dir NAME: this user's temp folder NAME for the repository, by its origin's checksum.
+repo_dir() { printf '%s/serial-build-%s/%s/%s' "${TMPDIR:-/tmp}" "$(id -u)" "$1" "$(printf '%s' "$origin" | sb_hash)"; }
+# stops: a line for each stop, of any registered run, not printed before. The folder made for one
+# is the claim on it, so of two waiting at once only one prints it.
+stops() {
+  for _e in "$runs_dir"/*; do
+    [ -f "$_e" ] && read -r _rec 2>/dev/null < "$_e" && [ -f "$_rec" ] || continue
+    while IFS="$TAB" read -r _p _g _s _l; do
+      case "$_s" in ''|running|0|3|4) continue ;; esac
+      mkdir -p "$_e.told" 2>/dev/null && mkdir "$_e.told/${_l##*/}" 2>/dev/null || continue
+      printf 'lanes: %s: %s (log: %s; more: tail -n 40 "%s")\n' "$(name "$_p" "$_g")" "$(words "$_s")" "$_l" "$_l"
+    done < "$_rec"
+  done
+}
+if [ -n "$waitstop" ]; then
+  [ -z "$max$said$dry$status$skip" ] && [ $# -eq 0 ] || usage
+  origin=$(git -C "$top" remote get-url origin 2>/dev/null) || origin=
+  [ -n "$origin" ] || refuse "this repository has no origin, so no run of lanes.sh is on it"
+  runs_dir=$(repo_dir lanes-runs)
+  every=${SB_LANES_STOP_POLL:-5} looked=
+  case "$every" in ''|*[!0-9]*) every=5 ;; esac
+  while :; do
+    # Whether a run is live is asked before the records are read, so an ended run's is complete.
+    live=
+    for _e in "$runs_dir"/*; do [ ! -f "$_e" ] || ! lanes_pid "${_e##*/}" || live=1; done
+    found=$(stops)
+    [ -z "$found" ] || { printf '%s\n' "$found"; exit 0; }
+    # One more look before saying none is live: a run started at the same moment registers first.
+    [ -n "$live" ] || [ -z "$looked" ] || { echo "lanes: no run of lanes.sh is live for this repository, and no stop is left to report."; exit 3; }
+    looked=1
+    sleep "$every"
+  done
+fi
 
 # The projects scheduled, as folders from the repository's top ("." for one at the top).
 if [ -n "$all" ]; then
@@ -113,13 +172,6 @@ fi
 SB_ROOT=$home
 state="$(sb_state_dir)/lanes${all:+-all}"
 record="$state/record"
-words() {
-  case "$1" in
-    '') echo "not started" ;; running) echo "running" ;; 0) echo "shipped" ;; 2) echo "stopped for the owner" ;;
-    3) echo "nothing to run now" ;; 4) echo "no fleet worker took it; started again once one has room" ;; *) echo "stopped (exit $1)" ;;
-  esac
-}
-name() { if [ "$1" = . ]; then printf '%s' "$2"; else printf '%s/%s' "$1" "$2"; fi; }
 show() {
   [ -s "$record" ] || return 0
   awk -F '\t' '{ print }' "$record" | while IFS="$TAB" read -r _p _g _s _l; do
@@ -306,10 +358,7 @@ live_lanes() {
   for _lf in "$live_dir"/*; do
     [ -f "$_lf" ] || continue
     read -r _lp _lr _lpj _lg < "$_lf" 2>/dev/null || { rm -f "$_lf"; continue; }
-    case "$_lp" in ''|*[!0-9]*) rm -f "$_lf"; continue ;; esac
-    if ! kill -0 "$_lp" 2>/dev/null; then rm -f "$_lf"; continue; fi
-    _la=$(ps -p "$_lp" -o args= 2>/dev/null) || _la=
-    case "$_la" in ''|*lanes.sh*) ;; *) rm -f "$_lf"; continue ;; esac
+    lanes_pid "$_lp" || { rm -f "$_lf"; continue; }
     printf '%s %s %s\n' "$_lr" "$_lpj" "$_lg"
   done
 }
@@ -325,8 +374,22 @@ others() { live_lanes | awk -v me="$$" -v p="${1:-}" '$1 != me && (p == "" || $2
 elsewhere_live() { live_lanes | awk -v me="$$" -v p="$1" -v g="$2" '$1 != me && $2 == p && $3 == g { f = 1 } END { exit !f }'; }
 key() { printf '%s' "$(name "$1" "$2")" | tr / _; }
 
+# The run registers for --wait-stop before anything slow. Ended runs of this checkout and scope
+# go first, their record being written over.
+if [ -z "$dry" ]; then
+  runs_dir=$(repo_dir lanes-runs)
+  mkdir -p "$runs_dir" 2>/dev/null || true
+  for _e in "$runs_dir"/*; do
+    [ -f "$_e" ] && ! lanes_pid "${_e##*/}" || continue
+    _rec=; read -r _rec 2>/dev/null < "$_e"
+    [ -n "$_rec" ] && [ "$_rec" != "$record" ] || rm -rf "$_e" "$_e.told"
+  done
+  rm -rf "$runs_dir/$$.told"
+  : > "$runs_dir/$$"
+fi
+
 refresh || refuse "origin ($origin) could not be fetched into $ledger"
-live_dir="${TMPDIR:-/tmp}/serial-build-$(id -u)/lanes-live/$(printf '%s' "$origin" | sb_hash)"
+live_dir=$(repo_dir lanes-live)
 mkdir -p "$live_dir" 2>/dev/null || true
 # sized: no --max, so the number of lanes follows the measure; "lanes.max" is then a ceiling.
 sized=
@@ -435,6 +498,7 @@ if [ -n "$dry" ]; then
 fi
 
 : > "$record"
+printf '%s\n' "$record" > "$runs_dir/$$" 2>/dev/null
 stamp=$(date +%Y%m%d-%H%M%S)
 # start PROJECT GATE [driver arguments]: one lane, in the background; its exit status is left in
 # a file beside its log when it ends.

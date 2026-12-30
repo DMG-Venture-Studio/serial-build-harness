@@ -54,7 +54,9 @@ driver.
 5. **Ship.** Push what has shipped, open its pull request, merge when CI is green.
 6. **Free capacity.** `sh "${CLAUDE_PLUGIN_ROOT}/scripts/status.sh" --ready --all` says of every
    pending gate whether it is running, ready, or what it waits for. Fill each free slot from the
-   ready ones: a written-out gate, start (`lanes.sh`, or the driver); a one-line gate, have an agent
+   ready ones: a written-out gate, start (`lanes.sh`, or the driver; with `lanes.sh` in the
+   background, start `lanes.sh --wait-stop` in the background beside it, the same way, handle what it
+   prints, and start it again); a one-line gate, have an agent
    write it out and plan it now. Where a line waits for something with only part of its work, split
    off the part that needs nothing and start that. Where the config has `roadmap.active`, a one-line
    gate is written out only while the list that command prints has room, and only the "next to
