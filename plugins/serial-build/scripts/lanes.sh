@@ -385,7 +385,8 @@ if [ -z "$dry" ]; then
     [ -n "$_rec" ] && [ "$_rec" != "$record" ] || rm -rf "$_e" "$_e.told"
   done
   rm -rf "$runs_dir/$$.told"
-  : > "$runs_dir/$$"
+  # (Not ":", whose failed redirection ends dash: a run that cannot register still runs.)
+  { printf '' > "$runs_dir/$$"; } 2>/dev/null || true
 fi
 
 refresh || refuse "origin ($origin) could not be fetched into $ledger"
@@ -498,7 +499,7 @@ if [ -n "$dry" ]; then
 fi
 
 : > "$record"
-printf '%s\n' "$record" > "$runs_dir/$$" 2>/dev/null
+{ printf '%s\n' "$record" > "$runs_dir/$$"; } 2>/dev/null || true
 stamp=$(date +%Y%m%d-%H%M%S)
 # start PROJECT GATE [driver arguments]: one lane, in the background; its exit status is left in
 # a file beside its log when it ends.

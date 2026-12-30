@@ -547,5 +547,10 @@ wait_stop; sleep 2
 kill -9 "$held"; wait "$held" 2>/dev/null; waited
 check "a killed run ends the wait, with 3" '[ "$code" = 3 ] && printf "%s" "$out" | grep -q "no run of lanes.sh is live"' "$out"
 for g in reads dumps; do endlane "$g" 3; done; sleep 2
+# The folder the runs register in cannot be made (a file is in its place): the run goes on all the same.
+blocked="$TMPDIR/serial-build-$(id -u)/lanes-runs"; rm -rf "$blocked"; : > "$blocked"
+script "$ws" lanes.sh --max 1 --skip reads --skip captures --skip dumps
+rm -f "$blocked"
+check "a run that cannot register for --wait-stop still runs" 'printf "%s" "$out" | grep -q "no lane is running and none can start"' "$code $out"
 
 finish
